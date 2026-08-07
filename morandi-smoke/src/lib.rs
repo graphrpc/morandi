@@ -1,0 +1,581 @@
+//! Consumes `morandi` the way a dependent does.
+//!
+//! One `pub fn` per feature `morandi` declares, each naming that feature's flagship surface through
+//! the front door, plus the compatibility aliases the crate merge promised to keep. The point is
+//! not that these functions are *called* — most of them are never run — it is that they
+//! **compile**, across a real `[dependencies]` edge with `default-features = false` and a named
+//! feature set. If a path stops resolving, the workspace stops building.
+//!
+//! # There is no `#[cfg]` in this crate, on purpose
+//!
+//! A `#[cfg(feature = "…")]` here would let a probe silently compile to nothing, which is the
+//! shape of green [#81] is about: the lossless tower was thoroughly tested and untested in the
+//! configuration that shipped. Every feature is unconditionally on in `Cargo.toml`, so every
+//! probe is unconditionally compiled, and a feature that stops existing fails **resolution** —
+//! loudly, before rustc is reached.
+//!
+//! # The two directions this gate discriminates
+//!
+//! Both were exercised against a deliberately broken tree before this crate landed, and the
+//! observed failures are recorded because a gate nobody has seen fail is a gate nobody has
+//! tested.
+//!
+//! - **A feature added to `morandi` and not smoked** fails
+//!   `tests::the_smoke_consumes_every_feature` (a `#[cfg(test)]` unit test, so a code span and
+//!   not a link), which compares `morandi`'s `[features]` keys against the list this crate's own
+//!   manifest enables. Adding `zzz-throwaway-probe = []` to
+//!   `morandi` produced: *morandi declares ["zzz-throwaway-probe"] and this crate does not enable
+//!   them*.
+//! - **A feature removed or renamed in `morandi`** fails cargo's own resolution of the dependency
+//!   entry, before this file is compiled at all. Deleting `lossless-coverage` produced:
+//!   *package `morandi-smoke` depends on `morandi` with feature `lossless-coverage` but `morandi` does
+//!   not have that feature*.
+//!
+//! One caveat on the second direction, found while proving it. Six of the thirteen features —
+//! `bytes`, `bstr`, `hipstr`, `smol-bytes`, `smallvec`, `rowan` — share a name with an OPTIONAL
+//! DEPENDENCY, so deleting the explicit `[features]` line does not remove the name: cargo falls
+//! back to the implicit feature an optional dependency creates, resolution succeeds, and only the
+//! `tokora/<backing>` half is silently lost. Those six still red here — the probe below needs the
+//! surface that half enables, so deleting `smol-bytes = [...]` broke compilation of
+//! [`smol_bytes_source`] — but they red as a compile error rather than as a resolution error, and
+//! they red BECAUSE a probe names the surface. That is the case for writing probes rather than
+//! trusting the dependency edge alone.
+//!
+//! [#81]: https://github.com/graphrpc/morandi/issues/81
+
+use morandi::lexer::tokora::{Lexer as _, Parse as _, Parser};
+
+/// `std` — the OS tier. Off, the crate is `no_std` and `thiserror` builds without its `std`
+/// feature, so the crate's `#[derive(thiserror::Error)]` types lose their
+/// `std::error::Error` implementation.
+///
+/// Written as a bound rather than a call so the probe IS the trait implementation.
+pub fn std_tier() -> &'static str {
+  fn assert_error<E: std::error::Error>() -> &'static str {
+    core::any::type_name::<E>()
+  }
+  assert_error::<morandi::lexer::error::LengthError>()
+}
+
+/// `graphql` — the GraphQL dialect in the lexer: a syntactic lex driven to exhaustion.
+pub fn graphql_lexer(src: &str) -> usize {
+  let mut lexer = morandi::lexer::graphql::syntactic::SyntacticLexer::<str>::new(src);
+  let mut tokens = 0usize;
+  while lexer.lex().is_some() {
+    tokens += 1;
+  }
+  tokens
+}
+
+/// `graphqlx` — the GraphQLx dialect in the lexer: the extended token set, over the same driver.
+pub fn graphqlx_lexer(src: &str) -> usize {
+  let mut lexer = morandi::lexer::graphqlx::syntactic::SyntacticLexer::<str>::new(src);
+  let mut tokens = 0usize;
+  while lexer.lex().is_some() {
+    tokens += 1;
+  }
+  tokens
+}
+
+/// `parser` — the parser tower: a GraphQL executable document, parsed to an AST.
+///
+/// This is the probe the `parser` gate exists for. With the feature off, `morandi::parser` is not a
+/// module and this function does not resolve.
+#[allow(clippy::type_complexity)]
+pub fn graphql_parser(
+  src: &str,
+) -> Result<
+  morandi::parser::graphql::ast::ExecutableDocument<&str>,
+  morandi::parser::graphql::error::GraphqlErrors<&str>,
+> {
+  use morandi::parser::graphql::{
+    GraphQL, ast::ExecutableDocument, error::GraphqlErrors, syntactic::GraphqlLexer,
+  };
+
+  Parser::with_parser::<
+    GraphqlLexer<'_, str>,
+    ExecutableDocument<&str>,
+    GraphqlErrors<&str>,
+    _,
+    GraphQL,
+  >(ExecutableDocument::<&str>::graphql)
+  .parse_str(src)
+}
+
+/// `graphqlx` + `parser` — the GraphQLx dialect in the parser, which is where the dialect's
+/// imports, generics and namespaced paths actually live.
+#[allow(clippy::type_complexity)]
+pub fn graphqlx_parser(
+  src: &str,
+) -> Result<
+  morandi::parser::graphqlx::ast::Document<&str>,
+  morandi::parser::graphqlx::error::GraphqlxErrors<&str>,
+> {
+  use morandi::parser::graphqlx::{
+    GraphQLx, ast::Document, error::GraphqlxErrors, syntactic::GraphqlxLexer,
+  };
+
+  Parser::with_parser::<GraphqlxLexer<'_, str>, Document<&str>, GraphqlxErrors<&str>, _, GraphQLx>(
+    Document::<&str>::graphqlx,
+  )
+  .parse_str(src)
+}
+
+/// `validator` — the built-once schema, reached through the dependency edge and built from a
+/// parsed SDL document.
+///
+/// With the feature off, `morandi::validator` is not a module and this function does not resolve.
+pub fn graphql_schema(
+  sdl: &str,
+) -> Result<morandi::validator::Schema, morandi::validator::SchemaErrors> {
+  use morandi::parser::graphql::{
+    GraphQL, ast::TypeSystemDocument, error::GraphqlErrors, syntactic::GraphqlLexer,
+  };
+
+  let document = Parser::with_parser::<
+    GraphqlLexer<'_, str>,
+    TypeSystemDocument<&str>,
+    GraphqlErrors<&str>,
+    _,
+    GraphQL,
+  >(morandi::parser::graphql::syntactic::type_system_document)
+  .parse_str(sdl)
+  .expect("the probe's SDL parses");
+
+  morandi::validator::Schema::build(&document)
+}
+
+/// `validator`, the other half — the source-slice bound, asserted over `tokora`'s whole
+/// `Source<usize>` implementor lattice.
+///
+/// # Why this lives here and not in `morandi`'s own tests
+///
+/// The claim is that `Schema::build`'s `S: AsRef<[u8]>` bound admits **every** slice type a
+/// `morandi` parse can produce, so no caller has to newtype, narrow, or copy to build a schema.
+/// Proving it needs all four source-backing features on at once and all four backing crates
+/// nameable — which is this crate's configuration and nothing else's, since it enables every
+/// feature unconditionally and forbids `#[cfg]` on principle.
+///
+/// The assertion runs on `<Src as Source<usize>>::Slice<'_>` itself, the associated type the AST's
+/// `S` is instantiated with, and it instantiates the real `Schema::build` at that type rather than
+/// restating its bound. So it fails in both directions: a `tokora` change that gives a source a
+/// slice type outside `AsRef<[u8]>`, and a `morandi` change that narrows the builder's bound.
+pub fn validator_source_lattice() {
+  use morandi::{
+    lexer::tokora::Source,
+    parser::graphql::ast::TypeSystemDocument,
+    validator::{Schema, SchemaErrors},
+  };
+
+  fn assert_lattice_member<Src>()
+  where
+    Src: Source<usize> + ?Sized + 'static,
+    for<'a> <Src as Source<usize>>::Slice<'a>: AsRef<[u8]>,
+  {
+    fn builds<S: AsRef<[u8]>>(document: &TypeSystemDocument<S>) -> Result<Schema, SchemaErrors> {
+      Schema::build(document)
+    }
+    let _ = builds::<<Src as Source<usize>>::Slice<'static>>;
+  }
+
+  // Borrowed tier: slices are reborrows, so a diagnostic built from one cannot outlive the
+  // request buffer.
+  assert_lattice_member::<str>();
+  assert_lattice_member::<[u8]>();
+  assert_lattice_member::<&'static str>();
+  assert_lattice_member::<&'static [u8]>();
+  assert_lattice_member::<bstr::BStr>();
+  assert_lattice_member::<&'static bstr::BStr>();
+
+  // Refcounted tier: slices own, so a diagnostic may escape the call that produced it.
+  assert_lattice_member::<bytes::Bytes>();
+  assert_lattice_member::<smol_bytes::shared::Bytes>();
+  assert_lattice_member::<smol_bytes::compact::Bytes>();
+  assert_lattice_member::<smol_bytes::Utf8Bytes>();
+  assert_lattice_member::<smol_bytes::compact::Utf8Bytes>();
+
+  // Three-way tier: inline, borrowed, or shared, decided at runtime but pinned by `'h`.
+  assert_lattice_member::<hipstr::HipStr<'static>>();
+  assert_lattice_member::<hipstr::HipByt<'static>>();
+}
+
+/// `introspection` — the second construction door, reached across the dependency edge.
+///
+/// With the feature off, `morandi::validator::schema::introspection` is not a module,
+/// `Schema::from_introspection` is not a method, and this function does not resolve.
+///
+/// It probes both halves of the door's surface: the schema and the SDL it was built from. The
+/// caller gets the two back so the test below can assert they describe the same thing, which is
+/// the door's whole claim in one line of a consumer's code.
+pub fn graphql_introspection(
+  response: &str,
+) -> Result<(morandi::validator::Schema, String), morandi::validator::schema::IntrospectionError> {
+  use morandi::validator::{Schema, schema::introspection};
+
+  let sdl = introspection::to_sdl(response)?;
+  let schema = Schema::from_introspection(response)?;
+  Ok((schema, sdl))
+}
+
+/// `validator`, the executable half — draft §5 validation reached across the dependency edge.
+///
+/// Returns how many rules fired. The sink is the caller's, which is the whole point of the seam:
+/// this function owns no diagnostic storage and neither does `morandi`.
+pub fn graphql_validate(sdl: &str, query: &str) -> u32 {
+  use morandi::{
+    parser::graphql::{
+      GraphQL,
+      ast::ExecutableDocument,
+      error::GraphqlErrors,
+      syntactic::{GraphqlLexer, executable_document},
+    },
+    validator::{Budget, Count, Scratch, validate_executable},
+  };
+
+  let schema = graphql_schema(sdl).expect("the probe's SDL is a schema");
+  let document = Parser::with_parser::<
+    GraphqlLexer<'_, str>,
+    ExecutableDocument<&str>,
+    GraphqlErrors<&str>,
+    _,
+    GraphQL,
+  >(executable_document)
+  .parse_str(query)
+  .expect("the probe's query parses");
+
+  let mut scratch = Scratch::new();
+  let mut sink = Count::new();
+  let _ = validate_executable(
+    &schema,
+    &document,
+    &mut scratch,
+    &Budget::default(),
+    &mut sink,
+  );
+  sink.get()
+}
+
+/// `validator`, the executable bound — asserted over `tokora`'s whole `Source<usize>` lattice.
+///
+/// [`validate_executable`] asks for one bound more than `Schema::build` does: `Clone` as well as
+/// `AsRef<[u8]>`. That is not a convenience. A `Diagnostic` **owns** the document's own spelling
+/// of the name it refused, because the design's escape contract says a diagnostic built from a
+/// refcounted source may outlive the call that produced it — and owning the slice means cloning
+/// it, which is a reborrow on the borrowed tier and a refcount bump on the rest.
+///
+/// So the claim to check is that the wider bound still admits every member. The assertion
+/// instantiates the real entry point at each `Slice` associated type rather than restating its
+/// bound, so it fails in both directions, exactly as its `Schema::build` twin does.
+///
+/// [`validate_executable`]: morandi::validator::validate_executable
+pub fn validator_executable_source_lattice() {
+  use morandi::{
+    lexer::tokora::Source,
+    parser::graphql::ast::ExecutableDocument,
+    validator::{Budget, Ignore, Invalid, Schema, Scratch, validate_executable},
+  };
+
+  fn assert_lattice_member<Src>()
+  where
+    Src: Source<usize> + ?Sized + 'static,
+    for<'a> <Src as Source<usize>>::Slice<'a>: AsRef<[u8]> + Clone,
+  {
+    fn validates<S: AsRef<[u8]> + Clone>(
+      schema: &Schema,
+      document: &ExecutableDocument<S>,
+      scratch: &mut Scratch,
+    ) -> Result<(), Invalid> {
+      validate_executable(schema, document, scratch, &Budget::default(), &mut Ignore)
+    }
+    let _ = validates::<<Src as Source<usize>>::Slice<'static>>;
+  }
+
+  // Borrowed tier: a diagnostic is pinned to the request buffer and must not escape it.
+  assert_lattice_member::<str>();
+  assert_lattice_member::<[u8]>();
+  assert_lattice_member::<&'static str>();
+  assert_lattice_member::<&'static [u8]>();
+  assert_lattice_member::<bstr::BStr>();
+  assert_lattice_member::<&'static bstr::BStr>();
+
+  // Refcounted tier: a diagnostic may escape, and cloning its subject is a refcount bump.
+  assert_lattice_member::<bytes::Bytes>();
+  assert_lattice_member::<smol_bytes::shared::Bytes>();
+  assert_lattice_member::<smol_bytes::compact::Bytes>();
+  assert_lattice_member::<smol_bytes::Utf8Bytes>();
+  assert_lattice_member::<smol_bytes::compact::Utf8Bytes>();
+
+  // Three-way tier: inline, borrowed, or shared, decided at runtime but pinned by `'h`.
+  assert_lattice_member::<hipstr::HipStr<'static>>();
+  assert_lattice_member::<hipstr::HipByt<'static>>();
+}
+
+/// `smallvec` — the error container is SmallVec-backed rather than `Vec`-backed.
+///
+/// The coercion is the probe: with the feature off the deref target is a `Vec` and the binding
+/// does not type-check.
+pub fn smallvec_backed_errors(errors: &morandi::lexer::graphql::error::LexerErrors) -> usize {
+  let inline: &smallvec::SmallVec<[morandi::lexer::graphql::error::LexerError; 1]> = errors;
+  inline.len()
+}
+
+/// `rowan` — the lossless CST tower, reachable through the crate named `morandi` for the first time
+/// (#81). A `parse_document` -> [`Parse`] -> `SyntaxNode` round trip.
+///
+/// [`Parse`]: morandi::parser::graphql::lossless::Parse
+pub fn lossless_round_trip(src: &str) -> String {
+  let parse: morandi::parser::graphql::lossless::Parse =
+    morandi::parser::graphql::lossless::parse_document(src);
+  let node: morandi::parser::graphql::lossless::SyntaxNode = parse.syntax();
+  node.text().to_string()
+}
+
+/// `lossless-coverage` — the per-node-kind hit counters the trivia gates measure with.
+pub fn lossless_coverage(src: &str) -> u32 {
+  use morandi::parser::{graphql::kinds::SyntaxKind, lossless::coverage};
+
+  coverage::reset::<SyntaxKind>();
+  let _ = morandi::parser::graphql::lossless::parse_document(src);
+  coverage::hits_of::<SyntaxKind>(SyntaxKind::Document)
+}
+
+/// `test-support` — the lossless suites' scaffolding, which is public API in a build that enables
+/// the feature and compiled to nothing in one that does not.
+pub fn test_support_scaffolding() {
+  morandi::parser::lossless::test_support::assert_kind_space_is_well_formed::<
+    morandi::parser::graphql::kinds::SyntaxKind,
+  >();
+}
+
+/// `bytes` — a `bytes::Bytes`-backed source.
+pub fn bytes_source() -> Option<morandi::lexer::graphql::ContextualKeyword> {
+  keyword_of(bytes::Bytes::from_static(b"query"))
+}
+
+/// `bstr` — a `bstr::BStr`-backed source.
+pub fn bstr_source() -> Option<morandi::lexer::graphql::ContextualKeyword> {
+  keyword_of(bstr::BStr::new(b"mutation"))
+}
+
+/// `hipstr` — a `hipstr::HipStr`-backed source.
+pub fn hipstr_source() -> Option<morandi::lexer::graphql::ContextualKeyword> {
+  keyword_of(hipstr::HipStr::from("subscription"))
+}
+
+/// `smol-bytes` — a `smol_bytes::shared::Bytes`-backed source.
+pub fn smol_bytes_source() -> Option<morandi::lexer::graphql::ContextualKeyword> {
+  keyword_of(smol_bytes::shared::Bytes::from_static(b"fragment"))
+}
+
+/// Classify an identifier held in whatever source type `S` is.
+///
+/// The four probes above differ only in that type, which is the whole of what their features
+/// gate: each source backing is an `impl` block that exists only under its feature, so a missing
+/// one is a trait-resolution failure here.
+fn keyword_of<S>(source: S) -> Option<morandi::lexer::graphql::ContextualKeyword>
+where
+  S: AsRef<[u8]>,
+  morandi::lexer::graphql::syntactic::SyntacticToken<S>:
+    morandi::lexer::tokora::utils::DowncastRef<morandi::lexer::graphql::ContextualKeyword>,
+{
+  use morandi::lexer::tokora::utils::DowncastRef as _;
+  morandi::lexer::graphql::syntactic::SyntacticToken::Identifier(source).downcast_ref()
+}
+
+// ---------------------------------------------------------------------------------------------
+// the compatibility aliases the merge promised to keep
+// ---------------------------------------------------------------------------------------------
+
+/// `morandi::parser::lexer::…` — the nested alias `morandi-parser` published as
+/// `morandi_parser::lexer::…`, preserved by `pub use crate::lexer` in the parser module.
+///
+/// The `same_type` binding is the assertion: it only compiles if the alias resolves to the very
+/// type `morandi::lexer` names, rather than to some parallel re-export.
+pub fn nested_lexer_alias(src: &str) -> usize {
+  let via_alias = morandi::parser::lexer::graphql::syntactic::SyntacticLexer::<str>::new(src);
+  let same_type: morandi::lexer::graphql::syntactic::SyntacticLexer<'_, str> = via_alias;
+  same_type.span().len()
+}
+
+/// `morandi::lexer::tokora` — the nested `tokora` re-export, an existing public path.
+pub fn nested_tokora_alias() -> morandi::lexer::tokora::SimpleSpan {
+  morandi::lexer::tokora::SimpleSpan::new(0, 0)
+}
+
+/// `morandi::ast_node!` — the `#[macro_export]`ed typed-wrapper macro, at the merged crate root
+/// rather than under `parser::`, exactly as `macro_export` has always placed it.
+pub mod exported_macro {
+  use morandi::parser::graphql::kinds::SyntaxKind as K;
+
+  morandi::ast_node!(
+    lang = morandi::parser::graphql::kinds::GraphQLLang;
+    /// A document, wrapped by the macro from outside the defining crate.
+    SmokeDocument => K::Document {
+      /// The document's definitions.
+      definitions: many SmokeDefinition,
+    }
+  );
+
+  morandi::ast_node!(
+    lang = morandi::parser::graphql::kinds::GraphQLLang;
+    /// A type-system definition.
+    SmokeDefinition => K::ObjectTypeDefinition {
+      /// The definition's name token.
+      name: tok K::Name,
+    }
+  );
+}
+
+#[cfg(test)]
+mod tests {
+  use std::collections::BTreeSet;
+
+  /// The source-lattice conformance assertion, run as a test so a failure names itself rather
+  /// than appearing as "the workspace does not build".
+  ///
+  /// The body compiles the claim; calling it is what puts it in a test report.
+  #[test]
+  fn the_validator_admits_every_source_slice_type() {
+    super::validator_source_lattice();
+  }
+
+  /// The validator, driven end to end across the dependency edge.
+  #[test]
+  fn the_validator_builds_a_schema_and_refuses_a_non_schema() {
+    let schema = super::graphql_schema("type Query { ok: Int }").expect("a schema");
+    assert!(schema.type_by_name(b"Query").is_some());
+    // Introspection is unconditional, feature or no feature.
+    assert!(schema.type_by_name(b"__Schema").is_some());
+
+    let errors = super::graphql_schema("type NotARoot { ok: Int }").expect_err("not a schema");
+    assert!(!errors.is_empty());
+  }
+
+  /// The introspection door, driven end to end across the dependency edge.
+  #[test]
+  fn the_introspection_door_builds_a_schema_and_refuses_a_non_response() {
+    const RESPONSE: &str = r#"{"data":{"__schema":{
+      "queryType":{"name":"Query"},
+      "directives":[],
+      "types":[
+        {"kind":"OBJECT","name":"Query","fields":[
+          {"name":"ok","args":[],"type":{"kind":"SCALAR","name":"Int"}}
+        ]},
+        {"kind":"SCALAR","name":"Int"}
+      ]
+    }}}"#;
+
+    let (schema, sdl) = super::graphql_introspection(RESPONSE).expect("a schema");
+    assert!(schema.type_by_name(b"Query").is_some());
+    // Injected by the build, not by the response — the meta-schema is unconditional.
+    assert!(schema.type_by_name(b"__Schema").is_some());
+    // ... and therefore not re-declared by the door.
+    assert!(sdl.contains("type Query"));
+    assert!(!sdl.contains("scalar Int"));
+
+    let error = super::graphql_introspection("not json").expect_err("not a response");
+    assert!(error.response_kind().is_some());
+  }
+
+  /// The executable entry point's bound, over the same lattice, for the same reason.
+  #[test]
+  fn the_validator_admits_every_source_slice_type_for_documents_too() {
+    super::validator_executable_source_lattice();
+  }
+
+  /// Draft §5 validation, driven end to end across the dependency edge.
+  #[test]
+  fn the_validator_accepts_and_refuses_executable_documents() {
+    const SDL: &str = "type Query { hero: Character } interface Character { name: String! }";
+    assert_eq!(super::graphql_validate(SDL, "{ hero { name } }"), 0);
+    assert_eq!(super::graphql_validate(SDL, "{ hero { nickname } }"), 1);
+  }
+
+  /// Features named in `morandi`'s manifest but deliberately not smoked, each with a written
+  /// reason.
+  ///
+  /// **Empty, and meant to stay that way.** An allowlist is how a census stops being one; the
+  /// entry that belongs here is a feature whose surface genuinely cannot be reached from a
+  /// dependent, and no such feature exists today.
+  const NOT_SMOKED: &[(&str, &str)] = &[];
+
+  /// Every feature `morandi` declares is enabled by this crate's dependency on it.
+  ///
+  /// Both manifests are read at **compile** time, so the test cannot pass by reading a file that
+  /// is not the one the build used, and the smoke's own feature list is parsed back out of its
+  /// manifest rather than restated here — one source of truth, not two that agree today.
+  #[test]
+  fn the_smoke_consumes_every_feature() {
+    let morandi: toml::Value = toml::from_str(include_str!("../../morandi/Cargo.toml"))
+      .expect("morandi/Cargo.toml is not valid TOML");
+    let smoke: toml::Value =
+      toml::from_str(include_str!("../Cargo.toml")).expect("this crate's Cargo.toml is invalid");
+
+    let declared: BTreeSet<String> = morandi
+      .get("features")
+      .and_then(toml::Value::as_table)
+      .expect("morandi declares no [features] table, which cannot be right")
+      .keys()
+      // `default` is a resolution of the others, not a capability of its own.
+      .filter(|name| name.as_str() != "default")
+      .cloned()
+      .collect();
+
+    let enabled: BTreeSet<String> = smoke
+      .get("dependencies")
+      .and_then(|deps| deps.get("morandi"))
+      .and_then(|morandi| morandi.get("features"))
+      .and_then(toml::Value::as_array)
+      .expect("this crate does not name a feature list on its `morandi` dependency")
+      .iter()
+      .map(|value| {
+        value
+          .as_str()
+          .expect("a feature entry that is not a string")
+          .to_owned()
+      })
+      .collect();
+
+    let excused: BTreeSet<String> = NOT_SMOKED
+      .iter()
+      .map(|(name, _)| (*name).to_owned())
+      .collect();
+
+    // A census over an empty set passes vacuously, which is the failure mode this whole crate is
+    // about. Assert it read something first.
+    assert!(
+      declared.len() >= 13,
+      "read only {} features out of morandi's manifest; the parse is wrong, not the manifest",
+      declared.len()
+    );
+
+    let unsmoked: Vec<&String> = declared.difference(&enabled).collect();
+    let unsmoked: Vec<&&String> = unsmoked
+      .iter()
+      .filter(|name| !excused.contains(**name))
+      .collect();
+    assert!(
+      unsmoked.is_empty(),
+      "morandi declares {unsmoked:?} and this crate does not enable them, so nothing compiles \
+       their surface through the dependency edge — add a probe in `lib.rs` and the feature here, \
+       or record a written reason in NOT_SMOKED"
+    );
+
+    // The other direction. A feature enabled here that morandi no longer declares would already
+    // have failed cargo's resolution, but a name that moved into `default` or an entry left
+    // behind by a rename would not, and either makes the list above stop describing the crate.
+    let phantom: Vec<&String> = enabled.difference(&declared).collect();
+    assert!(
+      phantom.is_empty(),
+      "this crate enables {phantom:?}, which morandi does not declare as a non-default feature"
+    );
+
+    for (name, _) in NOT_SMOKED {
+      assert!(
+        declared.contains(*name),
+        "NOT_SMOKED excuses `{name}`, which morandi no longer declares; a stale excuse hides the \
+         next real one"
+      );
+    }
+  }
+}
