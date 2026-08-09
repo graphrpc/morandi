@@ -35,6 +35,7 @@ morandi = { path = "../morandi", default-features = false, features = [
   "parser",
   "validator",
   "introspection",
+  "proto",
   "smallvec",
   "bytes",
   "bstr",
