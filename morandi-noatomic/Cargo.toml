@@ -15,7 +15,7 @@ publish = false
 #
 # It does that by compiling `morandi`'s own files — `#[path]`-included, not copied. A copy would
 # pass forever after the original drifted; this member fails to build the moment a `use` in
-# `morandi/src/validator/schema/repr/` reaches outside `core` and `alloc`.
+# `morandi-schema/src/repr/` reaches outside `core` and `alloc`.
 #
 # The gate is `cargo build -p morandi-noatomic --target thumbv6m-none-eabi`. `morandi` itself cannot
 # build for that target and is not expected to: its syntactic AST offers an `Arc`-backed list-type
