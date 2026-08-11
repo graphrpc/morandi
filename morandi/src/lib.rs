@@ -3,21 +3,26 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![deny(missing_docs)]
 
-#[cfg(not(feature = "std"))]
-extern crate alloc as std;
+// The `extern crate alloc as std;` alias that used to sit here is GONE, and its deletion is the
+// last commit's `#[allow(unused_extern_crates)]` coming good: the alias existed so this crate's
+// own modules could spell their allocations `std::boxed::Box`, and this crate has no modules left.
+// Each member carries its own. `#![no_std]` above still means what it says — an umbrella that
+// forwards a `no_std` stack must not itself link `std`.
 
-#[cfg(feature = "std")]
-extern crate std;
-
-// Deliberately no outer doc comment, unlike the three modules below. Rustdoc resolves the MERGED
+// Deliberately no outer doc comment, unlike the modules below. Rustdoc resolves the MERGED
 // fragments of a module's documentation in the scope of whichever attribute came from outside, so
-// an outer comment here would reinterpret every link in `diagnostic/mod.rs` as one rooted in
+// an outer comment here would reinterpret every link in the module's own header as one rooted in
 // `morandi` — sixteen `unresolved link` errors under `RUSTDOCFLAGS="-D warnings"`, all of them for
 // items that are right there in the module. `validator/mod.rs` pays for its outer comment by
 // spelling every link crate-absolute; this module does not, because it is written to be lifted
 // into `tokora` unchanged and a `crate::`-rooted link is the one thing in it that would not
 // survive the move. The module's own header supplies the summary line the crate index shows.
-pub mod diagnostic;
+//
+// It lives in `morandi-schema` now, not because it is about schemas but because that is the LOWEST
+// crate that needs it: `schema::error` and `schema::introspection::error` implement `Diagnose`.
+// The re-export is what keeps `morandi::diagnostic` the ungated path it has always been, and it is
+// why `morandi-schema` is an unconditional dependency below rather than one behind `validator`.
+pub use morandi_schema::diagnostic;
 
 /// Lexers for GraphQL and GraphQL-like DSLs.
 ///
@@ -50,10 +55,18 @@ pub mod diagnostic;
 ///
 #[cfg_attr(feature = "graphql", doc = "- [`graphql`](lexer::graphql)")]
 #[cfg_attr(feature = "graphqlx", doc = "- [`graphqlx`](lexer::graphqlx)")]
-// Scoped here rather than crate-wide: it was `#![allow(clippy::result_large_err)]` on the
-// `morandi-lexer` crate root, and the merge is the moment it stops covering the parser too.
-#[allow(clippy::result_large_err)]
-pub mod lexer;
+///
+/// The layer is the `morandi-lexer` crate; this is the name it has always had inside `morandi` and
+/// the path every consumer already writes.
+#[doc(inline)]
+pub use morandi_lexer as lexer;
+
+/// Declares a keyword token type for a dialect.
+///
+/// Re-exported so `morandi::keyword!` keeps naming the macro it named before the lexer became its
+/// own crate. `#[macro_export]` puts a macro at its defining crate's root, so the split would
+/// otherwise have moved this one out from under every caller.
+pub use morandi_lexer::keyword;
 
 /// Parsers for GraphQL and GraphQL-like DSLs.
 ///
@@ -69,12 +82,31 @@ pub mod lexer;
   doc = "- [`graphqlx`](parser::graphqlx) — adds imports, generics, where-clauses, map and set \
          types, and namespaced paths on top of GraphQL."
 )]
+///
+/// The layer is the `morandi-parser` crate; this is the name it has always had inside `morandi` and
+/// the path every consumer already writes.
 #[cfg(feature = "parser")]
 #[cfg_attr(docsrs, doc(cfg(feature = "parser")))]
-// Scoped here rather than crate-wide: it was `#![allow(clippy::type_complexity)]` on the
-// `morandi-parser` crate root, and the merge is the moment it stops covering the lexer too.
-#[allow(clippy::type_complexity)]
-pub mod parser;
+#[doc(inline)]
+pub use morandi_parser as parser;
+
+/// Declares a typed keyword atom.
+///
+/// Re-exported for the reason [`keyword!`](keyword) is: `#[macro_export]` puts a macro at its
+/// defining crate's root, so `morandi::typed_keyword_atom!` would otherwise have moved out from
+/// under every caller when the parser became its own crate.
+#[cfg(feature = "parser")]
+#[cfg_attr(docsrs, doc(cfg(feature = "parser")))]
+pub use morandi_parser::typed_keyword_atom;
+
+/// Declares a typed wrapper over a lossless CST node.
+///
+/// Re-exported for the reason [`keyword!`](keyword) is. Gated on `rowan` rather than on `parser`
+/// because the module that defines it is: a `#[macro_export]` macro exists exactly when the file
+/// holding it is compiled.
+#[cfg(feature = "rowan")]
+#[cfg_attr(docsrs, doc(cfg(feature = "rowan")))]
+pub use morandi_parser::ast_node;
 
 /// GraphQL document validation, and the built-once schema every rule reads.
 ///
@@ -107,9 +139,13 @@ pub mod parser;
   doc = "the GraphQLx dialect has no validator, deliberately: its extensions have no \
          specification semantics to validate against."
 )]
+///
+/// The layer is the `morandi-compiler` crate; `validator` is the name it has always had inside
+/// `morandi` and the path every consumer already writes.
 #[cfg(feature = "validator")]
 #[cfg_attr(docsrs, doc(cfg(feature = "validator")))]
-pub mod validator;
+#[doc(inline)]
+pub use morandi_compiler as validator;
 
 /// Draft §6 execution, as a Sans-I/O state machine.
 ///
@@ -124,11 +160,197 @@ pub mod validator;
 ///
 /// Requires `validator`, because execution is entered with a document the draft §5 rules have
 /// already accepted.
+///
+/// The layer is the `morandi-proto` crate; this is the name it has always had inside `morandi` and
+/// the path every consumer already writes.
 #[cfg(feature = "proto")]
 #[cfg_attr(docsrs, doc(cfg(feature = "proto")))]
-pub mod proto;
+#[doc(inline)]
+pub use morandi_proto as proto;
 
 #[doc(hidden)]
 pub mod __private {
   pub use tokora;
 }
+
+// ── THE UMBRELLA'S FEATURES ARE THE GATE, AND THIS IS WHAT MAKES THAT TRUE ───────────────────
+//
+// A feature of `morandi` gates what it claims ONLY where this file writes the `#[cfg]`. `parser`,
+// `validator` and `proto` do — they gate the `pub use` statements above, and a second dependency
+// naming the member directly cannot conjure the module. Every other feature here merely FORWARDS
+// to a member feature, and the `#[cfg]` that decides the item then lives inside the member, where
+// cargo unifies it across the whole graph.
+//
+// Measured on this tree, not argued. A consumer with
+//
+//     morandi        = { default-features = false, features = ["std", "parser"] }
+//     morandi-parser = { path = … }            # a second dependency, at its own defaults
+//
+// compiled `pub use morandi::parser::graphqlx;` — a path it had never enabled — and the same source
+// with the second dependency removed failed with `unresolved import`. Ten of ten forwarded pairs
+// behaved that way; the four that morandi `#[cfg]`s itself did not. `ci/downstream.sh` is that
+// experiment, kept.
+//
+// A FACADE CANNOT CLOSE IT. `pub mod parser { #[cfg(feature = "graphqlx")] pub use … }` would fix
+// the root path and reach neither the nested gates (`parser::graphql::lossless` is `rowan`'s,
+// three levels down) nor the trait impls, which are not namespaced at all — `morandi/bytes` gates
+// `impl Source for Bytes`, and no re-export can hide an impl.
+//
+// So the equivalence is asserted instead, and a graph that violates it does not compile. Each
+// member publishes its resolved features as constants and this block requires them to agree with
+// morandi's own. The wrong state is unrepresentable rather than merely discouraged, and the error
+// names the feature and the two ways out.
+//
+// WHAT IT COSTS, stated because it is a real cost: a consumer who deliberately wants
+// `morandi-parser/graphqlx` while holding `morandi/graphqlx` off can no longer have both in one graph.
+// That configuration is exactly the one the pre-split crate made impossible, so refusing it is the
+// contract being kept, not a new restriction — but it is now a hard error where before the split
+// it was unreachable and after the split it was silent.
+//
+// WHAT THIS FENCE DOES NOT COVER, stated because a claim wider than what it holds is the defect it
+// was built against. It covers MEMBER features — the 26 `cargo metadata` reports across the five
+// crates morandi re-exports. Several `morandi` features ALSO forward to third-party ones: `bytes`
+// forwards `tokora/bytes_1`, and `impl Source for bytes::Bytes` comes from tokora, not from
+// `morandi-lexer`. Measured on this tree: a consumer with `morandi/bytes` off and `tokora/bytes_1`
+// enabled directly gets that impl, and nothing here fires — tokora publishes no feature witnesses
+// and this repository cannot give it any. That is NOT a regression from the split: `morandi/bytes`
+// forwarded `tokora/bytes_1` on `origin/feat/proto` too, so the same graph did the same thing
+// before any crate moved. It is a pre-existing bound of the umbrella, now written down.
+//
+// Derived, not remembered: `ci/feature_reachability.py` reads every member feature out of
+// `cargo metadata`, pairs each with its umbrella twin — the namesake, or an explicit entry in
+// `ci/downstream_pairs.py`'s `EQ_TWIN`, and a pair with neither is a FINDING — and fails when one
+// has no constant in its member or no assertion here. There is no way to leave a pair out; the
+// revision that had one skipped `morandi-schema/build`, which is impl-bearing, and was green over it.
+
+const _: () = {
+  assert!(
+    morandi_lexer::__features::BSTR == cfg!(feature = "bstr"),
+    "`morandi-lexer/bstr` and `morandi/bstr` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/bstr` too, or stop enabling\n     `morandi-lexer/bstr`."
+  );
+  assert!(
+    morandi_lexer::__features::BYTES == cfg!(feature = "bytes"),
+    "`morandi-lexer/bytes` and `morandi/bytes` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/bytes` too, or stop enabling\n     `morandi-lexer/bytes`."
+  );
+  assert!(
+    morandi_lexer::__features::GRAPHQL == cfg!(feature = "graphql"),
+    "`morandi-lexer/graphql` and `morandi/graphql` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/graphql` too, or stop enabling\n     `morandi-lexer/graphql`."
+  );
+  assert!(
+    morandi_lexer::__features::GRAPHQLX == cfg!(feature = "graphqlx"),
+    "`morandi-lexer/graphqlx` and `morandi/graphqlx` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/graphqlx` too, or stop enabling\n     `morandi-lexer/graphqlx`."
+  );
+  assert!(
+    morandi_lexer::__features::HIPSTR == cfg!(feature = "hipstr"),
+    "`morandi-lexer/hipstr` and `morandi/hipstr` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/hipstr` too, or stop enabling\n     `morandi-lexer/hipstr`."
+  );
+  assert!(
+    morandi_lexer::__features::SMALLVEC == cfg!(feature = "smallvec"),
+    "`morandi-lexer/smallvec` and `morandi/smallvec` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/smallvec` too, or stop enabling\n     `morandi-lexer/smallvec`."
+  );
+  assert!(
+    morandi_lexer::__features::SMOL_BYTES == cfg!(feature = "smol-bytes"),
+    "`morandi-lexer/smol-bytes` and `morandi/smol-bytes` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/smol-bytes` too, or stop enabling\n     `morandi-lexer/smol-bytes`."
+  );
+  assert!(
+    morandi_lexer::__features::STD == cfg!(feature = "std"),
+    "`morandi-lexer/std` and `morandi/std` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/std` too, or stop enabling\n     `morandi-lexer/std`."
+  );
+};
+
+#[cfg(feature = "parser")]
+const _: () = {
+  assert!(
+    morandi_parser::__features::BSTR == cfg!(feature = "bstr"),
+    "`morandi-parser/bstr` and `morandi/bstr` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/bstr` too, or stop enabling\n     `morandi-parser/bstr`."
+  );
+  assert!(
+    morandi_parser::__features::BYTES == cfg!(feature = "bytes"),
+    "`morandi-parser/bytes` and `morandi/bytes` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/bytes` too, or stop enabling\n     `morandi-parser/bytes`."
+  );
+  assert!(
+    morandi_parser::__features::GRAPHQL == cfg!(feature = "graphql"),
+    "`morandi-parser/graphql` and `morandi/graphql` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/graphql` too, or stop enabling\n     `morandi-parser/graphql`."
+  );
+  assert!(
+    morandi_parser::__features::GRAPHQLX == cfg!(feature = "graphqlx"),
+    "`morandi-parser/graphqlx` and `morandi/graphqlx` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/graphqlx` too, or stop enabling\n     `morandi-parser/graphqlx`."
+  );
+  assert!(
+    morandi_parser::__features::HIPSTR == cfg!(feature = "hipstr"),
+    "`morandi-parser/hipstr` and `morandi/hipstr` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/hipstr` too, or stop enabling\n     `morandi-parser/hipstr`."
+  );
+  assert!(
+    morandi_parser::__features::LOSSLESS_COVERAGE == cfg!(feature = "lossless-coverage"),
+    "`morandi-parser/lossless-coverage` and `morandi/lossless-coverage` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/lossless-coverage` too, or stop enabling\n     `morandi-parser/lossless-coverage`."
+  );
+  assert!(
+    morandi_parser::__features::ROWAN == cfg!(feature = "rowan"),
+    "`morandi-parser/rowan` and `morandi/rowan` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/rowan` too, or stop enabling\n     `morandi-parser/rowan`."
+  );
+  assert!(
+    morandi_parser::__features::SMALLVEC == cfg!(feature = "smallvec"),
+    "`morandi-parser/smallvec` and `morandi/smallvec` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/smallvec` too, or stop enabling\n     `morandi-parser/smallvec`."
+  );
+  assert!(
+    morandi_parser::__features::SMOL_BYTES == cfg!(feature = "smol-bytes"),
+    "`morandi-parser/smol-bytes` and `morandi/smol-bytes` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/smol-bytes` too, or stop enabling\n     `morandi-parser/smol-bytes`."
+  );
+  assert!(
+    morandi_parser::__features::STD == cfg!(feature = "std"),
+    "`morandi-parser/std` and `morandi/std` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/std` too, or stop enabling\n     `morandi-parser/std`."
+  );
+  assert!(
+    morandi_parser::__features::TEST_SUPPORT == cfg!(feature = "test-support"),
+    "`morandi-parser/test-support` and `morandi/test-support` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/test-support` too, or stop enabling\n     `morandi-parser/test-support`."
+  );
+};
+
+const _: () = {
+  // `build` is the one pair whose twin is not its namesake: there is no `morandi/build`, and
+  // `morandi/validator` is what turns it on. It was EXEMPTED from this fence in `0c1a841`, on a
+  // reason measured over PATHS — "a consumer with `morandi-schema/build` on and `morandi/validator`
+  // off cannot name `SchemaBuilder`", which is true and is not the property. `build` also gates
+  // `impl Diagnose for SchemaError` (`morandi-schema/src/error.rs:1001`), and an impl is not
+  // namespaced — which is the argument this whole fence was built on, applied to every pair
+  // except the one it was written in the same commit as. Measured on this tree before the fix: a
+  // consumer with `morandi/{std,parser,graphql}` and `morandi-schema/build` compiled a function
+  // demanding `morandi::diagnostic::Diagnose` over `morandi_schema::SchemaError`, with every const
+  // assertion passing.
+  assert!(
+    morandi_schema::__features::BUILD == cfg!(feature = "validator"),
+    "`morandi-schema/build` and `morandi/validator` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` items gated by it — including `impl Diagnose for\n     SchemaError`, which is not namespaced and no re-export can hide — would then appear or\n     vanish behind a consumer who never asked. Enable `morandi/validator` too, or stop enabling\n     `morandi-schema/build`."
+  );
+  assert!(
+    morandi_schema::__features::INTROSPECTION == cfg!(feature = "introspection"),
+    "`morandi-schema/introspection` and `morandi/introspection` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/introspection` too, or stop enabling\n     `morandi-schema/introspection`."
+  );
+  assert!(
+    morandi_schema::__features::STD == cfg!(feature = "std"),
+    "`morandi-schema/std` and `morandi/std` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/std` too, or stop enabling\n     `morandi-schema/std`."
+  );
+};
+
+#[cfg(feature = "validator")]
+const _: () = {
+  assert!(
+    morandi_compiler::__features::INTROSPECTION == cfg!(feature = "introspection"),
+    "`morandi-compiler/introspection` and `morandi/introspection` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/introspection` too, or stop enabling\n     `morandi-compiler/introspection`."
+  );
+  assert!(
+    morandi_compiler::__features::ROWAN == cfg!(feature = "rowan"),
+    "`morandi-compiler/rowan` and `morandi/rowan` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/rowan` too, or stop enabling\n     `morandi-compiler/rowan`."
+  );
+  assert!(
+    morandi_compiler::__features::STD == cfg!(feature = "std"),
+    "`morandi-compiler/std` and `morandi/std` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/std` too, or stop enabling\n     `morandi-compiler/std`."
+  );
+};
+
+#[cfg(feature = "proto")]
+const _: () = {
+  assert!(
+    morandi_proto::__features::STD == cfg!(feature = "std"),
+    "`morandi-proto/std` and `morandi/std` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/std` too, or stop enabling\n     `morandi-proto/std`."
+  );
+};
