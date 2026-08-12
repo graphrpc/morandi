@@ -285,6 +285,10 @@ const _: () = {
     "`morandi-parser/lossless-coverage` and `morandi/lossless-coverage` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/lossless-coverage` too, or stop enabling\n     `morandi-parser/lossless-coverage`."
   );
   assert!(
+    morandi_parser::__features::MATERIALIZED_NUMBERS == cfg!(feature = "materialized-numbers"),
+    "`morandi-parser/materialized-numbers` and `morandi/materialized-numbers` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/materialized-numbers` too, or stop enabling\n     `morandi-parser/materialized-numbers`."
+  );
+  assert!(
     morandi_parser::__features::ROWAN == cfg!(feature = "rowan"),
     "`morandi-parser/rowan` and `morandi/rowan` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/rowan` too, or stop enabling\n     `morandi-parser/rowan`."
   );
