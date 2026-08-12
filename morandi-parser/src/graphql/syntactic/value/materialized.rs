@@ -35,6 +35,18 @@
 //! `BigInt`-style handling of beyond-range values parses with it instead. Rendering such a value
 //! back out as a JSON string is the output side's decision and does not belong here.
 //!
+//! # This is the *permissive* width, and the sibling is the specified one
+//!
+//! `i64` is not what draft §3.5.1 says an `Int` is — it says 32 bits. This module accepts
+//! `2147483648`, which is a well-formed `IntValue` under §2.9.1's grammar and not a conformant
+//! `Int`, and
+//! [`syntactic::value::materialized32`](crate::graphql::syntactic::value::materialized32) is the
+//! same productions at the width the specification names. Neither is the "safe" choice: this one
+//! answers *what did the author write*, that one answers *what does this document mean under the
+//! specification*, and the [`IntWidth`](crate::graphql::error::IntWidth) on an
+//! [`ErrorData::IntOverflow`](crate::graphql::error::ErrorData::IntOverflow) is how a report says
+//! which question was asked.
+//!
 //! # Why free functions and no `graphql` method
 //!
 //! [`super`] hangs its public entry points off the AST types as `Node::graphql`. **The leaves
@@ -75,11 +87,17 @@ use crate::graphql::{
   error::GraphqlError as DialectGraphqlError,
 };
 
-/// One bound set for the whole module, and one doc line per entry.
+/// One bound set for every materialising module, and one doc line per entry.
 ///
 /// Wider than each production strictly needs — `string_value` reads no bytes and `variable_value`
 /// downcasts no keyword — deliberately: a module whose contract is "available wherever the source
 /// text can be read" is one sentence, and every backing this crate ships satisfies it.
+///
+/// [`materialized32`](super::materialized32) imports it rather than declaring its own. The two
+/// modules are the same productions at two integer widths, so their bound sets are the same
+/// question; two copies of a where-clause are two things that can disagree, and a consumer
+/// reading "available wherever the source text can be read" would then have to check which
+/// module it was said about.
 macro_rules! materialized_parser {
   (
     $name:ident,
@@ -110,6 +128,8 @@ macro_rules! materialized_parser {
     $body
   };
 }
+
+pub(super) use materialized_parser;
 
 /// Converts a parsed slice-payload integer node in place, keeping its span.
 ///
