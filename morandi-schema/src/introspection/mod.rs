@@ -91,7 +91,9 @@
 //! [the two-door agreement test]: https://github.com/graphrpc/morandi/blob/main/morandi/tests/validator_introspection.rs
 //! [`Schema::build`]: super::Schema::build
 
+mod decode;
 mod error;
+mod json;
 mod model;
 mod sdl;
 
