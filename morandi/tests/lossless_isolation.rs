@@ -224,6 +224,7 @@ const ALLOWED_CRATE_ROOTS: &[(&str, &[&str])] = &[
       "crate::lossless",
       "crate::type_system",
       "morandi_lexer::graphql",
+      "morandi_lexer::limits",
     ],
   ),
   (
@@ -233,6 +234,7 @@ const ALLOWED_CRATE_ROOTS: &[(&str, &[&str])] = &[
       "crate::graphqlx",
       "crate::lossless",
       "morandi_lexer::graphqlx",
+      "morandi_lexer::limits",
     ],
   ),
 ];
