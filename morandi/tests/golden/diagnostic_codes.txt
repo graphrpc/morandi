@@ -6,6 +6,7 @@
 # --test diagnostic_codes`, which rewrites this and then fails.
 ResponseErrorKind::DoubleNonNull = morandi::introspection::double-non-null
 ResponseErrorKind::InvalidEnumValue = morandi::introspection::invalid-enum-value
+ResponseErrorKind::InvalidMetaType = morandi::introspection::invalid-meta-type
 ResponseErrorKind::InvalidName = morandi::introspection::invalid-name
 ResponseErrorKind::MalformedDefaultValue = morandi::introspection::malformed-default-value
 ResponseErrorKind::MalformedJson = morandi::introspection::malformed-json
@@ -120,4 +121,5 @@ SchemaErrorKind::UndefinedType = morandi::schema::undefined-type
 SchemaErrorKind::UndefinedUnionMember = morandi::schema::undefined-union-member
 SchemaErrorKind::UnexpectedRequiredArgument = morandi::schema::unexpected-required-argument
 SchemaErrorKind::UnionMemberNotObject = morandi::schema::union-member-not-object
+SchemaErrorKind::UnreadableText = morandi::schema::unreadable-text
 SchemaErrorKind::UnsupportedDirectiveLocation = morandi::schema::unsupported-directive-location
