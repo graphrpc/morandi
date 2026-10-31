@@ -295,7 +295,7 @@ macro_rules! dialect {
 
         // NO smol-bytes ROW, and the reason is the manifest rather than the door.
         // `morandi/Cargo.toml` forwards that feature (`morandi-lexer/smol-bytes`,
-        // `morandi-parser/smol-bytes`, `tokora/smol_bytes_0_1`) and takes no `dep:` on the crate, so
+        // `morandi-parser/smol-bytes`, `tokora/smol-bytes_0_2`) and takes no `dep:` on the crate, so
         // this test — which is compiled against `morandi` — cannot name the four types. Their
         // `LosslessSource` implementations live beside the others in
         // `morandi-parser/src/lossless/source.rs` and are compiled by that crate's own
