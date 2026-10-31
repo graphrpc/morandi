@@ -801,7 +801,7 @@ macro_rules! smoke_int {
         literal: &str,
       ) -> Result<bool, Option<morandi::parser::graphql::error::IntWidth>> {
         use morandi::{
-          lexer::tokora::try_parse_input::ParseAttempt,
+          lexer::tokora::ParseAttempt,
           parser::graphql::{
             GraphQL,
             ast::IntValue,

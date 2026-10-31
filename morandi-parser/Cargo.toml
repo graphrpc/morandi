@@ -97,7 +97,7 @@ smallvec = ["morandi-lexer/smallvec"]
 bytes = ["dep:bytes", "morandi-lexer/bytes", "tokora/bytes_1"]
 bstr = ["dep:bstr", "morandi-lexer/bstr"]
 hipstr = ["dep:hipstr", "morandi-lexer/hipstr", "tokora/hipstr_0_8"]
-smol-bytes = ["dep:smol-bytes", "morandi-lexer/smol-bytes", "tokora/smol_bytes_0_1"]
+smol-bytes = ["dep:smol-bytes", "morandi-lexer/smol-bytes", "tokora/smol-bytes_0_2"]
 
 # The lossless CST tower. `std` because the runner needs it.
 #
