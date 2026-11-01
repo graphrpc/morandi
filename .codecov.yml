@@ -8,8 +8,8 @@ ignore:
   - "**tests/*"
   - "**ci/*"
   - "**/*test*.rs"
-  - "morandi-smoke/"
-  - "morandi-noatomic/"
+  - "tests/morandi-smoke/"
+  - "tests/morandi-noatomic/"
   - "morandi-benches/"
 
 coverage:

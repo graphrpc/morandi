@@ -4,11 +4,11 @@ members = [
   "morandi-proto",
   "morandi",
   "morandi-lexer",
-  "morandi-noatomic",
+  "tests/morandi-noatomic",
   "morandi-parser",
   "morandi-compiler",
   "morandi-schema",
-  "morandi-smoke",
+  "tests/morandi-smoke",
 ]
 
 # ── ONE MEMBER PULLS `morandi` PAST ITS DEFAULT FEATURE SET ────────────────────────────────────
