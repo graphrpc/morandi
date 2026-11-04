@@ -42,6 +42,7 @@ Rule::LeafFieldSelections = morandi::validation::leaf-field-selections
 Rule::LoneAnonymousOperation = morandi::validation::lone-anonymous-operation
 Rule::MergeDepthBudget = morandi::validation::merge-depth-budget
 Rule::MergeWorkBudget = morandi::validation::merge-work-budget
+Rule::NoSchemaIntrospection = morandi::validation::no-schema-introspection
 Rule::OperationNameUniqueness = morandi::validation::operation-name-uniqueness
 Rule::OperationTypeExistence = morandi::validation::operation-type-existence
 Rule::RequiredArguments = morandi::validation::required-arguments
