@@ -81,8 +81,10 @@ morandi = { path = "../../morandi", default-features = false }
 morandi-lexer = { path = "../../morandi-lexer", default-features = false, optional = true }
 morandi-parser = { path = "../../morandi-parser", default-features = false, optional = true }
 morandi-schema = { path = "../../morandi-schema", default-features = false, optional = true }
+morandi-semantics = { path = "../../morandi-semantics", default-features = false, optional = true }
 morandi-compiler = { path = "../../morandi-compiler", default-features = false, optional = true }
 morandi-proto = { path = "../../morandi-proto", default-features = false, optional = true }
+morandi-analysis = { path = "../../morandi-analysis", default-features = false, optional = true }
 
 # The consumer's own copy of a source crate, for the one probe whose capability is a trait impl
 # rather than a path. It carries no morandi feature, which is the same omission pql's `tokora` entry

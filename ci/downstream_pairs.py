@@ -10,7 +10,7 @@ whole graph, so any other dependency naming that member can switch the capabilit
 
 Every gate in this repository builds THIS workspace, where nothing else requests those member
 features. The leak needs a **second requester in a downstream graph**, so it needs a downstream.
-`ci/downstream/` is one: its own workspace root, path dependencies on all six crates, no
+`ci/downstream/` is one: its own workspace root, a path dependency on every published crate, no
 dev-dependencies, and no morandi feature in its manifest.
 
 Measured before the repair, with `morandi = { default-features = false, features = ["std",
@@ -24,7 +24,8 @@ forwarded pairs behaved that way. The four features `morandi` `#[cfg]`s itself â
     EQ-POS(member, f)   morandi/std, morandi/f, member/f          must COMPILE
     EQ-LEAK(member, f)  morandi/std,           member/f         must FAIL, on the equivalence assert
 
-An `alloc` pair's EQ-LEAK drops `morandi/std`, which implies `morandi/alloc`; a `std` pair has none.
+An `alloc` pair's EQ-LEAK drops `morandi/std` too, so its `morandi` has no tier at all; a `std` pair
+has none, because every base carries `morandi/std`.
 
 EQ is **total over every member feature** but a pure alias (see `ALIAS_VERSION`) â€” the pair list
 comes out of `cargo metadata`, so a feature added to a member without a leg here is an error rather
@@ -77,8 +78,13 @@ UMBRELLA = "morandi"
 
 # Members whose features `morandi` forwards. `morandi-smoke`, `morandi-noatomic` and `source-census` are
 # not re-exported by anything and have no features; the planner rejects an unexpected member rather
-# than skipping it, so a sixth layer cannot arrive unnoticed.
-MEMBERS = ("morandi-lexer", "morandi-parser", "morandi-schema", "morandi-compiler", "morandi-proto")
+# than skipping it, so a new layer cannot arrive unnoticed. `morandi-semantics` is the one member
+# here that `morandi` does not re-export: it asserts the crate's features all the same, through the
+# edge `validator` and `analysis` turn on.
+MEMBERS = (
+  "morandi-lexer", "morandi-parser", "morandi-semantics", "morandi-schema", "morandi-compiler",
+  "morandi-proto", "morandi-analysis",
+)
 
 # THE ONLY ESCAPE FROM BEING ASSERTED IS TO NAME A DIFFERENT TWIN, never to be left out.
 #
@@ -153,8 +159,10 @@ PRESENCE = {
   "morandi-lexer": (),
   "morandi-schema": (),
   "morandi-parser": ("parser",),
+  "morandi-semantics": ("parser", "graphql", "validator"),
   "morandi-compiler": ("parser", "graphql", "validator"),
   "morandi-proto": ("parser", "graphql", "validator", "proto"),
+  "morandi-analysis": ("parser", "graphqlx", "analysis"),
 }
 
 
@@ -297,8 +305,9 @@ def plan(workspace_manifest: pathlib.Path, fixture_manifest: pathlib.Path) -> in
     # Recorded rather than skipped in silence.
     if twin in PRESENCE[member] or twin == "std":
       legs.append(("EQ-LEAK-NA", f"{member}/{feature}", ",".join(base)))
-    # `morandi/std` implies `morandi/alloc` as well, so an `alloc` pair leaks on the base without it:
-    # the presence features alone, the one graph where the member has `alloc` and `morandi` does not.
+    # An `alloc` pair leaks on the base without `morandi/std`: the presence features alone, the one
+    # graph where the member has `alloc` and `morandi` has no tier at all. `morandi/std` does not imply
+    # `morandi/alloc`, so the full base would disagree too; the narrower graph is the one built.
     elif twin == "alloc":
       leak_base = [f for f in base if f != "morandi/std"]
       legs.append(("EQ-LEAK", f"{member}/{feature}",

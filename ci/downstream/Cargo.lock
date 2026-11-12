@@ -226,6 +226,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "morandi-analysis"
+version = "0.0.0"
+dependencies = [
+ "morandi-lexer",
+ "morandi-parser",
+ "morandi-semantics",
+ "tokora",
+]
+
+[[package]]
 name = "morandi-compiler"
 version = "0.0.0"
 dependencies = [
@@ -241,10 +251,12 @@ dependencies = [
  "bytes",
  "morandi-proto",
  "morandi",
+ "morandi-analysis",
  "morandi-compiler",
  "morandi-lexer",
  "morandi-parser",
  "morandi-schema",
+ "morandi-semantics",
 ]
 
 [[package]]
@@ -273,8 +285,13 @@ name = "morandi-schema"
 version = "0.0.0"
 dependencies = [
  "morandi-parser",
+ "morandi-semantics",
  "tokora",
 ]
+
+[[package]]
+name = "morandi-semantics"
+version = "0.0.0"
 
 [[package]]
 name = "syn"

@@ -1,4 +1,4 @@
-#![cfg(all(feature = "rowan_0_17", feature = "graphql"))]
+#![cfg(all(feature = "rowan_0_17", feature = "std", feature = "graphql"))]
 
 use morandi::parser::{
   graphql::lossless::trivia, lexer::graphql::lossless::LosslessTokenKind as Kind,

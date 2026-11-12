@@ -3,11 +3,13 @@ members = [
   "ci/source_census",
   "morandi-proto",
   "morandi",
+  "morandi-analysis",
   "morandi-lexer",
   "tests/morandi-noatomic",
   "morandi-parser",
   "morandi-compiler",
   "morandi-schema",
+  "morandi-semantics",
   "tests/morandi-smoke",
 ]
 
@@ -25,11 +27,11 @@ members = [
 # change this arithmetic, because a package's own dev-dependencies are not another member's
 # feature request.
 #
-# THE SPLIT DID NOT CHANGE THIS ARITHMETIC, and it is worth saying why not: the five member crates
-# below `morandi` are reached only THROUGH it, so `morandi-smoke`'s request travels down the same edges
-# a dependent's does. What the split does change is that a bare workspace command now also selects
-# those five directly, each at its own default — which is a wider build, not a wider resolve of
-# `morandi`.
+# THE SPLIT DID NOT CHANGE THIS ARITHMETIC, and it is worth saying why not: the member crates below
+# `morandi` are reached only THROUGH it, so `morandi-smoke`'s request travels down the same edges a
+# dependent's does. What the split does change is that a bare workspace command now also selects
+# those members directly, each at its own default — which is a wider build, not a wider resolve
+# of `morandi`.
 #
 # TWO members this arithmetic does not reach, both deliberately and for different reasons.
 #
@@ -92,10 +94,12 @@ thiserror = { version = "2", default-features = false }
 
 morandi-proto = { path = "morandi-proto", version = "0.0.1", default-features = false }
 morandi = { path = "morandi", version = "0.0.1", default-features = false }
+morandi-analysis = { path = "morandi-analysis", version = "0.0.1", default-features = false }
 morandi-lexer = { path = "morandi-lexer", version = "0.0.1", default-features = false }
 morandi-parser = { path = "morandi-parser", version = "0.0.1", default-features = false }
 morandi-compiler = { path = "morandi-compiler", version = "0.0.1", default-features = false }
 morandi-schema = { path = "morandi-schema", version = "0.0.1", default-features = false }
+morandi-semantics = { path = "morandi-semantics", version = "0.0.1", default-features = false }
 
 [workspace.lints.rust]
 # `priority = -1` because `unused_extern_crates` below is a MEMBER of this group, and cargo

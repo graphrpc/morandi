@@ -2,8 +2,16 @@
 # pinned here so that a RENAME — the one change no compiler notices and every consumer
 # feels — has to be an edit to this file.
 #
-# Bless with `UPDATE_GOLDEN=1 cargo test -p morandi --features validator,introspection \
-# --test diagnostic_codes`, which rewrites this and then fails.
+# Bless with `UPDATE_GOLDEN=1 cargo test -p morandi --features \
+# validator,introspection,analysis --test diagnostic_codes`, which rewrites this and then
+# fails.
+DiagnosticKind::DuplicateFilePath = morandi::graphqlx::duplicate-file-path
+DiagnosticKind::DuplicatePackageName = morandi::graphqlx::duplicate-package-name
+DiagnosticKind::InvalidFilePath = morandi::graphqlx::invalid-file-path
+DiagnosticKind::InvalidPackageName = morandi::graphqlx::invalid-package-name
+DiagnosticKind::MissingDependency = morandi::graphqlx::missing-dependency
+DiagnosticKind::ReservedPackageName = morandi::graphqlx::reserved-package-name
+DiagnosticKind::ResourceLimit = morandi::graphqlx::resource-limit
 ResponseErrorKind::DoubleNonNull = morandi::introspection::double-non-null
 ResponseErrorKind::InvalidEnumValue = morandi::introspection::invalid-enum-value
 ResponseErrorKind::InvalidMetaType = morandi::introspection::invalid-meta-type
