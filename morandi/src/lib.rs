@@ -105,8 +105,8 @@ pub use morandi_lexer::keyword;
 /// Parsers for GraphQL and GraphQL-like DSLs.
 ///
 /// Atomic parser combinators that build AST nodes from the token streams produced by [`lexer`],
-/// composed with the `tokora` combinator library, plus the lossless CST tower behind the `rowan`
-/// feature.
+/// composed with the `tokora` combinator library, plus the lossless CST tower behind the
+/// `rowan_0_17` feature.
 ///
 /// Available dialects, each link gated on its feature for the reason recorded on [`lexer`]:
 ///
@@ -117,12 +117,12 @@ pub use morandi_lexer::keyword;
 #[cfg_attr(all(not(feature = "alloc"), feature = "graphql"), doc = "- `graphql`")]
 #[cfg_attr(
   all(feature = "alloc", feature = "graphqlx"),
-  doc = "- [`graphqlx`](parser::graphqlx) — adds imports, generics, where-clauses, set and map \
-         literals, and namespaced paths on top of GraphQL."
+  doc = "- [`graphqlx`](parser::graphqlx) — adds `use` items, generics, where-clauses, set and \
+         map literals, and namespaced paths on top of GraphQL."
 )]
 #[cfg_attr(
   all(not(feature = "alloc"), feature = "graphqlx"),
-  doc = "- `graphqlx` — adds imports, generics, where-clauses, set and map literals, and \
+  doc = "- `graphqlx` — adds `use` items, generics, where-clauses, set and map literals, and \
          namespaced paths on top of GraphQL."
 )]
 ///
@@ -147,8 +147,8 @@ pub use morandi_parser::typed_keyword_atom;
 /// Re-exported for the reason [`keyword!`](keyword) is. Gated on `rowan` rather than on `parser`
 /// because the module that defines it is: a `#[macro_export]` macro exists exactly when the file
 /// holding it is compiled.
-#[cfg(feature = "rowan")]
-#[cfg_attr(docsrs, doc(cfg(feature = "rowan")))]
+#[cfg(feature = "rowan_0_17")]
+#[cfg_attr(docsrs, doc(cfg(feature = "rowan_0_17")))]
 pub use morandi_parser::ast_node;
 
 /// GraphQL document validation, and the built-once schema every rule reads.
@@ -284,7 +284,7 @@ pub mod __private {
 //
 // A FACADE CANNOT CLOSE IT. `pub mod parser { #[cfg(feature = "graphqlx")] pub use … }` would fix
 // the root path and reach neither the nested gates (`parser::graphql::lossless` is `rowan`'s,
-// three levels down) nor the trait impls, which are not namespaced at all — `morandi/bytes` gates
+// three levels down) nor the trait impls, which are not namespaced at all — `morandi/bytes_1` gates
 // `impl Source for Bytes`, and no re-export can hide an impl.
 //
 // So the equivalence is asserted instead, and a graph that violates it does not compile. Each
@@ -300,13 +300,18 @@ pub mod __private {
 //
 // WHAT THIS FENCE DOES NOT COVER, stated because a claim wider than what it holds is the defect it
 // was built against. It covers MEMBER features — the 32 `cargo metadata` reports across the five
-// crates morandi re-exports. Several `morandi` features ALSO forward to third-party ones: `bytes`
+// crates morandi re-exports. Several `morandi` features ALSO forward to third-party ones: `bytes_1`
 // forwards `tokora/bytes_1`, and `impl Source for bytes::Bytes` comes from tokora, not from
-// `morandi-lexer`. Measured on this tree: a consumer with `morandi/bytes` off and `tokora/bytes_1`
+// `morandi-lexer`. Measured on this tree: a consumer with `morandi/bytes_1` off and `tokora/bytes_1`
 // enabled directly gets that impl, and nothing here fires — tokora publishes no feature witnesses
 // and this repository cannot give it any. That is NOT a regression from the split: `morandi/bytes`
 // forwarded `tokora/bytes_1` on `origin/feat/proto` too, so the same graph did the same thing
 // before any crate moved. It is a pre-existing bound of the umbrella, now written down.
+//
+// The unversioned names — `bytes`, `bstr`, `hipstr`, `smol-bytes`, `smallvec`, `rowan` — are pure
+// aliases of the versioned features above and publish no witness of their own: enabling a member's
+// alias turns its versioned feature on, which is the pair asserted, so the alias adds no state for
+// the fence to hold.
 //
 // Derived, not remembered: `ci/feature_reachability.py` reads every member feature out of
 // `cargo metadata`, pairs each with its umbrella twin — the namesake, or an explicit entry in
@@ -320,12 +325,12 @@ const _: () = {
     "`morandi-lexer/alloc` and `morandi/alloc` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/alloc` too, or stop enabling\n     `morandi-lexer/alloc`."
   );
   assert!(
-    morandi_lexer::__features::BSTR == cfg!(feature = "bstr"),
-    "`morandi-lexer/bstr` and `morandi/bstr` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/bstr` too, or stop enabling\n     `morandi-lexer/bstr`."
+    morandi_lexer::__features::BSTR_1 == cfg!(feature = "bstr_1"),
+    "`morandi-lexer/bstr_1` and `morandi/bstr_1` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/bstr_1` too, or stop enabling\n     `morandi-lexer/bstr_1`."
   );
   assert!(
-    morandi_lexer::__features::BYTES == cfg!(feature = "bytes"),
-    "`morandi-lexer/bytes` and `morandi/bytes` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/bytes` too, or stop enabling\n     `morandi-lexer/bytes`."
+    morandi_lexer::__features::BYTES_1 == cfg!(feature = "bytes_1"),
+    "`morandi-lexer/bytes_1` and `morandi/bytes_1` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/bytes_1` too, or stop enabling\n     `morandi-lexer/bytes_1`."
   );
   assert!(
     morandi_lexer::__features::GRAPHQL == cfg!(feature = "graphql"),
@@ -336,16 +341,16 @@ const _: () = {
     "`morandi-lexer/graphqlx` and `morandi/graphqlx` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/graphqlx` too, or stop enabling\n     `morandi-lexer/graphqlx`."
   );
   assert!(
-    morandi_lexer::__features::HIPSTR == cfg!(feature = "hipstr"),
-    "`morandi-lexer/hipstr` and `morandi/hipstr` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/hipstr` too, or stop enabling\n     `morandi-lexer/hipstr`."
+    morandi_lexer::__features::HIPSTR_0_8 == cfg!(feature = "hipstr_0_8"),
+    "`morandi-lexer/hipstr_0_8` and `morandi/hipstr_0_8` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/hipstr_0_8` too, or stop enabling\n     `morandi-lexer/hipstr_0_8`."
   );
   assert!(
-    morandi_lexer::__features::SMALLVEC == cfg!(feature = "smallvec"),
-    "`morandi-lexer/smallvec` and `morandi/smallvec` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/smallvec` too, or stop enabling\n     `morandi-lexer/smallvec`."
+    morandi_lexer::__features::SMALLVEC_1 == cfg!(feature = "smallvec_1"),
+    "`morandi-lexer/smallvec_1` and `morandi/smallvec_1` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/smallvec_1` too, or stop enabling\n     `morandi-lexer/smallvec_1`."
   );
   assert!(
-    morandi_lexer::__features::SMOL_BYTES == cfg!(feature = "smol-bytes"),
-    "`morandi-lexer/smol-bytes` and `morandi/smol-bytes` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/smol-bytes` too, or stop enabling\n     `morandi-lexer/smol-bytes`."
+    morandi_lexer::__features::SMOL_BYTES_0_2 == cfg!(feature = "smol-bytes_0_2"),
+    "`morandi-lexer/smol-bytes_0_2` and `morandi/smol-bytes_0_2` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/smol-bytes_0_2` too, or stop enabling\n     `morandi-lexer/smol-bytes_0_2`."
   );
   assert!(
     morandi_lexer::__features::STD == cfg!(feature = "std"),
@@ -360,12 +365,12 @@ const _: () = {
     "`morandi-parser/alloc` and `morandi/alloc` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/alloc` too, or stop enabling\n     `morandi-parser/alloc`."
   );
   assert!(
-    morandi_parser::__features::BSTR == cfg!(feature = "bstr"),
-    "`morandi-parser/bstr` and `morandi/bstr` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/bstr` too, or stop enabling\n     `morandi-parser/bstr`."
+    morandi_parser::__features::BSTR_1 == cfg!(feature = "bstr_1"),
+    "`morandi-parser/bstr_1` and `morandi/bstr_1` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/bstr_1` too, or stop enabling\n     `morandi-parser/bstr_1`."
   );
   assert!(
-    morandi_parser::__features::BYTES == cfg!(feature = "bytes"),
-    "`morandi-parser/bytes` and `morandi/bytes` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/bytes` too, or stop enabling\n     `morandi-parser/bytes`."
+    morandi_parser::__features::BYTES_1 == cfg!(feature = "bytes_1"),
+    "`morandi-parser/bytes_1` and `morandi/bytes_1` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/bytes_1` too, or stop enabling\n     `morandi-parser/bytes_1`."
   );
   assert!(
     morandi_parser::__features::GRAPHQL == cfg!(feature = "graphql"),
@@ -376,8 +381,8 @@ const _: () = {
     "`morandi-parser/graphqlx` and `morandi/graphqlx` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/graphqlx` too, or stop enabling\n     `morandi-parser/graphqlx`."
   );
   assert!(
-    morandi_parser::__features::HIPSTR == cfg!(feature = "hipstr"),
-    "`morandi-parser/hipstr` and `morandi/hipstr` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/hipstr` too, or stop enabling\n     `morandi-parser/hipstr`."
+    morandi_parser::__features::HIPSTR_0_8 == cfg!(feature = "hipstr_0_8"),
+    "`morandi-parser/hipstr_0_8` and `morandi/hipstr_0_8` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/hipstr_0_8` too, or stop enabling\n     `morandi-parser/hipstr_0_8`."
   );
   assert!(
     morandi_parser::__features::LOSSLESS_COVERAGE == cfg!(feature = "lossless-coverage"),
@@ -388,16 +393,16 @@ const _: () = {
     "`morandi-parser/materialized-numbers` and `morandi/materialized-numbers` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/materialized-numbers` too, or stop enabling\n     `morandi-parser/materialized-numbers`."
   );
   assert!(
-    morandi_parser::__features::ROWAN == cfg!(feature = "rowan"),
-    "`morandi-parser/rowan` and `morandi/rowan` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/rowan` too, or stop enabling\n     `morandi-parser/rowan`."
+    morandi_parser::__features::ROWAN_0_17 == cfg!(feature = "rowan_0_17"),
+    "`morandi-parser/rowan_0_17` and `morandi/rowan_0_17` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/rowan_0_17` too, or stop enabling\n     `morandi-parser/rowan_0_17`."
   );
   assert!(
-    morandi_parser::__features::SMALLVEC == cfg!(feature = "smallvec"),
-    "`morandi-parser/smallvec` and `morandi/smallvec` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/smallvec` too, or stop enabling\n     `morandi-parser/smallvec`."
+    morandi_parser::__features::SMALLVEC_1 == cfg!(feature = "smallvec_1"),
+    "`morandi-parser/smallvec_1` and `morandi/smallvec_1` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/smallvec_1` too, or stop enabling\n     `morandi-parser/smallvec_1`."
   );
   assert!(
-    morandi_parser::__features::SMOL_BYTES == cfg!(feature = "smol-bytes"),
-    "`morandi-parser/smol-bytes` and `morandi/smol-bytes` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/smol-bytes` too, or stop enabling\n     `morandi-parser/smol-bytes`."
+    morandi_parser::__features::SMOL_BYTES_0_2 == cfg!(feature = "smol-bytes_0_2"),
+    "`morandi-parser/smol-bytes_0_2` and `morandi/smol-bytes_0_2` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/smol-bytes_0_2` too, or stop enabling\n     `morandi-parser/smol-bytes_0_2`."
   );
   assert!(
     morandi_parser::__features::STD == cfg!(feature = "std"),
@@ -449,8 +454,8 @@ const _: () = {
     "`morandi-compiler/introspection` and `morandi/introspection` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/introspection` too, or stop enabling\n     `morandi-compiler/introspection`."
   );
   assert!(
-    morandi_compiler::__features::ROWAN == cfg!(feature = "rowan"),
-    "`morandi-compiler/rowan` and `morandi/rowan` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/rowan` too, or stop enabling\n     `morandi-compiler/rowan`."
+    morandi_compiler::__features::ROWAN_0_17 == cfg!(feature = "rowan_0_17"),
+    "`morandi-compiler/rowan_0_17` and `morandi/rowan_0_17` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/rowan_0_17` too, or stop enabling\n     `morandi-compiler/rowan_0_17`."
   );
   assert!(
     morandi_compiler::__features::STD == cfg!(feature = "std"),

@@ -30,7 +30,8 @@ std = ["alloc", "morandi-parser/std", "morandi-schema/std", "tokora/std"]
 #
 # EVERYTHING THIS FEATURE COMPILES IS OUTSIDE MIRI'S REACH until `rowan` is fixed upstream — #77 has
 # the evidence, and `ci/miri_scope.py` fails the Miri matrix if it ever resolves ON inside it.
-rowan = ["morandi-parser/rowan", "std"]
+rowan = ["rowan_0_17"]
+rowan_0_17 = ["morandi-parser/rowan_0_17", "std"]
 
 # The second construction door, forwarded rather than re-implemented: `Schema::from_introspection`
 # lives in `morandi-schema` and this crate re-exports its error type.
