@@ -27,7 +27,7 @@ readme = "README.md"
 [features]
 default = ["std"]
 alloc = ["morandi-parser/alloc", "morandi-schema/alloc", "tokora/alloc"]
-std = ["alloc", "morandi-parser/std", "morandi-schema/std", "tokora/std"]
+std = ["morandi-parser/std", "morandi-schema/std", "tokora/std"]
 
 [dependencies]
 tokora.workspace = true
