@@ -7,11 +7,15 @@
 # fails.
 DiagnosticKind::DuplicateFilePath = morandi::graphqlx::duplicate-file-path
 DiagnosticKind::DuplicatePackageName = morandi::graphqlx::duplicate-package-name
+DiagnosticKind::InvalidDirectoryName = morandi::graphqlx::invalid-directory-name
 DiagnosticKind::InvalidFilePath = morandi::graphqlx::invalid-file-path
 DiagnosticKind::InvalidPackageName = morandi::graphqlx::invalid-package-name
 DiagnosticKind::MissingDependency = morandi::graphqlx::missing-dependency
+DiagnosticKind::ModuleDefinedTwice = morandi::graphqlx::module-defined-twice
+DiagnosticKind::ModuleTypeCollision = morandi::graphqlx::module-type-collision
 DiagnosticKind::ReservedPackageName = morandi::graphqlx::reserved-package-name
 DiagnosticKind::ResourceLimit = morandi::graphqlx::resource-limit
+DiagnosticKind::UnknownItem = morandi::graphqlx::unknown-item
 ResponseErrorKind::DoubleNonNull = morandi::introspection::double-non-null
 ResponseErrorKind::InvalidEnumValue = morandi::introspection::invalid-enum-value
 ResponseErrorKind::InvalidMetaType = morandi::introspection::invalid-meta-type
