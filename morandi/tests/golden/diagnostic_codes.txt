@@ -5,8 +5,10 @@
 # Bless with `UPDATE_GOLDEN=1 cargo test -p morandi --features \
 # validator,introspection,analysis --test diagnostic_codes`, which rewrites this and then
 # fails.
+DiagnosticKind::AmbiguousGlob = morandi::graphqlx::ambiguous-glob
 DiagnosticKind::DuplicateFilePath = morandi::graphqlx::duplicate-file-path
 DiagnosticKind::DuplicatePackageName = morandi::graphqlx::duplicate-package-name
+DiagnosticKind::FilePathUse = morandi::graphqlx::file-path-use
 DiagnosticKind::InvalidDirectoryName = morandi::graphqlx::invalid-directory-name
 DiagnosticKind::InvalidFilePath = morandi::graphqlx::invalid-file-path
 DiagnosticKind::InvalidPackageName = morandi::graphqlx::invalid-package-name
@@ -15,7 +17,14 @@ DiagnosticKind::ModuleDefinedTwice = morandi::graphqlx::module-defined-twice
 DiagnosticKind::ModuleTypeCollision = morandi::graphqlx::module-type-collision
 DiagnosticKind::ReservedPackageName = morandi::graphqlx::reserved-package-name
 DiagnosticKind::ResourceLimit = morandi::graphqlx::resource-limit
+DiagnosticKind::ShadowedPrimitive = morandi::graphqlx::shadowed-primitive
 DiagnosticKind::UnknownItem = morandi::graphqlx::unknown-item
+DiagnosticKind::UnknownPackage = morandi::graphqlx::unknown-package
+DiagnosticKind::UnresolvedPath = morandi::graphqlx::unresolved-path
+DiagnosticKind::UrlUnsupported = morandi::graphqlx::url-unsupported
+DiagnosticKind::UseDeclarationCollision = morandi::graphqlx::use-declaration-collision
+DiagnosticKind::UseNameCollision = morandi::graphqlx::use-name-collision
+DiagnosticKind::UseResolutionChanged = morandi::graphqlx::use-resolution-changed
 ResponseErrorKind::DoubleNonNull = morandi::introspection::double-non-null
 ResponseErrorKind::InvalidEnumValue = morandi::introspection::invalid-enum-value
 ResponseErrorKind::InvalidMetaType = morandi::introspection::invalid-meta-type
