@@ -136,6 +136,7 @@ SyntaxErrorKind::InvalidSyntax = morandi::syntax::invalid-syntax
 SyntaxErrorKind::InvalidUnicodeEscape = morandi::syntax::invalid-unicode-escape
 SyntaxErrorKind::InvalidUnicodeScalar = morandi::syntax::invalid-unicode-scalar
 SyntaxErrorKind::InvalidUtf8 = morandi::syntax::invalid-utf8
+SyntaxErrorKind::LeadingPathSeparator = morandi::syntax::leading-path-separator
 SyntaxErrorKind::LeadingZero = morandi::syntax::leading-zero
 SyntaxErrorKind::LineTerminatorInString = morandi::syntax::line-terminator-in-string
 SyntaxErrorKind::NestingLimit = morandi::syntax::nesting-limit

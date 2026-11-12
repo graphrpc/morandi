@@ -30,4 +30,5 @@ morandi = { path = "../../morandi", default-features = false, features = [
   "materialized-numbers",
   "test-support",
   "bstr",
+  "bstr_1",
 ] }
