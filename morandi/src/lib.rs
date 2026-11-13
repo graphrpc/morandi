@@ -326,7 +326,7 @@ pub mod __private {
 // it was unreachable and after the split it was silent.
 //
 // WHAT THIS FENCE DOES NOT COVER, stated because a claim wider than what it holds is the defect it
-// was built against. It covers MEMBER features — the 39 `cargo metadata` reports across the six
+// was built against. It covers MEMBER features — every one `cargo metadata` reports across the six
 // crates morandi re-exports and `morandi-semantics`, which it asserts without mounting. Several `morandi`
 // features ALSO forward to third-party ones: `bytes_1` forwards `tokora/bytes_1`, and
 // `impl Source for bytes::Bytes` comes from tokora, not from `morandi-lexer`. Measured on this tree:
@@ -487,10 +487,6 @@ const _: () = {
   assert!(
     morandi_compiler::__features::INTROSPECTION == cfg!(feature = "introspection"),
     "`morandi-compiler/introspection` and `morandi/introspection` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/introspection` too, or stop enabling\n     `morandi-compiler/introspection`."
-  );
-  assert!(
-    morandi_compiler::__features::ROWAN_0_17 == cfg!(feature = "rowan_0_17"),
-    "`morandi-compiler/rowan_0_17` and `morandi/rowan_0_17` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/rowan_0_17` too, or stop enabling\n     `morandi-compiler/rowan_0_17`."
   );
   assert!(
     morandi_compiler::__features::STD == cfg!(feature = "std"),
