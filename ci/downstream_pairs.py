@@ -149,7 +149,6 @@ PROBES = (
   ("schema-build", "morandi-schema", "build", ("parser", "graphql"), ()),
   ("schema-introspection", "morandi-schema", "introspection",
    ("parser", "graphql", "validator"), ()),
-  ("compiler-rowan", "morandi-compiler", "rowan_0_17", ("parser", "graphql", "validator"), ()),
   ("compiler-introspection", "morandi-compiler", "introspection",
    ("parser", "graphql", "validator"), ()),
 )

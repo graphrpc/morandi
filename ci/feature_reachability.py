@@ -18,9 +18,10 @@ to run FROM THE MEMBERS, which are the superset, and check against the umbrella.
         or F is in EXEMPT with a written reason
 
 TRANSITIVE, not direct. `morandi`'s `lossless-coverage = ["rowan_0_17", …]` reaches
-`morandi-compiler/rowan_0_17` through `rowan_0_17 -> morandi-compiler?/rowan_0_17`, and a check that
-only read the umbrella's direct `member/feature` entries would call that unreachable. What the gate
-asks is whether SOME feature of `morandi` turns M/F on, which is the question a dependent asks.
+`morandi-parser/rowan_0_17` through `lossless-coverage -> rowan_0_17 -> morandi-parser/rowan_0_17`, and
+a check that only read the umbrella's direct `member/feature` entries would call that unreachable.
+What the gate asks is whether SOME feature of `morandi` turns M/F on, which is the question a
+dependent asks.
 
 BOTH SIDES COME OUT OF `cargo metadata`. Nothing here is hardcoded except the umbrella's name and
 the exemption table, and no count is written down anywhere: a census whose expected number is a
