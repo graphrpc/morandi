@@ -9,6 +9,7 @@ DiagnosticKind::AmbiguousGlob = morandi::graphqlx::ambiguous-glob
 DiagnosticKind::DuplicateFilePath = morandi::graphqlx::duplicate-file-path
 DiagnosticKind::DuplicatePackageName = morandi::graphqlx::duplicate-package-name
 DiagnosticKind::FilePathUse = morandi::graphqlx::file-path-use
+DiagnosticKind::InvalidBound = morandi::graphqlx::invalid-bound
 DiagnosticKind::InvalidDirectoryName = morandi::graphqlx::invalid-directory-name
 DiagnosticKind::InvalidFilePath = morandi::graphqlx::invalid-file-path
 DiagnosticKind::InvalidPackageName = morandi::graphqlx::invalid-package-name
