@@ -34,6 +34,7 @@ DiagnosticKind::SchemaOutsideRoot = morandi::graphqlx::schema-outside-root
 DiagnosticKind::ShadowedPrimitive = morandi::graphqlx::shadowed-primitive
 DiagnosticKind::Tier = morandi::graphqlx::tier
 DiagnosticKind::TypeRefMisuse = morandi::graphqlx::typeref-misuse
+DiagnosticKind::UnboundedInstantiation = morandi::graphqlx::unbounded-instantiation
 DiagnosticKind::UnknownItem = morandi::graphqlx::unknown-item
 DiagnosticKind::UnknownPackage = morandi::graphqlx::unknown-package
 DiagnosticKind::UnresolvedPath = morandi::graphqlx::unresolved-path
