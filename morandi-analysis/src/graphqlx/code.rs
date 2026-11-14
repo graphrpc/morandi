@@ -538,6 +538,9 @@ pub mod schema {
     UNEXPECTED_REQUIRED_ARGUMENT,
     INTERFACE_FIELD_NOT_DEPRECATED,
     DUPLICATE_UNION_MEMBER,
+    CIRCULAR_NON_NULL_INPUT_FIELD,
+    CIRCULAR_ONE_OF_INPUT_FIELD,
+    INPUT_OBJECT_DEFAULT_VALUE_CYCLE,
   ];
 
   /// Two definitions in one module give a type one name: `morandi-schema`'s `DuplicateTypeName`.
@@ -827,4 +830,19 @@ pub mod schema {
   /// A union's member is the type an earlier member of its is, as written or under the type
   /// arguments of an instantiation the program writes: `morandi-schema`'s `DuplicateUnionMember`.
   pub const DUPLICATE_UNION_MEMBER: Code = Code::new("morandi::schema::duplicate-union-member");
+
+  /// An input object requires a value of itself through fields that are each non-null and no
+  /// list, so no finite value satisfies it: `morandi-schema`'s `CircularNonNullInputField`.
+  pub const CIRCULAR_NON_NULL_INPUT_FIELD: Code =
+    Code::new("morandi::schema::circular-non-null-input-field");
+
+  /// An input object requires a value of itself by way of a OneOf input object none of whose
+  /// fields can be given a finite value: `morandi-schema`'s `CircularOneOfInputField`.
+  pub const CIRCULAR_ONE_OF_INPUT_FIELD: Code =
+    Code::new("morandi::schema::circular-one-of-input-field");
+
+  /// An input field's default needs a copy of itself, through the fields its object literals leave
+  /// out: `morandi-schema`'s `InputObjectDefaultValueCycle`.
+  pub const INPUT_OBJECT_DEFAULT_VALUE_CYCLE: Code =
+    Code::new("morandi::schema::input-object-default-value-cycle");
 }
