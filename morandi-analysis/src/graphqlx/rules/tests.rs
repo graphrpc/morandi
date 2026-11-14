@@ -76,7 +76,7 @@ rule_set! {
 #[test]
 fn the_set_morandi_ships_lists_each_rule_with_its_codes() {
   let table: &[(&str, &[Code])] = Rules::TABLE;
-  assert_eq!(table.len(), 9);
+  assert_eq!(table.len(), 29);
   assert_eq!(table[0].0, "DuplicateSchemaDefinition");
   assert_eq!(
     table[0].1,
@@ -90,7 +90,10 @@ fn the_set_morandi_ships_lists_each_rule_with_its_codes() {
   assert_eq!(table[2].0, "OrphanExtension");
   assert_eq!(
     table[2].1,
-    &[Code::new("morandi::graphqlx::orphan-extension")]
+    &[
+      Code::new("morandi::graphqlx::orphan-extension"),
+      Code::new("morandi::schema::introspection-type-extension"),
+    ]
   );
   assert_eq!(table[3].0, "GenericEnum");
   assert_eq!(table[3].1, &[Code::new("morandi::graphqlx::generic-enum")]);
@@ -112,6 +115,133 @@ fn the_set_morandi_ships_lists_each_rule_with_its_codes() {
   assert_eq!(
     table[8].1,
     &[Code::new("morandi::graphqlx::duplicate-type-parameter")]
+  );
+  assert_eq!(table[9].0, "ReservedName");
+  assert_eq!(
+    table[9].1,
+    &[
+      Code::new("morandi::schema::reserved-field-name"),
+      Code::new("morandi::schema::reserved-argument-name"),
+      Code::new("morandi::schema::reserved-enum-value-name"),
+      Code::new("morandi::schema::reserved-input-field-name"),
+      Code::new("morandi::schema::reserved-directive-argument-name"),
+    ]
+  );
+  assert_eq!(table[10].0, "DuplicateMember");
+  assert_eq!(
+    table[10].1,
+    &[
+      Code::new("morandi::schema::duplicate-field-name"),
+      Code::new("morandi::schema::duplicate-argument-name"),
+      Code::new("morandi::schema::duplicate-enum-value"),
+      Code::new("morandi::schema::duplicate-input-field-name"),
+      Code::new("morandi::schema::duplicate-directive-argument-name"),
+    ]
+  );
+  assert_eq!(table[11].0, "EmptyDefinition");
+  assert_eq!(
+    table[11].1,
+    &[
+      Code::new("morandi::schema::empty-fields-definition"),
+      Code::new("morandi::schema::empty-union-members"),
+      Code::new("morandi::schema::empty-enum-values"),
+      Code::new("morandi::schema::empty-input-fields"),
+    ]
+  );
+  assert_eq!(table[12].0, "MemberTypeKind");
+  assert_eq!(
+    table[12].1,
+    &[
+      Code::new("morandi::schema::field-type-not-output-type"),
+      Code::new("morandi::schema::argument-type-not-input-type"),
+      Code::new("morandi::schema::input-field-type-not-input-type"),
+      Code::new("morandi::schema::directive-argument-type-not-input-type"),
+    ]
+  );
+  assert_eq!(table[13].0, "ImplementsNonInterface");
+  assert_eq!(
+    table[13].1,
+    &[Code::new("morandi::schema::implements-non-interface")]
+  );
+  assert_eq!(table[14].0, "SelfImplementingInterface");
+  assert_eq!(
+    table[14].1,
+    &[Code::new("morandi::schema::self-implementing-interface")]
+  );
+  assert_eq!(table[15].0, "UnionMemberNotObject");
+  assert_eq!(
+    table[15].1,
+    &[Code::new("morandi::schema::union-member-not-object")]
+  );
+  assert_eq!(table[16].0, "DeprecatedRequired");
+  assert_eq!(
+    table[16].1,
+    &[
+      Code::new("morandi::schema::deprecated-required-argument"),
+      Code::new("morandi::schema::deprecated-required-input-field"),
+    ]
+  );
+  assert_eq!(table[17].0, "OneOfFieldNotNullable");
+  assert_eq!(
+    table[17].1,
+    &[Code::new("morandi::schema::one-of-field-not-nullable")]
+  );
+  assert_eq!(table[18].0, "OneOfFieldHasDefault");
+  assert_eq!(
+    table[18].1,
+    &[Code::new("morandi::schema::one-of-field-has-default")]
+  );
+  assert_eq!(table[19].0, "OneOfOnInputObjectExtension");
+  assert_eq!(
+    table[19].1,
+    &[Code::new("morandi::schema::one-of-on-input-object-extension")]
+  );
+  assert_eq!(table[20].0, "UnsupportedDirectiveLocation");
+  assert_eq!(
+    table[20].1,
+    &[Code::new("morandi::schema::unsupported-directive-location")]
+  );
+  assert_eq!(table[21].0, "DuplicateDirectiveUse");
+  assert_eq!(
+    table[21].1,
+    &[Code::new("morandi::schema::duplicate-directive-use")]
+  );
+  assert_eq!(table[22].0, "DuplicateDirectiveArgumentUse");
+  assert_eq!(
+    table[22].1,
+    &[Code::new("morandi::schema::duplicate-directive-argument-use")]
+  );
+  assert_eq!(table[23].0, "SelfReferentialDirective");
+  assert_eq!(
+    table[23].1,
+    &[Code::new("morandi::schema::self-referential-directive")]
+  );
+  assert_eq!(table[24].0, "SpecifiedByOnBuiltInScalar");
+  assert_eq!(
+    table[24].1,
+    &[Code::new("morandi::schema::specified-by-on-built-in-scalar")]
+  );
+  assert_eq!(table[25].0, "RootOperationTypeNotObject");
+  assert_eq!(
+    table[25].1,
+    &[Code::new("morandi::schema::root-operation-type-not-object")]
+  );
+  assert_eq!(table[26].0, "SharedRootOperationType");
+  assert_eq!(
+    table[26].1,
+    &[Code::new("morandi::schema::shared-root-operation-type")]
+  );
+  assert_eq!(table[27].0, "SchemaExtensionWithoutSchema");
+  assert_eq!(
+    table[27].1,
+    &[Code::new("morandi::schema::schema-extension-without-schema")]
+  );
+  assert_eq!(table[28].0, "MissingQueryRootOperationType");
+  assert_eq!(
+    table[28].1,
+    &[Code::new(
+      "morandi::schema::missing-query-root-operation-type"
+    )]
   );
 }
 

@@ -114,6 +114,7 @@ SchemaErrorKind::ImplementsNonInterface = morandi::schema::implements-non-interf
 SchemaErrorKind::InputFieldTypeNotInputType = morandi::schema::input-field-type-not-input-type
 SchemaErrorKind::InputObjectDefaultValueCycle = morandi::schema::input-object-default-value-cycle
 SchemaErrorKind::InterfaceFieldNotDeprecated = morandi::schema::interface-field-not-deprecated
+SchemaErrorKind::IntrospectionTypeExtension = morandi::schema::introspection-type-extension
 SchemaErrorKind::InvalidDefaultValue = morandi::schema::invalid-default-value
 SchemaErrorKind::InvalidDirectiveArgumentValue = morandi::schema::invalid-directive-argument-value
 SchemaErrorKind::InvalidInterfaceFieldArgumentType = morandi::schema::invalid-interface-field-argument-type
