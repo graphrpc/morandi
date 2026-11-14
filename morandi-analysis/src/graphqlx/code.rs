@@ -149,7 +149,10 @@ pub enum DiagnosticKind {
   /// an extension of another supplied package's type or directive is refused. A definition of
   /// `core`, `alloc` or `std`, a GraphQL built-in the root package replaces among them, is
   /// extended by the root package alone, and only with directives. Reported at the extension's
-  /// target path, with a label at the definition's name when the definition has a position.
+  /// target path, with a label at the definition's name when the definition has a position. The
+  /// root package's extension that adds more than directives to one of GraphQL's introspection
+  /// types, `__Type` and the seven others, is refused the same way under GraphQL's own code,
+  /// `morandi::schema::introspection-type-extension`, as GraphQL refuses it.
   ///
   /// Nor may those directives say what the built-in is: in the root package's extension of a
   /// built-in it did not write, each application of `core`'s `@marker`, `@set` or `@map` is
@@ -372,6 +375,11 @@ pub(crate) mod schema {
   /// A supplied package's type name begins with `__`: `morandi-schema`'s `ReservedTypeName`.
   pub(crate) const RESERVED_TYPE_NAME: Code = Code::new("morandi::schema::reserved-type-name");
 
+  /// A type of the root package's root module is named as one of GraphQL's introspection types:
+  /// `morandi-schema`'s `RedefinedBuiltInType`.
+  pub(crate) const REDEFINED_BUILT_IN_TYPE: Code =
+    Code::new("morandi::schema::redefined-built-in-type");
+
   /// A supplied package's directive name begins with `__`: `morandi-schema`'s
   /// `ReservedDirectiveName`.
   pub(crate) const RESERVED_DIRECTIVE_NAME: Code =
@@ -424,4 +432,167 @@ pub(crate) mod schema {
   /// `DuplicateSchemaDefinition`.
   pub(crate) const DUPLICATE_SCHEMA_DEFINITION: Code =
     Code::new("morandi::schema::duplicate-schema-definition");
+
+  /// The root package's extension adds more than directives to an introspection type:
+  /// `morandi-schema`'s `IntrospectionTypeExtension`.
+  pub(crate) const INTROSPECTION_TYPE_EXTENSION: Code =
+    Code::new("morandi::schema::introspection-type-extension");
+
+  /// A field's name begins with `__`: `morandi-schema`'s `ReservedFieldName`.
+  pub(crate) const RESERVED_FIELD_NAME: Code = Code::new("morandi::schema::reserved-field-name");
+
+  /// A field's argument's name begins with `__`: `morandi-schema`'s `ReservedArgumentName`.
+  pub(crate) const RESERVED_ARGUMENT_NAME: Code =
+    Code::new("morandi::schema::reserved-argument-name");
+
+  /// An enum value's name begins with `__`: `morandi-schema`'s `ReservedEnumValueName`.
+  pub(crate) const RESERVED_ENUM_VALUE_NAME: Code =
+    Code::new("morandi::schema::reserved-enum-value-name");
+
+  /// An input field's name begins with `__`: `morandi-schema`'s `ReservedInputFieldName`.
+  pub(crate) const RESERVED_INPUT_FIELD_NAME: Code =
+    Code::new("morandi::schema::reserved-input-field-name");
+
+  /// A directive definition's argument's name begins with `__`: `morandi-schema`'s
+  /// `ReservedDirectiveArgumentName`.
+  pub(crate) const RESERVED_DIRECTIVE_ARGUMENT_NAME: Code =
+    Code::new("morandi::schema::reserved-directive-argument-name");
+
+  /// An object's or an interface's field has the name of an earlier field: `morandi-schema`'s
+  /// `DuplicateFieldName`.
+  pub(crate) const DUPLICATE_FIELD_NAME: Code = Code::new("morandi::schema::duplicate-field-name");
+
+  /// A field's argument has the name of an earlier argument: `morandi-schema`'s
+  /// `DuplicateArgumentName`.
+  pub(crate) const DUPLICATE_ARGUMENT_NAME: Code =
+    Code::new("morandi::schema::duplicate-argument-name");
+
+  /// An enum value has the name of an earlier value: `morandi-schema`'s `DuplicateEnumValue`.
+  pub(crate) const DUPLICATE_ENUM_VALUE: Code = Code::new("morandi::schema::duplicate-enum-value");
+
+  /// An input object's field has the name of an earlier field: `morandi-schema`'s
+  /// `DuplicateInputFieldName`.
+  pub(crate) const DUPLICATE_INPUT_FIELD_NAME: Code =
+    Code::new("morandi::schema::duplicate-input-field-name");
+
+  /// A directive definition's argument has the name of an earlier argument: `morandi-schema`'s
+  /// `DuplicateDirectiveArgumentName`.
+  pub(crate) const DUPLICATE_DIRECTIVE_ARGUMENT_NAME: Code =
+    Code::new("morandi::schema::duplicate-directive-argument-name");
+
+  /// An object, or an interface that is no marker, holds no field: `morandi-schema`'s
+  /// `EmptyFieldsDefinition`.
+  pub(crate) const EMPTY_FIELDS_DEFINITION: Code =
+    Code::new("morandi::schema::empty-fields-definition");
+
+  /// A union holds no member: `morandi-schema`'s `EmptyUnionMembers`.
+  pub(crate) const EMPTY_UNION_MEMBERS: Code = Code::new("morandi::schema::empty-union-members");
+
+  /// An enum holds no value: `morandi-schema`'s `EmptyEnumValues`.
+  pub(crate) const EMPTY_ENUM_VALUES: Code = Code::new("morandi::schema::empty-enum-values");
+
+  /// An input object holds no field: `morandi-schema`'s `EmptyInputFields`.
+  pub(crate) const EMPTY_INPUT_FIELDS: Code = Code::new("morandi::schema::empty-input-fields");
+
+  /// A field's type, under its lists, is an input object: `morandi-schema`'s
+  /// `FieldTypeNotOutputType`.
+  pub(crate) const FIELD_TYPE_NOT_OUTPUT_TYPE: Code =
+    Code::new("morandi::schema::field-type-not-output-type");
+
+  /// A field's argument's type, under its lists, is an object, an interface or a union:
+  /// `morandi-schema`'s `ArgumentTypeNotInputType`.
+  pub(crate) const ARGUMENT_TYPE_NOT_INPUT_TYPE: Code =
+    Code::new("morandi::schema::argument-type-not-input-type");
+
+  /// An input field's type, under its lists, is an object, an interface or a union:
+  /// `morandi-schema`'s `InputFieldTypeNotInputType`.
+  pub(crate) const INPUT_FIELD_TYPE_NOT_INPUT_TYPE: Code =
+    Code::new("morandi::schema::input-field-type-not-input-type");
+
+  /// A directive definition's argument's type, under its lists, is an object, an interface or a
+  /// union: `morandi-schema`'s `DirectiveArgumentTypeNotInputType`.
+  pub(crate) const DIRECTIVE_ARGUMENT_TYPE_NOT_INPUT_TYPE: Code =
+    Code::new("morandi::schema::directive-argument-type-not-input-type");
+
+  /// An object's or an interface's `implements` entry names what is no interface:
+  /// `morandi-schema`'s `ImplementsNonInterface`.
+  pub(crate) const IMPLEMENTS_NON_INTERFACE: Code =
+    Code::new("morandi::schema::implements-non-interface");
+
+  /// An interface lies on a cycle of `implements` entries: `morandi-schema`'s
+  /// `SelfImplementingInterface`.
+  pub(crate) const SELF_IMPLEMENTING_INTERFACE: Code =
+    Code::new("morandi::schema::self-implementing-interface");
+
+  /// A union's member names what is no object type: `morandi-schema`'s `UnionMemberNotObject`.
+  pub(crate) const UNION_MEMBER_NOT_OBJECT: Code =
+    Code::new("morandi::schema::union-member-not-object");
+
+  /// A required argument, a field's or a directive's, applies `@deprecated`: `morandi-schema`'s
+  /// `DeprecatedRequiredArgument`.
+  pub(crate) const DEPRECATED_REQUIRED_ARGUMENT: Code =
+    Code::new("morandi::schema::deprecated-required-argument");
+
+  /// A required input field applies `@deprecated`: `morandi-schema`'s
+  /// `DeprecatedRequiredInputField`.
+  pub(crate) const DEPRECATED_REQUIRED_INPUT_FIELD: Code =
+    Code::new("morandi::schema::deprecated-required-input-field");
+
+  /// A OneOf input object's field is written non-null: `morandi-schema`'s `OneOfFieldNotNullable`.
+  pub(crate) const ONE_OF_FIELD_NOT_NULLABLE: Code =
+    Code::new("morandi::schema::one-of-field-not-nullable");
+
+  /// A OneOf input object's field declares a default value: `morandi-schema`'s
+  /// `OneOfFieldHasDefault`.
+  pub(crate) const ONE_OF_FIELD_HAS_DEFAULT: Code =
+    Code::new("morandi::schema::one-of-field-has-default");
+
+  /// An extension of an input object applies `@oneOf`: `morandi-schema`'s
+  /// `OneOfOnInputObjectExtension`.
+  pub(crate) const ONE_OF_ON_INPUT_OBJECT_EXTENSION: Code =
+    Code::new("morandi::schema::one-of-on-input-object-extension");
+
+  /// A directive is applied at a location its definition does not list: `morandi-schema`'s
+  /// `UnsupportedDirectiveLocation`.
+  pub(crate) const UNSUPPORTED_DIRECTIVE_LOCATION: Code =
+    Code::new("morandi::schema::unsupported-directive-location");
+
+  /// A directive that is not repeatable is applied again where it is applied: `morandi-schema`'s
+  /// `DuplicateDirectiveUse`.
+  pub(crate) const DUPLICATE_DIRECTIVE_USE: Code =
+    Code::new("morandi::schema::duplicate-directive-use");
+
+  /// An application writes one of its directive's arguments again: `morandi-schema`'s
+  /// `DuplicateDirectiveArgumentUse`.
+  pub(crate) const DUPLICATE_DIRECTIVE_ARGUMENT_USE: Code =
+    Code::new("morandi::schema::duplicate-directive-argument-use");
+
+  /// A directive lies on a cycle of the directives and types it names: `morandi-schema`'s
+  /// `SelfReferentialDirective`.
+  pub(crate) const SELF_REFERENTIAL_DIRECTIVE: Code =
+    Code::new("morandi::schema::self-referential-directive");
+
+  /// `core`'s `@specifiedBy` is applied to a scalar of the built-in library: `morandi-schema`'s
+  /// `SpecifiedByOnBuiltInScalar`.
+  pub(crate) const SPECIFIED_BY_ON_BUILT_IN_SCALAR: Code =
+    Code::new("morandi::schema::specified-by-on-built-in-scalar");
+
+  /// A written root operation type names a definition that is no object type: `morandi-schema`'s
+  /// `RootOperationTypeNotObject`.
+  pub(crate) const ROOT_OPERATION_TYPE_NOT_OBJECT: Code =
+    Code::new("morandi::schema::root-operation-type-not-object");
+
+  /// Two root operations have one type: `morandi-schema`'s `SharedRootOperationType`.
+  pub(crate) const SHARED_ROOT_OPERATION_TYPE: Code =
+    Code::new("morandi::schema::shared-root-operation-type");
+
+  /// The root package extends the schema, and defines none to extend: `morandi-schema`'s
+  /// `SchemaExtensionWithoutSchema`.
+  pub(crate) const SCHEMA_EXTENSION_WITHOUT_SCHEMA: Code =
+    Code::new("morandi::schema::schema-extension-without-schema");
+
+  /// The schema has no query root operation type, written or presumed: `morandi-schema`'s
+  /// `MissingQueryRootOperationType`.
+  pub(crate) const MISSING_QUERY_ROOT_OPERATION_TYPE: Code =
+    Code::new("morandi::schema::missing-query-root-operation-type");
 }
