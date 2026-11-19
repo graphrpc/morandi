@@ -6,7 +6,7 @@ use std::{format, string::String, vec::Vec};
 use super::{
   super::parse, META_TYPES, SPECIFIED_DIRECTIVES, canonical_default, listed_twice, render,
 };
-use crate::{PackedType, Schema, builtin};
+use crate::schema::{PackedType, Schema, builtin};
 
 /// The SDL spelling of a packed type reference.
 fn spell(schema: &Schema, ty: PackedType) -> String {

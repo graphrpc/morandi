@@ -78,13 +78,9 @@ UMBRELLA = "morandi"
 
 # Members whose features `morandi` forwards. `morandi-smoke`, `morandi-noatomic` and `source-census` are
 # not re-exported by anything and have no features; the planner rejects an unexpected member rather
-# than skipping it, so a new layer cannot arrive unnoticed. `morandi-semantics` is the one member
-# here that `morandi` does not re-export: it asserts the crate's features all the same, through the
-# edge `validator` and `analysis` turn on.
-MEMBERS = (
-  "morandi-lexer", "morandi-parser", "morandi-semantics", "morandi-schema", "morandi-compiler",
-  "morandi-proto", "morandi-analysis",
-)
+# than skipping it, so a new layer cannot arrive unnoticed. `morandi-compiler` is the one member whose
+# features `morandi` forwards under names that are not its own: see `EQ_TWIN`.
+MEMBERS = ("morandi-lexer", "morandi-parser", "morandi-compiler", "morandi-proto")
 
 # THE ONLY ESCAPE FROM BEING ASSERTED IS TO NAME A DIFFERENT TWIN, never to be left out.
 #
@@ -99,8 +95,15 @@ MEMBERS = (
 # So there is no skip. A pair whose umbrella twin is not its namesake declares the twin here; a pair
 # with neither is a FINDING. `plan()` asserts the table is total in both directions. A pure alias
 # (`ALIAS_VERSION`, below) is not an escape from that: it is not a pair, because it holds no state.
+#
+# `morandi-schema` is part of `morandi-compiler` now, and its `build` is the compiler's `graphql`. The
+# compiler's `graphql` and `graphqlx` are the two compilers, which `validator` and `analysis` turn
+# on; `morandi`'s own `graphql` and `graphqlx` are the dialects, which turn on no compiler. The two
+# pairs share a name with the umbrella's features and are not their twins, so each is written out:
+# an explicit entry wins over a namesake.
 EQ_TWIN = {
-  ("morandi-schema", "build"): "validator",
+  ("morandi-compiler", "graphql"): "validator",
+  ("morandi-compiler", "graphqlx"): "analysis",
 }
 
 # A PURE ALIAS IS NOT A PAIR. A dependency's feature is versioned — `bytes_1`, `smol-bytes_0_2` —
@@ -113,8 +116,9 @@ EQ_TWIN = {
 #
 # Derived from the manifest and not listed: an alias is a feature whose whole list is one other
 # feature of the same member, spelled as its own name plus a version suffix. The suffix is what keeps
-# `morandi-schema`'s `introspection = ["build"]` and `morandi-parser`'s `lossless-coverage = ["rowan_0_17"]`
-# out of it: each is a single forward and each is a capability with a witness of its own.
+# `morandi-compiler`'s `introspection = ["graphql"]` and `morandi-parser`'s
+# `lossless-coverage = ["rowan_0_17"]` out of it: each is a single forward and each is a capability
+# with a witness of its own.
 # `ci/feature_reachability.py` carries the same rule over the same suffix and reads this literal to
 # check that the two agree.
 ALIAS_VERSION = r"_[0-9]+(?:_[0-9]+)*"
@@ -146,22 +150,22 @@ PROBES = (
   ("parser-test-support", "morandi-parser", "test-support", ("parser", "graphql", "rowan_0_17"), ()),
   # The pair the hand-written exemption removed from the fence, and the reason it matters: it is
   # impl-bearing. Its morandi twin is `validator`, not a namesake — `EQ_TWIN` carries that.
-  ("schema-build", "morandi-schema", "build", ("parser", "graphql"), ()),
-  ("schema-introspection", "morandi-schema", "introspection",
+  ("compiler-graphql", "morandi-compiler", "graphql", ("parser", "graphql"), ()),
+  ("schema-introspection", "morandi-compiler", "introspection",
    ("parser", "graphql", "validator"), ()),
   ("compiler-introspection", "morandi-compiler", "introspection",
    ("parser", "graphql", "validator"), ()),
+  # The other pair whose twin is not a namesake, and so one a probe must watch: its control fails
+  # on an unresolved import, `morandi::analysis` being absent without `morandi/analysis`.
+  ("compiler-graphqlx", "morandi-compiler", "graphqlx", ("parser", "graphqlx"), ()),
 )
 
 # The morandi features a member's dependency edge needs before that member is in the graph at all.
 PRESENCE = {
   "morandi-lexer": (),
-  "morandi-schema": (),
   "morandi-parser": ("parser",),
-  "morandi-semantics": ("parser", "graphql", "validator"),
-  "morandi-compiler": ("parser", "graphql", "validator"),
+  "morandi-compiler": (),
   "morandi-proto": ("parser", "graphql", "validator", "proto"),
-  "morandi-analysis": ("parser", "graphqlx", "analysis"),
 }
 
 
@@ -259,11 +263,11 @@ def plan(workspace_manifest: pathlib.Path, fixture_manifest: pathlib.Path) -> in
     die(f"the fixture's `morandi` entry must be `default-features = false` with no features; it is "
         f"features={entry.get('features')} default={entry.get('uses_default_features')}")
 
-  # A member feature can forward to OTHER member features — `morandi-schema/build` activates
+  # A member feature can forward to OTHER member features — `morandi-compiler/graphql` activates
   # `morandi-parser/graphql` — so a leg that enables it alone puts two pairs into disagreement and the
   # build fails on whichever assertion rustc reaches first. That leg would pass a judge looking only
-  # for "an equivalence fired", while proving nothing about the pair under test. Measured: the
-  # `build` leg failed on `morandi-lexer/graphql`.
+  # for "an equivalence fired", while proving nothing about the pair under test. Measured, on the
+  # pair that is now `morandi-compiler/graphql`: the leg failed on `morandi-lexer/graphql`.
   #
   # So every other pair the closure activates gets its umbrella twin composed into the leg's base,
   # and exactly one disagreement is left. Derived from the members' own `[features]` tables.
@@ -351,7 +355,8 @@ REASONS = {
   # The equivalence assertion is a `const _: () = { assert!(…) }` in `morandi`, so a violating graph
   # fails const evaluation. E0080 alone would accept an unrelated const panic from anywhere in the
   # graph; "disagree" alone would accept ANOTHER pair's assertion firing, which is not a hypothetical
-  # — the `morandi-schema/build` leg did exactly that before the legs were made to isolate one pair.
+  # — the `build` leg of the schema crate, now `morandi-compiler/graphql`, did exactly that before the
+  # legs were made to isolate one pair.
   # So the label is required in the message, and the label IS the pair.
   "EQ-LEAK": ("E0080", "@label"),
   "LEAK": ("E0080", "@label"),

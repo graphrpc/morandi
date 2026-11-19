@@ -4,7 +4,7 @@ use std::{
 };
 
 use super::{MAX_DEPTH, Scanner, Text};
-use crate::introspection::ResponseErrorKind;
+use crate::schema::introspection::ResponseErrorKind;
 
 /// A key comes back decoded, and borrowed when the decoding did not have to change anything.
 ///

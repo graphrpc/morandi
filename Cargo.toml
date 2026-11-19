@@ -3,13 +3,10 @@ members = [
   "ci/source_census",
   "morandi-proto",
   "morandi",
-  "morandi-analysis",
   "morandi-lexer",
   "tests/morandi-noatomic",
   "morandi-parser",
   "morandi-compiler",
-  "morandi-schema",
-  "morandi-semantics",
   "tests/morandi-smoke",
 ]
 
@@ -32,6 +29,14 @@ members = [
 # dependent's does. What the split does change is that a bare workspace command now also selects
 # those members directly, each at its own default — which is a wider build, not a wider resolve
 # of `morandi`.
+#
+# ONE NAME, TWO FEATURES, and a bare `--features` reaches both. `morandi-compiler`'s `graphql` and
+# `graphqlx` are its two compilers, which `morandi/validator` and `morandi/analysis` turn on, while
+# `morandi`'s, `morandi-lexer`'s and `morandi-parser`'s features of those names are the dialects. Cargo
+# applies a bare `--features graphql` to every selected package that declares it, so a selection
+# holding `morandi` and `morandi-compiler` turns a compiler on behind `morandi`, and the feature fence in
+# `morandi/src/lib.rs` refuses the graph by name: name `validator` or `analysis` beside the dialect,
+# or select one package.
 #
 # TWO members this arithmetic does not reach, both deliberately and for different reasons.
 #
@@ -92,12 +97,9 @@ thiserror = { version = "2", default-features = false }
 
 morandi-proto = { path = "morandi-proto", version = "0.0.1", default-features = false }
 morandi = { path = "morandi", version = "0.0.1", default-features = false }
-morandi-analysis = { path = "morandi-analysis", version = "0.0.1", default-features = false }
 morandi-lexer = { path = "morandi-lexer", version = "0.0.1", default-features = false }
 morandi-parser = { path = "morandi-parser", version = "0.0.1", default-features = false }
 morandi-compiler = { path = "morandi-compiler", version = "0.0.1", default-features = false }
-morandi-schema = { path = "morandi-schema", version = "0.0.1", default-features = false }
-morandi-semantics = { path = "morandi-semantics", version = "0.0.1", default-features = false }
 serde = { version = "1", default-features = false, features = ["derive"] }
 
 [workspace.lints.rust]
@@ -128,9 +130,9 @@ unexpected_cfgs = { level = "warn", check-cfg = [
   'cfg(morandi_lexer_force_scalar)',
   'cfg(morandi_lexer_disable_avx512)',
   'cfg(morandi_lexer_disable_avx2)',
-  # `morandi-schema/src/text.rs`: selects the owned-text seam's `Box<str>` arm on a target that has
-  # pointer-width atomics, so the `noatomic` job compiles that arm on its host. Declared here
-  # because every member takes `[lints] workspace = true`, which a member cannot extend.
+  # `morandi-compiler/src/schema/text.rs`: selects the owned-text seam's `Box<str>` arm on a target
+  # that has pointer-width atomics, so the `noatomic` job compiles that arm on its host. Declared
+  # here because every member takes `[lints] workspace = true`, which a member cannot extend.
   'cfg(morandi_seam_fallback)',
 ] }
 

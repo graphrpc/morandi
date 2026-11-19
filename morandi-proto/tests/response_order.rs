@@ -574,6 +574,7 @@
 #![cfg(any(feature = "std", feature = "alloc"))]
 
 use morandi_proto::{Executor, Leaf, Node, ReqId, Values};
+use morandi_compiler::schema::Schema;
 use morandi_parser::{
   graphql::{
     GraphQL,
@@ -585,7 +586,6 @@ use morandi_parser::{
   },
   lexer::tokora::{Parse as _, Parser},
 };
-use morandi_schema::Schema;
 
 /// One field at a leaf type and one at an object type, each of which the documents below take
 /// twice: once under an alias and once under its own name.

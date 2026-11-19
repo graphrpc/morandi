@@ -25,6 +25,7 @@
 #![cfg(any(feature = "std", feature = "alloc"))]
 
 use morandi_proto::{ArgumentSource, Executor, Kind, Leaf, Node, Segment, Values, variable_key};
+use morandi_compiler::schema::Schema;
 use morandi_parser::{
   graphql::{
     GraphQL,
@@ -38,7 +39,6 @@ use morandi_parser::{
   },
   lexer::tokora::{Parse as _, Parser},
 };
-use morandi_schema::Schema;
 use tokora::SimpleSpan;
 
 /// A spelling no `S` can turn into a `&str`: `0xff` never begins a UTF-8 sequence.

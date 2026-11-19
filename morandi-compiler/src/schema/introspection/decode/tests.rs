@@ -5,7 +5,7 @@ use std::{
 };
 
 use super::read;
-use crate::introspection::{
+use crate::schema::introspection::{
   ResponseErrorKind,
   json::Text,
   model::{
@@ -15,7 +15,7 @@ use crate::introspection::{
 // The byte gates at the foot of this file read `json::visited`, a thread-local counter, and
 // `thread_local!` is `std`'s. Under a `no_std` row they are absent rather than vacuous.
 #[cfg(feature = "std")]
-use crate::introspection::json::visited;
+use crate::schema::introspection::json::visited;
 
 // ---------------------------------------------------------------------------------------------
 // fixtures
@@ -655,7 +655,7 @@ fn escaped(code: &str, rest: &str) -> String {
   spelling
 }
 
-/// An escape is decoded in four of [the five kinds of string](crate::introspection::json), and
+/// An escape is decoded in four of [the five kinds of string](crate::schema::introspection::json), and
 /// refused in the fifth.
 ///
 /// The taxonomy is what this pins, one row per kind, because "names borrow, prose may not" is a

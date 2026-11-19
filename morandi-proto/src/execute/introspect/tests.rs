@@ -5,6 +5,7 @@
 //! instruments are this crate's own: the counting allocator, which only a `std` build of these
 //! tests installs, and the visit ledger's `spent`, which only a test build has.
 
+use morandi_compiler::schema::Schema;
 use morandi_parser::{
   graphql::{
     GraphQL,
@@ -14,7 +15,6 @@ use morandi_parser::{
   },
   lexer::tokora::{Parse as _, Parser},
 };
-use morandi_schema::Schema;
 
 use super::{Read, literal_type};
 use crate::{

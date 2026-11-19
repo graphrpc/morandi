@@ -118,12 +118,9 @@ after = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8").splitlines(keepend
 expected = {
   "morandi-proto",
   "morandi",
-  "morandi-analysis",
   "morandi-compiler",
   "morandi-lexer",
   "morandi-parser",
-  "morandi-schema",
-  "morandi-semantics",
 }
 
 if len(before) != len(after):

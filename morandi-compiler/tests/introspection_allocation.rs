@@ -40,7 +40,7 @@ use std::{
   cell::Cell,
 };
 
-use morandi_schema::introspection::to_sdl;
+use morandi_compiler::schema::introspection::to_sdl;
 
 // ---------------------------------------------------------------------------------------------
 // the counting allocator
@@ -344,7 +344,7 @@ fn a_refusal_a_duplicate_takes_away_costs_no_owner() {
   // thrown away. The response is refused, and the refusal names the 64 KiB owner.
   let response = repeated(1000);
   let error = match to_sdl(&response) {
-    Err(morandi_schema::introspection::IntrospectionError::Response(error)) => error,
+    Err(morandi_compiler::schema::introspection::IntrospectionError::Response(error)) => error,
     other => panic!("expected a refusal, got {other:?}"),
   };
   assert_eq!(error.owner().map(str::len), Some(OWNER));

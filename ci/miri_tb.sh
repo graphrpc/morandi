@@ -222,25 +222,28 @@ export MIRIFLAGS
 # WHAT THIS CELL COVERS, and it is measured rather than claimed. The half where this project's own
 # `unsafe` lives — the SIMD lexer and the syntactic parser, through `tokora`'s substrate — and all
 # four of those `unsafe` sites are in `morandi-lexer/src/string_lexer/`. The members are
-# `morandi-lexer`, `morandi-parser`, `morandi-schema`, `morandi-compiler` and `morandi-proto`, and a cell
-# runs ONE of them (see below): 144, 367, 21, 16 and 64 lib unit tests, each counted at its own
-# cell's feature set on 2026-09-25. `morandi-semantics` joined them later, with the 14 lib unit
-# tests that left `morandi-schema` alongside the builder's three kernels. `morandi-analysis` joined
-# with its first lib unit tests, the rule-set macro's.
+# `morandi-lexer`, `morandi-parser`, `morandi-compiler` and `morandi-proto`, and a cell runs ONE of them
+# (see below). Counted at each cell's feature set on 2026-09-25, when the schema crate, the
+# validator crate, the kernel and the analyzer were crates of their own: `morandi-lexer` 144,
+# `morandi-parser` 367, `morandi-schema` 21, `morandi-compiler` 16 and `morandi-proto` 64 lib unit tests;
+# `morandi-semantics` joined them later with 14, and `morandi-analysis` with its first, the rule-set
+# macro's. All three are modules of `morandi-compiler` now, and its one cell runs their lib unit
+# tests together.
 #
 # THAT DISTINCTION COST A ROUND. `morandi-schema` was excluded on "0 lib unit tests", measured with an
 # isolated `cargo test -p morandi-schema --lib` — but the five-member selection contained
-# `morandi-compiler`, which takes `morandi-schema` WITH `build`, and behind `build` it has three. Feature
+# `morandi-compiler`, which took `morandi-schema` WITH `build`, and behind `build` it had three. Feature
 # unification decides the count, and an isolated measurement is taken where unification does not
-# apply. A one-member cell IS that isolated build, so its selection restores `build` by name;
-# `ci/miri_scope.py`'s `MIRI_SHARD_FEATURES` carries the measurement and the one thing it does not
-# restore.
+# apply. A one-member cell IS that isolated build, so a member whose tests sit behind a capability
+# has the capability restored by name: `morandi-compiler`'s cell passes `--features
+# graphql,graphqlx`. `ci/miri_scope.py`'s `MIRI_SHARD_FEATURES` carries the measurement and the one
+# thing it does not restore.
 #
-# `morandi` IS DELIBERATELY OUT, and not for a test count: co-selecting it with `morandi-compiler` does
-# not COMPILE. The compiler forces `morandi-schema/build`, the umbrella at default features has
-# `validator` off, and the equivalence assertion in `morandi/src/lib.rs` refuses that graph. It has no
-# lib unit tests either. `MIRI_NOT_SELECTED` records that behaviour, and `--verify-exclusions`
-# re-runs it under this same selection.
+# `morandi` IS DELIBERATELY OUT, and not for a test count: co-selecting it with the other members
+# does not COMPILE. `morandi-proto`'s dev-dependency turns `morandi-compiler/graphql` on, the umbrella
+# at default features has `validator` off, and the equivalence assertion in `morandi/src/lib.rs`
+# refuses that graph. It has no lib unit tests either. `MIRI_NOT_SELECTED` records that behaviour,
+# and `--verify-exclusions` re-runs it under this same selection.
 #
 # THE SELECTION BELOW IS NOT WRITTEN HERE. It is read from `MIRI_PACKAGES`. Those were two
 # hand-maintained lists and they drifted: the constant grew to six members through the split while

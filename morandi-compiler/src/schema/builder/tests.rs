@@ -15,11 +15,11 @@
 //! lifetime, so the test frees everything it allocates before Miri's leak check at exit. The other
 //! twelve took 35.9 s together.
 
+use crate::kernel::interner::MAX_ARENA_SYMBOLS;
 use morandi_parser::graphql::ast::{
   ConstArgument, ConstArguments, ConstDirective, ConstDirectives, ConstList, Described, EnumValue,
   FloatValue, IntValue, Nested,
 };
-use morandi_semantics::interner::MAX_ARENA_SYMBOLS;
 
 use super::*;
 
@@ -526,7 +526,7 @@ fn a_refused_possible_table_is_a_typed_refusal() {
   assert_eq!(kinds, 1, "the refusal has a code of its own");
   assert_eq!(
     SchemaErrorKind::PossibleTypeTableTooLarge.severity(),
-    crate::diagnostic::Severity::Error
+    crate::schema::diagnostic::Severity::Error
   );
 }
 
