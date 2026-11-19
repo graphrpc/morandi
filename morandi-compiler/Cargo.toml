@@ -30,6 +30,7 @@ std = ["morandi-parser/std", "morandi-schema/std", "tokora/std"]
 introspection = ["morandi-schema/introspection"]
 
 [dependencies]
+derive_more.workspace = true
 tokora.workspace = true
 
 morandi-parser = { workspace = true, features = ["graphql"] }
