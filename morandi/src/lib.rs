@@ -507,6 +507,10 @@ const _: () = {
     "`morandi-proto/alloc` and `morandi/alloc` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/alloc` too, or stop enabling\n     `morandi-proto/alloc`."
   );
   assert!(
+    morandi_proto::__features::SERDE == cfg!(feature = "serde"),
+    "`morandi-proto/serde` and `morandi/serde` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::proto::Limits`'s `Serialize` and `Deserialize` — impls,\n     which no re-export can hide — would then appear or vanish behind a consumer who never\n     asked. Enable `morandi/serde` too, or stop enabling `morandi-proto/serde`."
+  );
+  assert!(
     morandi_proto::__features::STD == cfg!(feature = "std"),
     "`morandi-proto/std` and `morandi/std` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/std` too, or stop enabling\n     `morandi-proto/std`."
   );
