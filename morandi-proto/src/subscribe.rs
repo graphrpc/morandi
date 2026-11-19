@@ -218,7 +218,7 @@ use derive_more::{IsVariant, TryUnwrap, Unwrap};
 ///   },
 ///   lexer::tokora::{Parse as _, Parser},
 /// };
-/// use morandi_schema::Schema;
+/// use morandi_compiler::schema::Schema;
 ///
 /// # #[derive(Clone, Debug)]
 /// # enum Json { Null, Str(String), Obj }

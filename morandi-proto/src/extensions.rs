@@ -126,7 +126,7 @@ use core::{fmt, iter::FusedIterator};
 
 use derive_more::IsVariant;
 use indexmap::IndexMap;
-use morandi_schema::FrozenStr;
+use morandi_compiler::schema::FrozenStr;
 
 use crate::Limits;
 

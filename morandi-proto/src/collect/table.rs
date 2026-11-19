@@ -1,9 +1,9 @@
 use tokora::SimpleSpan;
 
+use morandi_compiler::schema::{bucket, hash_bytes};
 use morandi_parser::graphql::ast::{
   DescribedExecutableDefinition, ExecutableDefinition, FragmentDefinition,
 };
-use morandi_schema::{bucket, hash_bytes};
 
 use std::vec::Vec;
 
