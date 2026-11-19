@@ -23,7 +23,7 @@
 //! morandi's to change. The lossless entry points are all morandi's own six functions, so a limiter
 //! passed there would reach every one of them. The **syntactic** layer ships productions and no
 //! runner: a consumer drives it with `Parser::with_parser(…).parse_str(src)`, which is what this
-//! workspace's own README, `morandi-compiler`'s crate docs and `morandi-schema`'s builder all write —
+//! workspace's own README, the validator's docs and the schema builder all write —
 //! and `parse_str` seeds the lexer with `L::State::default()`. The only place morandi can name a
 //! number that reaches *that* call is the `Default` of `L::State` itself, and `L::State` was
 //! tokora's type.
