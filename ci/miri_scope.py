@@ -245,6 +245,7 @@ MIRI_DECLARED_IGNORES = {
     "morandi-proto/src/response/tests.rs": 1,
     "morandi-proto/src/execute/tests.rs": 21,
     "morandi-proto/src/request/error/tests.rs": 1,
+    "morandi-proto/src/json/tests.rs": 6,
     "morandi-proto/tests/response_order.rs": 2,
     "morandi-parser/tests/syntactic_terminal_reads.rs": 2,
     "morandi-compiler/src/schema/builder/tests.rs": 1,
