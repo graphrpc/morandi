@@ -1,6 +1,7 @@
 [workspace]
 members = [
   "ci/source_census",
+  "graphql-http-proto",
   "morandi-proto",
   "morandi",
   "morandi-lexer",
@@ -101,6 +102,7 @@ tokora = { git = "https://crates.io/crates/tokora", branch = "main", default-fea
 paste = "1"
 thiserror = { version = "2", default-features = false }
 
+graphql-http-proto = { path = "graphql-http-proto", version = "0.0.1", default-features = false }
 morandi-proto = { path = "morandi-proto", version = "0.0.1", default-features = false }
 morandi = { path = "morandi", version = "0.0.1", default-features = false }
 morandi-lexer = { path = "morandi-lexer", version = "0.0.1", default-features = false }
