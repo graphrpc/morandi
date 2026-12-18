@@ -142,5 +142,14 @@ unexpected_cfgs = { level = "warn", check-cfg = [
   # that has pointer-width atomics, so the `noatomic` job compiles that arm on its host. Declared
   # here because every member takes `[lints] workspace = true`, which a member cannot extend.
   'cfg(morandi_seam_fallback)',
+  # `morandi-proto/src/hold/plants.rs`: each plants one defect in the owned holder, for a build
+  # that must fail, and no other build sets one.
+  'cfg(morandi_proto_plant_inline_holder)',
+  'cfg(morandi_proto_plant_box_holder)',
+  'cfg(morandi_proto_plant_cross_holder)',
+  'cfg(morandi_proto_plant_rederive_source)',
+  'cfg(morandi_proto_plant_capture_before_arc)',
+  'cfg(morandi_proto_plant_unchecked_load)',
+  'cfg(morandi_proto_plant_projection_capture)',
 ] }
 
