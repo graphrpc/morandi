@@ -56,8 +56,8 @@
 //!
 //! # Usage
 //!
-//!     cargo bench -p morandi --features proto,bytes_1 --bench wall_clock
-//!     cargo bench -p morandi --features proto,bytes_1 --bench wall_clock -- --rounds 7 --json o.json
+//!     cargo bench -p morandi --features analysis,proto,bytes_1 --bench wall_clock
+//!     cargo bench -p morandi --features analysis,proto,bytes_1 --bench wall_clock -- --json o.json
 //!     <binary> --list
 //!     <binary> --only parse_executable --size hi --iterations 10
 
