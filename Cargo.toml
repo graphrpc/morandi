@@ -151,5 +151,7 @@ unexpected_cfgs = { level = "warn", check-cfg = [
   'cfg(morandi_proto_plant_capture_before_arc)',
   'cfg(morandi_proto_plant_unchecked_load)',
   'cfg(morandi_proto_plant_projection_capture)',
+  # `morandi/benches/solo/perf/execute.rs`: enables the owned-executor benchmark twins.
+  'cfg(morandi_perf_owned_rows)',
 ] }
 
