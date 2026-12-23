@@ -1560,7 +1560,7 @@ jobs:
     - name: cargo build --bench wall_clock (--cfg morandi_perf_owned_rows)
       env:
         RUSTFLAGS: -Dwarnings -C debuginfo=0 -C codegen-units=16 --cfg morandi_perf_owned_rows
-      run: cargo build -p morandi --features graphqlx,validator,proto,bytes_1 --bench wall_clock
+      run: cargo build -p morandi --features graphqlx,validator,analysis,proto,bytes_1 --bench wall_clock
 
   # ── THE VALIDATOR DIFFERENTIAL ORACLE ───────────────────────────────────────────────────────
   #
