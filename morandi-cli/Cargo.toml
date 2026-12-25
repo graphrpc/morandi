@@ -1,0 +1,26 @@
+[package]
+name = "morandi-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+license.workspace = true
+description = "The morandi-codegen command: writes what a manifest names, checks it, or explains its errors"
+publish = false
+
+# Its crate name is the library's, `morandi_codegen`, so it is not documented beside it.
+[[bin]]
+name = "morandi-codegen"
+path = "src/main.rs"
+doc = false
+
+[dependencies]
+morandi-codegen = { path = "../morandi-codegen" }
+clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+serde = { workspace = true, features = ["std"] }
+serde_json = "1"
+toml = { version = "1", default-features = false, features = ["std", "serde", "parse"] }
+
+[lints]
+workspace = true
