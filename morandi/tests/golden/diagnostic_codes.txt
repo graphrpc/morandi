@@ -10,6 +10,7 @@ DiagnosticKind::AliasMisuse = morandi::graphqlx::alias-misuse
 DiagnosticKind::AmbiguousGlob = morandi::graphqlx::ambiguous-glob
 DiagnosticKind::CollectionArity = morandi::graphqlx::collection-arity
 DiagnosticKind::CollectionLiteral = morandi::graphqlx::collection-literal
+DiagnosticKind::ConstantTypeNotInputType = morandi::graphqlx::constant-type-not-input-type
 DiagnosticKind::DuplicateFilePath = morandi::graphqlx::duplicate-file-path
 DiagnosticKind::DuplicatePackageName = morandi::graphqlx::duplicate-package-name
 DiagnosticKind::DuplicateTypeParameter = morandi::graphqlx::duplicate-type-parameter

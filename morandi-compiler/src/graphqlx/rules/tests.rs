@@ -157,6 +157,7 @@ fn the_set_morandi_ships_lists_each_rule_with_its_codes() {
       Code::new("morandi::schema::argument-type-not-input-type"),
       Code::new("morandi::schema::input-field-type-not-input-type"),
       Code::new("morandi::schema::directive-argument-type-not-input-type"),
+      Code::new("morandi::graphqlx::constant-type-not-input-type"),
     ]
   );
   assert_eq!(table[13].0, "ImplementsNonInterface");
