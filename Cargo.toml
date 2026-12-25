@@ -154,6 +154,15 @@ unexpected_cfgs = { level = "warn", check-cfg = [
   'cfg(morandi_proto_plant_capture_before_arc)',
   'cfg(morandi_proto_plant_unchecked_load)',
   'cfg(morandi_proto_plant_projection_capture)',
+  # `morandi-resolver/src/held/plants.rs`: each plants one defect in the resolvers' shared values, for
+  # a build whose test must fail.
+  'cfg(morandi_resolver_plant_early_pointer)',
+  'cfg(morandi_resolver_plant_loose_getter)',
+  'cfg(morandi_resolver_plant_static_reference)',
+  'cfg(morandi_resolver_plant_local_sent)',
+  'cfg(morandi_resolver_plant_local_shared)',
+  'cfg(morandi_resolver_plant_cell_sent)',
+  'cfg(morandi_resolver_plant_cell_shared)',
   # `morandi/benches/solo/perf/execute.rs`: enables the owned-executor benchmark twins.
   'cfg(morandi_perf_owned_rows)',
 ] }
