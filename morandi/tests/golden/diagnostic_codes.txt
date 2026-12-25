@@ -16,6 +16,7 @@ DiagnosticKind::ConstantCycle = morandi::graphqlx::constant-cycle
 DiagnosticKind::ConstantEnumCollision = morandi::graphqlx::constant-enum-collision
 DiagnosticKind::ConstantTypeNotInputType = morandi::graphqlx::constant-type-not-input-type
 DiagnosticKind::DivisionByZero = morandi::graphqlx::division-by-zero
+DiagnosticKind::DuplicateDefault = morandi::graphqlx::duplicate-default
 DiagnosticKind::DuplicateFilePath = morandi::graphqlx::duplicate-file-path
 DiagnosticKind::DuplicatePackageName = morandi::graphqlx::duplicate-package-name
 DiagnosticKind::DuplicateTypeParameter = morandi::graphqlx::duplicate-type-parameter
