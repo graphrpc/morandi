@@ -10,8 +10,8 @@ use std::{
 use clap::{Parser, Subcommand};
 use morandi_cli::{Command, MANIFEST, explain, run};
 
-/// Writes the Rust that a manifest names from GraphQLx schemas, or checks that what is written is
-/// still what they generate.
+/// Writes the Rust and GraphQL files that a manifest names from GraphQLx schemas, or checks that
+/// what is written is still what they generate.
 #[derive(Parser)]
 #[command(name = "morandi-codegen", version)]
 struct Arguments {
