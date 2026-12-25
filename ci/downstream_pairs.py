@@ -80,7 +80,7 @@ UMBRELLA = "morandi"
 # not re-exported by anything and have no features; the planner rejects an unexpected member rather
 # than skipping it, so a new layer cannot arrive unnoticed. `morandi-compiler` is the one member whose
 # features `morandi` forwards under names that are not its own: see `EQ_TWIN`.
-MEMBERS = ("morandi-lexer", "morandi-parser", "morandi-compiler", "morandi-proto")
+MEMBERS = ("morandi-lexer", "morandi-parser", "morandi-compiler", "morandi-proto", "graphql-http-proto")
 
 # Members that `morandi` does not mount: it does not depend on them, so it forwards none of their
 # features and asserts none of their witnesses. This is the third kind of member beside the mounted
@@ -91,8 +91,9 @@ MEMBERS = ("morandi-lexer", "morandi-parser", "morandi-compiler", "morandi-proto
 # empty reason; the planner's C4 admits an unmounted member's features, and its C6 refuses an entry
 # that is mounted. An unmounted member has no pair, no probe and no leg.
 UNMOUNTED = {
-  "graphql-http-proto": "the GraphQL server machine; the facade mounts it as `morandi::http` (design "
-  "§17.6) in O2, once it is published in that commit",
+  "morandi-reactor": "the async driver of the server's machine, `morandi::http`; the facade does not "
+  "depend on it, since its features choose a runtime and a TLS stack, which is an application's "
+  "choice",
 }
 
 # THE ONLY ESCAPE FROM BEING ASSERTED IS TO NAME A DIFFERENT TWIN, never to be left out.
@@ -179,6 +180,7 @@ PRESENCE = {
   "morandi-parser": ("parser",),
   "morandi-compiler": (),
   "morandi-proto": ("parser", "graphql", "validator", "proto"),
+  "graphql-http-proto": ("parser", "graphql", "validator", "proto", "bytes_1", "http"),
 }
 
 
