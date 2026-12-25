@@ -179,6 +179,19 @@ pub enum DiagnosticKind {
   /// later occurrence, with a label at the first, where the literal is written; the literal keeps
   /// everything it holds.
   CollectionLiteral,
+  /// A constant's value does not fit the type the constant declares. Reported at the value, whose
+  /// value row is unresolved.
+  InvalidConstantValue,
+  /// A group of constants whose values need one another, directly or through defaults filled for
+  /// omitted fields of input object literals. Reported once per cyclic group, at the name of its
+  /// least constant, labelled where each next member is named or filled. Every constant in the
+  /// group has no value, and uses of it are unresolved without further diagnostics.
+  ConstantCycle,
+  /// A constant used where the expected type is an enum that declares a value of the constant's
+  /// name, however the use is written: `RED`, `~::RED` or `m::RED`. Reported at the use, labelled
+  /// at the constant and at the enum's value; write `Enum::VALUE` for the enum value, or rename the
+  /// constant with `use … as`.
+  ConstantEnumCollision,
 
   // -- morandi's rules -----------------------------------------------------------------------------
   /// A package other than the root package writes a `schema` definition or a schema extension. A
@@ -282,6 +295,8 @@ pub enum DiagnosticKind {
   /// A type alias used where an alias may not stand: as the target of an `extend` item. Reported
   /// at the target, with a help naming the definition the alias expands to.
   AliasMisuse,
+  /// the non-input type.
+  ConstantTypeNotInputType,
 
   // -- The rule a backend composes ---------------------------------------------------------------
   /// A generic definition that reaches itself with a type argument that grows, so that a backend
@@ -345,6 +360,9 @@ impl DiagnosticKind {
     Self::WidthOverflow,
     Self::NonZeroZero,
     Self::CollectionLiteral,
+    Self::InvalidConstantValue,
+    Self::ConstantCycle,
+    Self::ConstantEnumCollision,
     Self::SchemaOutsideRoot,
     Self::OrphanExtension,
     Self::GenericEnum,
@@ -357,6 +375,7 @@ impl DiagnosticKind {
     Self::ReprMisuse,
     Self::Tier,
     Self::AliasMisuse,
+    Self::ConstantTypeNotInputType,
     Self::UnboundedInstantiation,
     Self::ResourceLimit,
   ];
@@ -392,6 +411,9 @@ impl DiagnosticKind {
       Self::WidthOverflow => Code::new("morandi::graphqlx::width-overflow"),
       Self::NonZeroZero => Code::new("morandi::graphqlx::nonzero-zero"),
       Self::CollectionLiteral => Code::new("morandi::graphqlx::collection-literal"),
+      Self::InvalidConstantValue => Code::new("morandi::graphqlx::invalid-constant-value"),
+      Self::ConstantCycle => Code::new("morandi::graphqlx::constant-cycle"),
+      Self::ConstantEnumCollision => Code::new("morandi::graphqlx::constant-enum-collision"),
       Self::SchemaOutsideRoot => Code::new("morandi::graphqlx::schema-outside-root"),
       Self::OrphanExtension => Code::new("morandi::graphqlx::orphan-extension"),
       Self::GenericEnum => Code::new("morandi::graphqlx::generic-enum"),
@@ -404,6 +426,7 @@ impl DiagnosticKind {
       Self::ReprMisuse => Code::new("morandi::graphqlx::repr-misuse"),
       Self::Tier => Code::new("morandi::graphqlx::tier"),
       Self::AliasMisuse => Code::new("morandi::graphqlx::alias-misuse"),
+      Self::ConstantTypeNotInputType => Code::new("morandi::graphqlx::constant-type-not-input-type"),
       Self::UnboundedInstantiation => Code::new("morandi::graphqlx::unbounded-instantiation"),
       Self::ResourceLimit => Code::new("morandi::graphqlx::resource-limit"),
     }
@@ -439,6 +462,9 @@ impl DiagnosticKind {
       Self::WidthOverflow => "out of the type's range",
       Self::NonZeroZero => "zero where `NonZero` is expected",
       Self::CollectionLiteral => "collection literal out of place",
+      Self::InvalidConstantValue => "invalid constant value",
+      Self::ConstantCycle => "constant cycle",
+      Self::ConstantEnumCollision => "constant collides with enum value",
       Self::SchemaOutsideRoot => "schema outside the root package",
       Self::OrphanExtension => "orphan extension",
       Self::GenericEnum => "generic enum",
@@ -451,6 +477,7 @@ impl DiagnosticKind {
       Self::ReprMisuse => "`@repr` misused",
       Self::Tier => "above the package's tier",
       Self::AliasMisuse => "type alias misused",
+      Self::ConstantTypeNotInputType => "constant type is not an input type",
       Self::UnboundedInstantiation => "unbounded instantiation",
       Self::ResourceLimit => "resource limit exceeded",
     }
@@ -486,6 +513,9 @@ impl DiagnosticKind {
       | Self::WidthOverflow
       | Self::NonZeroZero
       | Self::CollectionLiteral
+      | Self::InvalidConstantValue
+      | Self::ConstantCycle
+      | Self::ConstantEnumCollision
       | Self::SchemaOutsideRoot
       | Self::OrphanExtension
       | Self::GenericEnum
@@ -498,6 +528,7 @@ impl DiagnosticKind {
       | Self::ReprMisuse
       | Self::Tier
       | Self::AliasMisuse
+      | Self::ConstantTypeNotInputType
       | Self::UnboundedInstantiation
       | Self::ResourceLimit => Severity::Error,
       Self::ShadowedPrimitive => Severity::Warning,
