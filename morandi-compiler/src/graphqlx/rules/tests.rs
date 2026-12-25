@@ -170,10 +170,14 @@ fn the_set_morandi_ships_lists_each_rule_with_its_codes() {
     table[14].1,
     &[Code::new("morandi::schema::self-implementing-interface")]
   );
-  assert_eq!(table[15].0, "UnionMemberNotObject");
+  assert_eq!(table[15].0, "UnionMembers");
   assert_eq!(
     table[15].1,
-    &[Code::new("morandi::schema::union-member-not-object")]
+    &[
+      Code::new("morandi::graphqlx::union-member-non-null"),
+      Code::new("morandi::graphqlx::union-cycle"),
+      Code::new("morandi::graphqlx::mixed-union"),
+    ]
   );
   assert_eq!(table[16].0, "DeprecatedRequired");
   assert_eq!(
