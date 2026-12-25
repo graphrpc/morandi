@@ -5,6 +5,7 @@
 # Bless with `UPDATE_GOLDEN=1 cargo test -p morandi --features \
 # validator,introspection,analysis --test diagnostic_codes`, which rewrites this and then
 # fails.
+DiagnosticKind::AliasCycle = morandi::graphqlx::alias-cycle
 DiagnosticKind::AmbiguousGlob = morandi::graphqlx::ambiguous-glob
 DiagnosticKind::CollectionArity = morandi::graphqlx::collection-arity
 DiagnosticKind::CollectionLiteral = morandi::graphqlx::collection-literal
