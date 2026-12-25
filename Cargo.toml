@@ -8,6 +8,10 @@ members = [
   "tests/morandi-noatomic",
   "morandi-parser",
   "morandi-compiler",
+  "morandi-codegen",
+  "morandi-cli",
+  "tests/morandi-codegen-fixture",
+  "tests/morandi-codegen-ops",
   "morandi-reactor",
   "morandi-resolver",
   "tests/morandi-smoke",
@@ -40,6 +44,17 @@ members = [
 # holding `morandi` and `morandi-compiler` turns a compiler on behind `morandi`, and the feature fence in
 # `morandi/src/lib.rs` refuses the graph by name: name `validator` or `analysis` beside the dialect,
 # or select one package.
+#
+# `morandi-codegen` turns `morandi-compiler/graphqlx` on directly, and declares no feature of its own. A
+# bare workspace command also selects `morandi-smoke`, which turns `morandi/analysis` on, so the fence in
+# `morandi/src/lib.rs` (`morandi_compiler::__features::GRAPHQLX == cfg!(feature = "analysis")`) holds
+# there. A selection that holds `morandi` and `morandi-codegen` without `morandi/analysis`, such as
+# `-p morandi -p morandi-codegen`, does not compile, and the fence refuses it by name.
+# `morandi-codegen-fixture`, and `morandi-codegen-ops`, whose items one of its trees names, depend on
+# `morandi-codegen` only as a build-dependency, which Cargo resolves apart, so they add no feature
+# edge to `morandi` or `morandi-compiler`.
+# `morandi-cli` turns on `morandi-codegen`, and so `morandi-compiler/graphqlx`: what
+# `morandi-codegen` does above, no more.
 #
 # TWO members this arithmetic does not reach, both deliberately and for different reasons.
 #
