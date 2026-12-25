@@ -53,6 +53,9 @@ morandi::graphqlx::union-member-non-null denied
 morandi::graphqlx::union-cycle denied
 morandi::graphqlx::mixed-union denied
 morandi::graphqlx::unbounded-instantiation denied
+morandi::graphqlx::lowered-name-collision denied
+morandi::graphqlx::invalid-graphql-name denied
+morandi::graphqlx::unsupported-in-graphql denied
 morandi::graphqlx::resource-limit denied
 morandi::schema::duplicate-type-name denied
 morandi::schema::duplicate-directive-definition denied
