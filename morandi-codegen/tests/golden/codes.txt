@@ -1,0 +1,14 @@
+AnalysisNotOk morandi::codegen::analysis-not-ok error
+Unresolved morandi::codegen::unresolved error
+Unsupported morandi::codegen::unsupported error
+UnmappedType morandi::codegen::unmapped-type error
+InvalidRustType morandi::codegen::invalid-rust-type error
+RustMisuse morandi::codegen::rust-misuse error
+FactConflict morandi::codegen::fact-conflict error
+NameCollision morandi::codegen::name-collision error
+MethodDropped morandi::codegen::method-dropped warning
+LeftOut morandi::codegen::left-out warning
+UnloweredValue morandi::codegen::unlowered-value error
+ValueEnumRequired morandi::codegen::value-enum-required error
+GetterLeftOut morandi::codegen::getter-left-out warning
+ModelError morandi::codegen::model-error error
