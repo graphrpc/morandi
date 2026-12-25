@@ -1,0 +1,20 @@
+[package]
+name = "morandi-codegen-ops"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+license.workspace = true
+description = "Holds a generated tree whose items the trees of `morandi-codegen-fixture` name"
+publish = false
+
+[dependencies]
+vitrina = { version = "0.1.3", default-features = false, features = ["std"] }
+packvec = "0.1"
+
+[build-dependencies]
+morandi-codegen = { path = "../../morandi-codegen" }
+
+[lints]
+workspace = true
