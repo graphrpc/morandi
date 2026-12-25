@@ -212,6 +212,16 @@ pub use morandi_compiler::graphql as validator;
 #[doc(inline)]
 pub use morandi_proto as proto;
 
+// The GraphQL server's machine: one Sans-I/O state machine per connection, for GraphQL over HTTP,
+// as event streams and over WebSockets.
+//
+// No outer doc comment, for the reason `diagnostic` gives above: the crate's own header is its one
+// doc fragment, so what it links to resolves where it is written.
+#[cfg(feature = "http")]
+#[cfg_attr(docsrs, doc(cfg(feature = "http")))]
+#[doc(inline)]
+pub use graphql_http_proto as http;
+
 /// GraphQLx schema analysis.
 ///
 #[cfg_attr(
@@ -278,10 +288,10 @@ pub mod __private {
 // ── THE UMBRELLA'S FEATURES ARE THE GATE, AND THIS IS WHAT MAKES THAT TRUE ───────────────────
 //
 // A feature of `morandi` gates what it claims ONLY where this file writes the `#[cfg]`. `parser`,
-// `validator`, `proto` and `analysis` do — they gate the `pub use` statements above, and a second
-// dependency naming the member directly cannot conjure the module. Every other feature here merely
-// FORWARDS to a member feature, and the `#[cfg]` that decides the item then lives inside the member,
-// where cargo unifies it across the whole graph.
+// `validator`, `proto`, `http` and `analysis` do — they gate the `pub use` statements above, and a
+// second dependency naming the member directly cannot conjure the module. Every other feature here
+// merely FORWARDS to a member feature, and the `#[cfg]` that decides the item then lives inside the
+// member, where cargo unifies it across the whole graph.
 //
 // Measured on this tree, not argued. A consumer with
 //
@@ -310,7 +320,7 @@ pub mod __private {
 // it was unreachable and after the split it was silent.
 //
 // WHAT THIS FENCE DOES NOT COVER, stated because a claim wider than what it holds is the defect it
-// was built against. It covers MEMBER features — every one `cargo metadata` reports across the four
+// was built against. It covers MEMBER features — every one `cargo metadata` reports across the five
 // crates morandi mounts. Several `morandi` features ALSO forward to third-party ones: `bytes_1`
 // forwards `tokora/bytes_1`, and `impl Source for bytes::Bytes` comes from tokora, not from
 // `morandi-lexer`. Measured on this tree:
@@ -489,5 +499,29 @@ const _: () = {
   assert!(
     morandi_proto::__features::STD == cfg!(feature = "std"),
     "`morandi-proto/std` and `morandi/std` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/std` too, or stop enabling\n     `morandi-proto/std`."
+  );
+};
+
+#[cfg(feature = "http")]
+const _: () = {
+  assert!(
+    graphql_http_proto::__features::ALLOC == cfg!(feature = "alloc"),
+    "`graphql-http-proto/alloc` and `morandi/alloc` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/alloc` too, or stop enabling\n     `graphql-http-proto/alloc`."
+  );
+  assert!(
+    graphql_http_proto::__features::ASSERT_CONTRACTS == cfg!(feature = "assert-contracts"),
+    "`graphql-http-proto/assert-contracts` and `morandi/assert-contracts` disagree. Something in this dependency graph enabled\n     one without the other, and a mistake of a driver's would then panic, or be reported,\n     behind a consumer who never asked. Enable `morandi/assert-contracts` too, or stop enabling\n     `graphql-http-proto/assert-contracts`."
+  );
+  assert!(
+    graphql_http_proto::__features::INTROSPECTION == cfg!(feature = "introspection"),
+    "`graphql-http-proto/introspection` and `morandi/introspection` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/introspection` too, or stop enabling\n     `graphql-http-proto/introspection`."
+  );
+  assert!(
+    graphql_http_proto::__features::SERDE == cfg!(feature = "serde"),
+    "`graphql-http-proto/serde` and `morandi/serde` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::http::Options`'s `Serialize` and `Deserialize` — impls,\n     which no re-export can hide — would then appear or vanish behind a consumer who never\n     asked. Enable `morandi/serde` too, or stop enabling `graphql-http-proto/serde`."
+  );
+  assert!(
+    graphql_http_proto::__features::STD == cfg!(feature = "std"),
+    "`graphql-http-proto/std` and `morandi/std` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/std` too, or stop enabling\n     `graphql-http-proto/std`."
   );
 };
