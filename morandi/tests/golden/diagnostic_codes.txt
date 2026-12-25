@@ -39,6 +39,7 @@ DiagnosticKind::ModuleTypeCollision = morandi::graphqlx::module-type-collision
 DiagnosticKind::NonZeroArgument = morandi::graphqlx::nonzero-argument
 DiagnosticKind::NonZeroZero = morandi::graphqlx::nonzero-zero
 DiagnosticKind::OrphanExtension = morandi::graphqlx::orphan-extension
+DiagnosticKind::ParameterTypedDefault = morandi::graphqlx::parameter-typed-default
 DiagnosticKind::ReprMisuse = morandi::graphqlx::repr-misuse
 DiagnosticKind::ReservedPackageName = morandi::graphqlx::reserved-package-name
 DiagnosticKind::ResourceLimit = morandi::graphqlx::resource-limit
