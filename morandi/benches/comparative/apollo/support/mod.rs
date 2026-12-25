@@ -4,7 +4,7 @@
 //!
 //! * **The parser**, in this module: morandi's GraphQL lossless CST vs `apollo-parser`.
 //! * **The validator**, in [`oracle`]: morandi's draft §5 rules against `apollo-compiler` as a
-//!   *differential oracle*, verdict by verdict, with a directional whitelist for the four places
+//!   *differential oracle*, verdict by verdict, with a directional whitelist for the places
 //!   the oracle is measurably laxer than the specification.
 //!
 //! The rest of this header is about the parser comparison.
