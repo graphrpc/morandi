@@ -1029,3 +1029,5 @@ pub mod schema {
     Code::new("morandi::schema::input-object-default-value-cycle");
 }
 
+#[cfg(test)]
+mod tests;
