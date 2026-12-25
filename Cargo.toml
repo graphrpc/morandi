@@ -9,6 +9,7 @@ members = [
   "morandi-parser",
   "morandi-compiler",
   "morandi-reactor",
+  "morandi-resolver",
   "tests/morandi-smoke",
 ]
 
