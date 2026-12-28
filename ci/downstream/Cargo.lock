@@ -445,8 +445,9 @@ dependencies = [
 
 [[package]]
 name = "tokora"
-version = "0.13.2"
-source = "https://crates.io/crates/tokora?branch=main#238bf7edef51ad27dea4011625793beadc8eef80"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "16ef2a78514915680febf71b79b9be110858461e06028fc5f83c183d71791fbd"
 dependencies = [
  "ascii",
  "cower",

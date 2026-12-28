@@ -672,7 +672,7 @@ jobs:
           # parser. Every feature that does not imply `parser` is on, so this also fails if
           # `morandi/graphqlx` is ever wired to the compiler's capability of the same name.
           NO_PARSER="$(tree -p morandi --no-default-features \
-            --features alloc,std,graphql,graphqlx,serde,bytes_1,bstr_1,hipstr_0_8,packvec_0_1,test-support)"
+            --features alloc,std,graphql,graphqlx,serde,bytes_1,bstr_1,hipstr_0_8,packvec_0_2,test-support)"
           if grep -E '^morandi-parser ' <<<"$NO_PARSER"; then
             echo "::error::a morandi without \`parser\` pulls morandi-parser"
             exit 1
@@ -747,7 +747,7 @@ jobs:
       - name: no package in the alloc-tier graph has `std` on
         run: |
           set -euo pipefail
-          F=alloc,graphql,graphqlx,parser,validator,proto,introspection,analysis,serde,materialized-numbers,test-support,bstr_1,packvec_0_1,bytes_1,hipstr_0_8
+          F=alloc,graphql,graphqlx,parser,validator,proto,introspection,analysis,serde,materialized-numbers,test-support,bstr_1,packvec_0_2,bytes_1,hipstr_0_8
           graph() {
             cargo tree -p morandi --no-default-features --features "$1" --target thumbv7em-none-eabihf \
               -e normal,no-proc-macro --prefix none --format '{p} [{f}]'
@@ -763,7 +763,7 @@ jobs:
       - name: the alloc tier builds on thumbv7em-none-eabihf
         run: >-
           cargo build -p morandi --no-default-features
-          --features alloc,graphql,graphqlx,parser,validator,proto,introspection,analysis,serde,materialized-numbers,test-support,bstr_1,packvec_0_1,bytes_1,hipstr_0_8
+          --features alloc,graphql,graphqlx,parser,validator,proto,introspection,analysis,serde,materialized-numbers,test-support,bstr_1,packvec_0_2,bytes_1,hipstr_0_8
           --target thumbv7em-none-eabihf
       # The server machine's alloc tier, which is the same claim for the crate behind `morandi`'s
       # `http`, on its own: it embeds fulmar's protocol cores, and `fulmar/alloc` is what gives them a heap.
@@ -1431,11 +1431,14 @@ jobs:
     # packages the members in dependency order and verifies each against the ones already
     # packaged, which is also the order a real release has to go out in.
     #
-    # `publish = false` members are skipped by cargo itself, so `morandi-smoke`, `morandi-noatomic`
-    # and `source-census` are not named here and do not need to be.
+    # `publish = false` members are skipped by cargo itself, so `morandi-smoke`, `morandi-noatomic`,
+    # `source-census`, `graphql-http-proto` and the other unpublished crates are not named here
+    # and do not need to be. `morandi` itself is excluded while its optional `http` dependency
+    # (`graphql-http-proto`) remains `publish = false` on purpose; drop `--exclude morandi` and
+    # re-enable the packaged-README check below once `graphql-http-proto` is publishable.
     - name: cargo publish --dry-run --workspace
       if: steps.git-pins.outputs.found != 'true'
-      run: cargo publish --dry-run --workspace
+      run: cargo publish --dry-run --workspace --exclude morandi
     # The dry run passing is necessary and NOT sufficient, and the gap is specific.
     # `morandi/README.md` is a symlink to the workspace-root `README.md`, which cargo resolves by
     # copying the TARGET into the package. A checkout that did not create the symlink — Windows
@@ -1447,8 +1450,12 @@ jobs:
     # Written against the extracted package tree rather than the `.crate` archive because
     # cargo's temporary archive path has moved between releases (`package/` -> `package/tmp-crate/`
     # as of 1.99) while the extracted tree has not.
+    #
+    # Disabled while `morandi` is excluded from the dry run above because `graphql-http-proto` is
+    # `publish = false`; re-enable with `steps.git-pins.outputs.found != 'true'` once `morandi` is
+    # back in the dry run.
     - name: Assert the packaged README is the real one
-      if: steps.git-pins.outputs.found != 'true'
+      if: false
       run: |
         set -euo pipefail
         TD="${CARGO_TARGET_DIR:-target}"
@@ -1806,8 +1813,8 @@ jobs:
         # It is this leg the decision rests on, because this is the repository's ONLY nightly
         # `cargo test --doc`. A `compile_fail,EXXXX` fence has its ERROR CODE checked only by a
         # nightly rustdoc; on stable a snippet that fails with some other code satisfies the fence
-        # and the run is green. So every coded fence in the workspace — 75 today, across
-        # `morandi-lexer` (18), `morandi-parser` (30), `morandi-proto` (7), `morandi-compiler` (1) and
+        # and the run is green. So every coded fence in the workspace — 72 today, across
+        # `morandi-lexer` (12), `morandi-parser` (33), `morandi-proto` (7), `morandi-compiler` (1) and
         # `morandi-resolver` (19) — is enforced here or nowhere, and this is the one leg that
         # enforces all of them. There is no
         # second nightly doctest step because none is needed: the audit of issue 173 found no
@@ -1817,15 +1824,16 @@ jobs:
         #   - no capability: `morandi-proto` (2), and its five `hold` fences on `Hold` (three
         #     `E0061`, an `E0603` and an `E0616`), whose items also need pointer-width atomics, which
         #     this runner has; `morandi-lexer`'s `keyword!` (1), the string carriers under
-        #     `string_lexer` (11); `morandi-resolver` (19), which declares no feature
-        #   - `graphql`: `morandi-lexer`'s `LosslessLexer` accessors (3); `morandi-parser`'s
-        #     `graphql::ast` hash-key fences (4: `OperationType` and the three `type_system`
-        #     locations), `value::nesting`'s `Leaf` fences under a `cfg_attr(graphql, doc)` (5),
-        #     and `layer::__pins`' fence on the seal of GraphQL's syntactic layer (1)
-        #   - `graphqlx`: `morandi-lexer`'s `LosslessLexer` accessors (3); `morandi-compiler`'s
-        #     `graphqlx::Primitive` (1); `morandi-parser`'s `graphqlx::ast::OperationType` (1),
-        #     `value::nesting`'s `cfg_attr(graphqlx, doc)` fences (3), and `layer::__pins`' fences
-        #     over the syntactic layer and a sink (5) and on the seal of a syntactic layer (2)
+        #     `string_lexer` (11); `morandi-parser`'s `value::nesting` `Children` fence (1);
+        #     `morandi-resolver` (19), which declares no feature
+        #   - `graphql`: `morandi-parser`'s `graphql::ast` hash-key fences (4: `OperationType` and the
+        #     three `type_system` locations), `value::nesting`'s `Leaf` fences under a
+        #     `cfg_attr(graphql, doc)` (5), and `layer::__pins`' fence on the seal of GraphQL's
+        #     syntactic layer (1)
+        #   - `graphqlx`: `morandi-compiler`'s `graphqlx::Primitive` (1); `morandi-parser`'s
+        #     `graphqlx::ast::OperationType` (1), `value::nesting`'s `cfg_attr(graphqlx, doc)`
+        #     fences (5), and `layer::__pins`' fences over the syntactic layer and a sink (5) and on
+        #     the seal of a syntactic layer (2)
         #   - `graphql`, `rowan` and `std`: the crate-root cross-dialect cast fence (1), a
         #     `cfg_attr(all(graphql, rowan, std), doc)`
         #   - `graphqlx`, `rowan` and `std`: `layer::__pins`' fences over the lossless layer (2)
