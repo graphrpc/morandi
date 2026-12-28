@@ -469,13 +469,13 @@ viewed_as!(
 );
 
 viewed_as!(
-  #[cfg(feature = "packvec_0_2")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "packvec_0_2")))]
-  [S: packvec_0_2::InlineSize] packvec_0_2::Vec<u8, S> => |s| s.as_slice()
+  #[cfg(feature = "packvec_0_3")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "packvec_0_3")))]
+  [S: packvec_0_3::InlineSize] packvec_0_3::Vec<u8, S> => |s| s.as_slice()
 );
 
 viewed_as!(
-  #[cfg(feature = "packvec_0_2")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "packvec_0_2")))]
-  [S: packvec_0_2::InlineSize] packvec_0_2::Utf8Vec<S> => |s| s.as_str()
+  #[cfg(feature = "packvec_0_3")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "packvec_0_3")))]
+  [S: packvec_0_3::InlineSize] packvec_0_3::Utf8Vec<S> => |s| s.as_str()
 );

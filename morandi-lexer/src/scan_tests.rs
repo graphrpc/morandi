@@ -465,9 +465,9 @@ macro_rules! hold_backings {
           "{text:?}"
         );
       }
-      #[cfg(feature = "packvec_0_2")]
+      #[cfg(feature = "packvec_0_3")]
       {
-        use packvec_0_2::{Utf8Bytes, Vec as PackVec};
+        use packvec_0_3::{Utf8Bytes, Vec as PackVec};
         assert_eq!(
           outline(lexed::<$lexer<'_, Utf8Bytes>, _, _>(
             &Utf8Bytes::from(*text),

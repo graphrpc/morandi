@@ -17,8 +17,8 @@ pub(crate) use private::View;
 /// | `bytes::Bytes` | bytes | `bytes_1` |
 /// | `hipstr::HipStr<'_>` | text | `hipstr_0_8` |
 /// | `hipstr::HipByt<'_>` | bytes | `hipstr_0_8` |
-/// | `packvec::Vec<u8, S>` | bytes | `packvec_0_2` |
-/// | `packvec::Utf8Vec<S>` | text | `packvec_0_2` |
+/// | `packvec::Vec<u8, S>` | bytes | `packvec_0_3` |
+/// | `packvec::Utf8Vec<S>` | text | `packvec_0_3` |
 ///
 /// `S` is packvec's inline budget, and every budget is a source: `packvec::Vec<u8>` and
 /// `packvec::Utf8Bytes` are the default one.
@@ -143,24 +143,24 @@ impl private::Sealed for hipstr_0_8::HipByt<'_> {
   }
 }
 
-#[cfg(feature = "packvec_0_2")]
-#[cfg_attr(docsrs, doc(cfg(feature = "packvec_0_2")))]
-impl<S: packvec_0_2::InlineSize> SourceText for packvec_0_2::Vec<u8, S> {}
+#[cfg(feature = "packvec_0_3")]
+#[cfg_attr(docsrs, doc(cfg(feature = "packvec_0_3")))]
+impl<S: packvec_0_3::InlineSize> SourceText for packvec_0_3::Vec<u8, S> {}
 
-#[cfg(feature = "packvec_0_2")]
-impl<S: packvec_0_2::InlineSize> private::Sealed for packvec_0_2::Vec<u8, S> {
+#[cfg(feature = "packvec_0_3")]
+impl<S: packvec_0_3::InlineSize> private::Sealed for packvec_0_3::Vec<u8, S> {
   #[inline]
   fn view(&self) -> View<'_> {
     View::Bytes(self.as_slice())
   }
 }
 
-#[cfg(feature = "packvec_0_2")]
-#[cfg_attr(docsrs, doc(cfg(feature = "packvec_0_2")))]
-impl<S: packvec_0_2::InlineSize> SourceText for packvec_0_2::Utf8Vec<S> {}
+#[cfg(feature = "packvec_0_3")]
+#[cfg_attr(docsrs, doc(cfg(feature = "packvec_0_3")))]
+impl<S: packvec_0_3::InlineSize> SourceText for packvec_0_3::Utf8Vec<S> {}
 
-#[cfg(feature = "packvec_0_2")]
-impl<S: packvec_0_2::InlineSize> private::Sealed for packvec_0_2::Utf8Vec<S> {
+#[cfg(feature = "packvec_0_3")]
+impl<S: packvec_0_3::InlineSize> private::Sealed for packvec_0_3::Utf8Vec<S> {
   #[inline]
   fn view(&self) -> View<'_> {
     View::Text(self.as_str())

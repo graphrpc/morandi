@@ -52,7 +52,7 @@ assert!(tokens.halt().is_some());
 "#
 )]
 #[cfg_attr(
-  all(feature = "graphql", feature = "packvec_0_2"),
+  all(feature = "graphql", feature = "packvec_0_3"),
   doc = r#"
 # A packvec budget that cannot hold any length is refused
 
@@ -64,7 +64,7 @@ what `LosslessLexer` asks of its token, and the control names it for budgets tha
 
 ```compile_fail,E0277
 # use morandi_lexer::{graphql::lossless::LosslessToken, tokora::lexer::FromLogos};
-# use packvec_0_2::{Vec as PackVec, typenum::U8};
+# use packvec_0_3::{Vec as PackVec, typenum::U8};
 fn lexes<'a, T: FromLogos<'a>>() {}
 // error[E0277]: the trait bound `LosslessToken<Vec<u8, U8>>: FromLogos<'_>` is not satisfied
 lexes::<LosslessToken<PackVec<u8, U8>>>();
@@ -72,7 +72,7 @@ lexes::<LosslessToken<PackVec<u8, U8>>>();
 
 ```compile_fail,E0277
 # use morandi_lexer::{graphql::lossless::LosslessToken, tokora::lexer::FromLogos};
-# use packvec_0_2::{Utf8Vec, typenum::U8};
+# use packvec_0_3::{Utf8Vec, typenum::U8};
 fn lexes<'a, T: FromLogos<'a>>() {}
 // error[E0277]: the trait bound `LosslessToken<Utf8Vec<U8>>: FromLogos<'_>` is not satisfied
 lexes::<LosslessToken<Utf8Vec<U8>>>();
@@ -83,7 +83,7 @@ one, for both payloads.
 
 ```
 # use morandi_lexer::{graphql::lossless::LosslessToken, tokora::lexer::FromLogos};
-# use packvec_0_2::{Utf8Bytes, Utf8Vec, Vec as PackVec, typenum::{U0, U64}};
+# use packvec_0_3::{Utf8Bytes, Utf8Vec, Vec as PackVec, typenum::{U0, U64}};
 fn lexes<'a, T: FromLogos<'a>>() {}
 lexes::<LosslessToken<PackVec<u8>>>();
 lexes::<LosslessToken<PackVec<u8, U0>>>();
@@ -95,7 +95,7 @@ lexes::<LosslessToken<Utf8Vec<U64>>>();
 "#
 )]
 #[cfg_attr(
-  all(feature = "graphqlx", feature = "packvec_0_2"),
+  all(feature = "graphqlx", feature = "packvec_0_3"),
   doc = r#"
 # The same packvec budget is refused at GraphQLx
 
@@ -104,7 +104,7 @@ fenced.
 
 ```compile_fail,E0277
 # use morandi_lexer::{graphqlx::lossless::LosslessToken, tokora::lexer::FromLogos};
-# use packvec_0_2::{Vec as PackVec, typenum::U8};
+# use packvec_0_3::{Vec as PackVec, typenum::U8};
 fn lexes<'a, T: FromLogos<'a>>() {}
 // error[E0277]: the trait bound `LosslessToken<Vec<u8, U8>>: FromLogos<'_>` is not satisfied
 lexes::<LosslessToken<PackVec<u8, U8>>>();
@@ -112,7 +112,7 @@ lexes::<LosslessToken<PackVec<u8, U8>>>();
 
 ```compile_fail,E0277
 # use morandi_lexer::{graphqlx::lossless::LosslessToken, tokora::lexer::FromLogos};
-# use packvec_0_2::{Utf8Vec, typenum::U8};
+# use packvec_0_3::{Utf8Vec, typenum::U8};
 fn lexes<'a, T: FromLogos<'a>>() {}
 // error[E0277]: the trait bound `LosslessToken<Utf8Vec<U8>>: FromLogos<'_>` is not satisfied
 lexes::<LosslessToken<Utf8Vec<U8>>>();
@@ -123,7 +123,7 @@ one, for both payloads.
 
 ```
 # use morandi_lexer::{graphqlx::lossless::LosslessToken, tokora::lexer::FromLogos};
-# use packvec_0_2::{Utf8Bytes, Utf8Vec, Vec as PackVec, typenum::{U0, U64}};
+# use packvec_0_3::{Utf8Bytes, Utf8Vec, Vec as PackVec, typenum::{U0, U64}};
 fn lexes<'a, T: FromLogos<'a>>() {}
 lexes::<LosslessToken<PackVec<u8>>>();
 lexes::<LosslessToken<PackVec<u8, U0>>>();
@@ -172,5 +172,5 @@ where
   }
 }
 
-#[cfg(all(test, feature = "packvec_0_2"))]
+#[cfg(all(test, feature = "packvec_0_3"))]
 mod tests;

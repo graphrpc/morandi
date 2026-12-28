@@ -144,12 +144,12 @@ syntactic_layer! {
   #[cfg(feature = "hipstr_0_8")]
   #[cfg_attr(docsrs, doc(cfg(feature = "hipstr_0_8")))]
   <'src, 'h: 'src> hipstr_0_8::HipByt<'h>;
-  #[cfg(feature = "packvec_0_2")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "packvec_0_2")))]
-  <'src> {S: packvec_0_2::InlineSize} packvec_0_2::Vec<u8, S>;
-  #[cfg(feature = "packvec_0_2")]
-  #[cfg_attr(docsrs, doc(cfg(feature = "packvec_0_2")))]
-  <'src> {S: packvec_0_2::InlineSize} packvec_0_2::Utf8Vec<S>;
+  #[cfg(feature = "packvec_0_3")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "packvec_0_3")))]
+  <'src> {S: packvec_0_3::InlineSize} packvec_0_3::Vec<u8, S>;
+  #[cfg(feature = "packvec_0_3")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "packvec_0_3")))]
+  <'src> {S: packvec_0_3::InlineSize} packvec_0_3::Utf8Vec<S>;
 }
 
 /// The lossless layer is sealed over `str` alone, the one source it reads.

@@ -17,12 +17,12 @@ graphql = ["dep:morandi-proto", "dep:morandi-compiler", "dep:morandi-parser"]
 
 [dependencies]
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
-packvec_0_2 = { workspace = true, features = ["std"] }
+packvec_0_3 = { workspace = true, features = ["std"] }
 
 morandi-proto = { workspace = true, features = ["std"], optional = true }
 morandi-compiler = { workspace = true, features = ["std", "graphql"], optional = true }
 # A document is kept in the text type that this crate has already, `packvec`'s.
-morandi-parser = { workspace = true, features = ["std", "graphql", "packvec_0_2"], optional = true }
+morandi-parser = { workspace = true, features = ["std", "graphql", "packvec_0_3"], optional = true }
 
 [lints]
 workspace = true

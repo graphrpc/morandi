@@ -741,11 +741,11 @@ const _: () = {
 };
 
 #[cfg(all(
-  feature = "packvec_0_2",
+  feature = "packvec_0_3",
   any(feature = "graphql", feature = "graphqlx")
 ))]
 const _: () = {
-  impl<S: packvec_0_2::InlineSize> DelegateStringError for packvec_0_2::Vec<u8, S> {
+  impl<S: packvec_0_3::InlineSize> DelegateStringError for packvec_0_3::Vec<u8, S> {
     const UTF8: bool = false;
 
     type Char = u8;
@@ -757,7 +757,7 @@ const _: () = {
     }
   }
 
-  impl<S: packvec_0_2::InlineSize> DelegateStringError for packvec_0_2::Utf8Vec<S> {
+  impl<S: packvec_0_3::InlineSize> DelegateStringError for packvec_0_3::Utf8Vec<S> {
     const UTF8: bool = true;
 
     type Char = char;

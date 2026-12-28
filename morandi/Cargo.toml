@@ -58,14 +58,14 @@ default = ["std", "graphql", "graphqlx", "parser"]
 # workspace no longer has: `std`, both dialects, and the parser, which a `morandi` dependency
 # compiled unconditionally. A default build compiled the same code before and after the merge.
 
-alloc = ["morandi-lexer/alloc", "morandi-parser?/alloc", "morandi-compiler/alloc", "morandi-proto?/alloc", "graphql-http-proto?/alloc", "tokora/alloc", "bstr_1?/alloc", "packvec_0_2?/alloc"]
+alloc = ["morandi-lexer/alloc", "morandi-parser?/alloc", "morandi-compiler/alloc", "morandi-proto?/alloc", "graphql-http-proto?/alloc", "tokora/alloc", "bstr_1?/alloc", "packvec_0_3?/alloc"]
 
 # `thiserror/default` is gone from this list and is NOT a lost forward. The only
 # `#[derive(thiserror::Error)]` in the tree is `morandi-lexer`'s `LengthError`, so the crate that
 # derives it is now the crate that owns the forward, and `morandi-lexer/std` below is what turns it
 # on. `morandi-smoke::std_tier` asserts that exact `impl std::error::Error` across a real dependency
 # edge, so a dropped forward is a compile error in a member rather than a silent tier change.
-std = ["morandi-lexer/std", "morandi-parser?/std", "morandi-compiler/std", "morandi-proto?/std", "graphql-http-proto?/std", "tokora/std", "bytes_1?/std", "bstr_1?/std", "hipstr_0_8?/std", "packvec_0_2?/std"]
+std = ["morandi-lexer/std", "morandi-parser?/std", "morandi-compiler/std", "morandi-proto?/std", "graphql-http-proto?/std", "tokora/std", "bytes_1?/std", "bstr_1?/std", "hipstr_0_8?/std", "packvec_0_3?/std"]
 
 graphql = ["morandi-lexer/graphql", "morandi-parser?/graphql"]
 # Tracks a moving dialect spec: the GraphQLx surface is semver-exempt until the dialect
@@ -186,8 +186,8 @@ bstr = ["bstr_1"]
 bstr_1 = ["dep:bstr_1", "morandi-lexer/bstr_1", "morandi-parser?/bstr_1", "morandi-compiler/bstr_1", "tokora/bstr_1"]
 hipstr = ["hipstr_0_8"]
 hipstr_0_8 = ["dep:hipstr_0_8", "morandi-lexer/hipstr_0_8", "morandi-parser?/hipstr_0_8", "morandi-compiler/hipstr_0_8", "tokora/hipstr_0_8"]
-packvec = ["packvec_0_2"]
-packvec_0_2 = ["dep:packvec_0_2", "morandi-lexer/packvec_0_2", "morandi-parser?/packvec_0_2", "morandi-compiler/packvec_0_2", "tokora/packvec_0_2"]
+packvec = ["packvec_0_3"]
+packvec_0_3 = ["dep:packvec_0_3", "morandi-lexer/packvec_0_3", "morandi-parser?/packvec_0_3", "morandi-compiler/packvec_0_3", "tokora/packvec_0_3"]
 
 # The umbrella twin of `morandi-parser/materialized-numbers` — a second set of GraphQL value
 # productions carrying `i64` and `f64` where the slice parser carries a source slice.
@@ -294,13 +294,13 @@ morandi-proto = { workspace = true, optional = true }
 # The server's machine, behind `http`.
 graphql-http-proto = { workspace = true, optional = true }
 
-# `hipstr_0_8`, `bytes_1`, `bstr_1` and `packvec_0_2` stay optional dependencies HERE, not only
+# `hipstr_0_8`, `bytes_1`, `bstr_1` and `packvec_0_3` stay optional dependencies HERE, not only
 # forwards, because this package's own `tests/` name those types directly to build a source of each
 # backing. The key carries the major, so the tests spell the crate `bytes_1`.
 hipstr_0_8 = { package = "hipstr", version = "0.8", default-features = false, optional = true }
 bytes_1 = { workspace = true, optional = true }
 bstr_1 = { workspace = true, optional = true }
-packvec_0_2 = { workspace = true, optional = true }
+packvec_0_3 = { workspace = true, optional = true }
 
 # ── THE BENCHMARK HARNESS, AND WHAT IT COSTS THE INNER LOOP ─────────────────────────────────
 #

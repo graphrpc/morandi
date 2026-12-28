@@ -367,8 +367,8 @@ const _: () = {
     "`morandi-lexer/hipstr_0_8` and `morandi/hipstr_0_8` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/hipstr_0_8` too, or stop enabling\n     `morandi-lexer/hipstr_0_8`."
   );
   assert!(
-    morandi_lexer::__features::PACKVEC_0_2 == cfg!(feature = "packvec_0_2"),
-    "`morandi-lexer/packvec_0_2` and `morandi/packvec_0_2` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/packvec_0_2` too, or stop enabling\n     `morandi-lexer/packvec_0_2`."
+    morandi_lexer::__features::PACKVEC_0_3 == cfg!(feature = "packvec_0_3"),
+    "`morandi-lexer/packvec_0_3` and `morandi/packvec_0_3` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/packvec_0_3` too, or stop enabling\n     `morandi-lexer/packvec_0_3`."
   );
   assert!(
     morandi_lexer::__features::STD == cfg!(feature = "std"),
@@ -415,8 +415,8 @@ const _: () = {
     "`morandi-parser/rowan_0_17` and `morandi/rowan_0_17` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/rowan_0_17` too, or stop enabling\n     `morandi-parser/rowan_0_17`."
   );
   assert!(
-    morandi_parser::__features::PACKVEC_0_2 == cfg!(feature = "packvec_0_2"),
-    "`morandi-parser/packvec_0_2` and `morandi/packvec_0_2` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/packvec_0_2` too, or stop enabling\n     `morandi-parser/packvec_0_2`."
+    morandi_parser::__features::PACKVEC_0_3 == cfg!(feature = "packvec_0_3"),
+    "`morandi-parser/packvec_0_3` and `morandi/packvec_0_3` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/packvec_0_3` too, or stop enabling\n     `morandi-parser/packvec_0_3`."
   );
   assert!(
     morandi_parser::__features::STD == cfg!(feature = "std"),
@@ -473,8 +473,8 @@ const _: () = {
     "`morandi-compiler/introspection` and `morandi/introspection` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/introspection` too, or stop enabling\n     `morandi-compiler/introspection`."
   );
   assert!(
-    morandi_compiler::__features::PACKVEC_0_2 == cfg!(feature = "packvec_0_2"),
-    "`morandi-compiler/packvec_0_2` and `morandi/packvec_0_2` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/packvec_0_2` too, or stop enabling\n     `morandi-compiler/packvec_0_2`."
+    morandi_compiler::__features::PACKVEC_0_3 == cfg!(feature = "packvec_0_3"),
+    "`morandi-compiler/packvec_0_3` and `morandi/packvec_0_3` disagree. Something in this dependency graph enabled\n     one without the other, and `morandi::…` paths gated by it would then appear or vanish\n     behind a consumer who never asked. Enable `morandi/packvec_0_3` too, or stop enabling\n     `morandi-compiler/packvec_0_3`."
   );
   assert!(
     morandi_compiler::__features::STD == cfg!(feature = "std"),
