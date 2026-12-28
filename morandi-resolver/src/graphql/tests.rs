@@ -134,7 +134,7 @@ fn a_leaf_is_what_its_type_allows<K: Holds<Vec<i32>> + Holds<Root>>() {
 /// made of.
 fn a_value_says_what_execution_asks<K>()
 where
-  K: Holds<Root> + Holds<Clerk> + Holds<()> + Holds<Vec<i32>>,
+  K: Holds<Root> + Holds<Clerk> + Holds<()> + Holds<Whatever> + Holds<Vec<i32>>,
 {
   use session::Space as _;
 
@@ -255,7 +255,7 @@ impl<K: Kind> Arguments<K> for Whatever {
 }
 
 /// A table that reads a `Day`, over a schema of which the rows need no more.
-fn days<K: Holds<Root>>() -> Table<Clerk, K> {
+fn days<K: Holds<Root> + Holds<Whatever>>() -> Table<Clerk, K> {
   let day = now(|_: &Clerk, _: &Root, _: &Whatever, _| Ok::<_, Failure>(1));
   let answers = [object("Query", [("day", day)])];
   let answers = answers.into_iter().collect::<Answers<Clerk, K>>();
@@ -264,7 +264,7 @@ fn days<K: Holds<Root>>() -> Table<Clerk, K> {
 }
 
 /// Opens `query` and reads what was written for its fields. `Err` is what refuses the request.
-fn reads<K: Holds<Root> + Holds<Clerk> + Holds<()>>(
+fn reads<K: Holds<Root> + Holds<Clerk> + Holds<()> + Holds<Whatever>>(
   clerk: &Clerk,
   query: &str,
   variables: &str,
@@ -342,7 +342,9 @@ fn value<K: Kind>(written: &Written<K>) -> String {
   }
 }
 
-fn an_argument_is_what_the_schema_makes_of_it<K: Holds<Root> + Holds<Clerk> + Holds<()>>() {
+fn an_argument_is_what_the_schema_makes_of_it<
+  K: Holds<Root> + Holds<Clerk> + Holds<()> + Holds<Whatever>,
+>() {
   let rows = [
     // Written out, with each coercion that a schema asks for.
     (
@@ -439,12 +441,14 @@ fn an_argument_is_what_the_schema_makes_of_it<K: Holds<Root> + Holds<Clerk> + Ho
   assert_eq!(underflow, Ok(vec![Ok("day: 0.0".to_owned())]));
 }
 
-fn an_argument_that_cannot_be_read_says_why<K: Holds<Root> + Holds<Clerk> + Holds<()>>() {
+fn an_argument_that_cannot_be_read_says_why<
+  K: Holds<Root> + Holds<Clerk> + Holds<()> + Holds<Whatever>,
+>() {
   let rows = [
     (
       "{ field(day: 9223372036854775808) }",
       "{}",
-      "`day`: a whole number has more than 64 bits",
+      "`day`: a whole number does not fit 64 bits with a sign",
     ),
     (
       "{ field(day: 1e999) }",
@@ -481,7 +485,9 @@ fn an_argument_that_cannot_be_read_says_why<K: Holds<Root> + Holds<Clerk> + Hold
 }
 
 /// A scalar of the schema's own is asked of what reads it, for a variable and for its default.
-fn a_variable_is_read_before_anything_runs<K: Holds<Root> + Holds<Clerk> + Holds<()>>() {
+fn a_variable_is_read_before_anything_runs<
+  K: Holds<Root> + Holds<Clerk> + Holds<()> + Holds<Whatever>,
+>() {
   let clerk = Clerk::default();
   let rows = [
     (
@@ -497,7 +503,7 @@ fn a_variable_is_read_before_anything_runs<K: Holds<Root> + Holds<Clerk> + Holds
     (
       "query($day: Day) { field(day: $day) }",
       r#"{"day": 9223372036854775808}"#,
-      "Variable \"$day\" got invalid value: a whole number has more than 64 bits",
+      "Variable \"$day\" got invalid value: a whole number does not fit 64 bits with a sign",
     ),
     (
       "query($int: Int) { field(int: $int) }",
@@ -569,28 +575,30 @@ fn a_table_agrees_with_a_schema<K: Holds<Root> + Holds<Product>>() {
   }
 }
 
-/// All that a schema says is compared: types, lists and nulls, arguments, enums and input objects.
-fn each_mismatch_with_a_schema_is_said<K: Holds<Root> + Holds<Vec<Option<String>>>>() {
-  struct Range {
-    to: i32,
-  }
-  input!(Range = "Range" { to: "to" });
-  #[derive(Clone, Copy)]
-  enum Order {
-    Newest,
-  }
-  enumeration!(Order = "Order" { Newest = "NEWEST" });
-  struct Asked {
-    first: i32,
-    range: Option<Range>,
-    by: Order,
-  }
-  takes!(Asked {
-    first: "first",
-    range: "range",
-    by: "by"
-  });
+struct Range {
+  to: i32,
+}
+input!(Range = "Range" { to: "to" });
+#[derive(Clone, Copy)]
+enum Order {
+  Newest,
+}
+enumeration!(Order = "Order" { Newest = "NEWEST" });
+struct Asked {
+  first: i32,
+  range: Option<Range>,
+  by: Order,
+}
+takes!(Asked {
+  first: "first",
+  range: "range",
+  by: "by"
+});
 
+/// All that a schema says is compared: types, lists and nulls, arguments, enums and input objects.
+fn each_mismatch_with_a_schema_is_said<
+  K: Holds<Root> + Holds<Vec<Option<String>>> + Holds<Asked>,
+>() {
   let schema = schema(
     "type Query {
        count(first: Int, range: Range, by: Order!, last: Int): Int!
@@ -621,7 +629,7 @@ fn each_mismatch_with_a_schema_is_said<K: Holds<Root> + Holds<Vec<Option<String>
     wrong,
     [
       "`Order` has the value `OLDEST`, which \
-        `morandi_resolver::graphql::tests::each_mismatch_with_a_schema_is_said::Order` does not read",
+        `morandi_resolver::graphql::tests::Order` does not read",
       "`Query.count` is `Int!`, and its answer gives `Int`",
       "`Query.count` takes `last`, which nothing reads",
       "`Query.found` is `Found`, and its answer gives `Int!`",
