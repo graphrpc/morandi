@@ -184,7 +184,8 @@ fn number<K: Kind>(spelling: &str) -> Result<Written<K>, Refusal> {
   let digits = spelling.strip_prefix('-').unwrap_or(spelling);
   if !digits.is_empty() && digits.bytes().all(|digit| digit.is_ascii_digit()) {
     let number = spelling.parse::<i64>();
-    let number = number.map_err(|_| Refusal::new("a whole number has more than 64 bits"))?;
+    let number =
+      number.map_err(|_| Refusal::new("a whole number does not fit 64 bits with a sign"))?;
     return Ok(Written::Int(number));
   }
   let mut buffer = [0u8; NORMALIZED_FLOAT_LEN];
