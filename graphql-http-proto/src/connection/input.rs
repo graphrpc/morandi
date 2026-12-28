@@ -7,6 +7,10 @@ use std::vec::Vec;
 /// reads, so a connection that only ever sends small requests never grows past it.
 const INITIAL_ALLOC_CAP: usize = 16_384;
 
+/// Minimum offered read slice that qualifies for full-read rate-window renewal, and the trailing
+/// spare space below which [`InputBuffer::read_buffer`] compacts first when `start >= filled`.
+pub(crate) const FULL_READ_MIN: usize = 8_192;
+
 /// The largest layout a byte allocation can have.
 const MAX_ALLOC_BYTES: usize = isize::MAX as usize;
 
@@ -99,6 +103,12 @@ impl InputBuffer {
     self.room(starved).is_some()
   }
 
+  /// Bytes currently offered by the most recent [`read_buffer`](Self::read_buffer) call.
+  #[inline]
+  pub(crate) const fn offered(&self) -> usize {
+    self.offered
+  }
+
   /// Commits `n` newly read bytes from the slice most recently returned by
   /// [`read_buffer`](Self::read_buffer).
   pub(crate) fn commit_read(&mut self, n: usize) -> Result<(), InputError> {
@@ -177,12 +187,14 @@ impl InputBuffer {
     if self.filled >= self.max {
       return None;
     }
-    if self.unread_end() < self.buf.len() {
-      return Some(Room::Spare);
-    }
-    // With `start >= filled` the bytes moved are covered by bytes already consumed.
-    if self.start > 0 && self.start >= self.filled {
+    let spare = self.buf.len().saturating_sub(self.unread_end());
+    // With `start >= filled` the bytes moved are covered by bytes already consumed. Compact before
+    // offering fewer than `FULL_READ_MIN` bytes so small kept framing tails do not shrink reads.
+    if spare < FULL_READ_MIN && self.start > 0 && self.start >= self.filled {
       return Some(Room::Compact);
+    }
+    if spare > 0 {
+      return Some(Room::Spare);
     }
     if self.buf.len() < self.max {
       return Some(Room::Grow);

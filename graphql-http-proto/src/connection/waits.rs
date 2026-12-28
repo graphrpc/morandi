@@ -52,6 +52,8 @@ pub(super) enum End {
   ResponseWindow,
   /// Nothing was said on a stream for a while: say something.
   KeepAlive,
+  /// A WebSocket has had no keepalive ping for its interval: send one.
+  WsKeepAlive,
   /// The client had its time to say who it is.
   Init,
   /// Everything is written, and enough of what the client still sent was read.
@@ -94,9 +96,9 @@ impl Row {
   }
 }
 
-/// Whether `octets` in `millis` milliseconds are at least `rate` octets for each second.
-fn keeps_up(octets: u64, rate: NonZeroU32, millis: u128) -> bool {
-  u128::from(octets).saturating_mul(1_000) >= u128::from(rate.get()).saturating_mul(millis)
+/// Whether `octets` in `nanos` nanoseconds are at least `rate` octets for each second.
+fn keeps_up(octets: u64, rate: NonZeroU32, nanos: u128) -> bool {
+  u128::from(octets).saturating_mul(1_000_000_000) >= u128::from(rate.get()).saturating_mul(nanos)
 }
 
 impl<A: App> Connection<A> {
@@ -146,6 +148,16 @@ impl<A: App> Connection<A> {
         .map(|at| Row::until(at, End::Stop)),
       Timer::SseKeepalive => (self.is_streaming() && self.tx.is_empty())
         .then(|| Row::since(options.sse_keepalive(), self.tx.queued(), End::KeepAlive)),
+      Timer::WsKeepalive => options
+        .ws_keepalive()
+        .filter(|interval| !interval.is_zero())
+        .and_then(|interval| {
+          let socket = self.phase.socket()?;
+          let open = self.is_reading() && !socket.is_closing();
+          let ready = self.tx.written() >= socket.ping_until;
+          let activity = self.read.wrapping_add(self.tx.queued());
+          (open && ready).then(|| Row::since(interval, activity, End::WsKeepAlive))
+        }),
       Timer::Init => {
         let waits = self.is_reading() && self.phase.socket().is_some_and(Socket::awaits_init);
         waits.then(|| Row::since(options.init_timeout(), 0, End::Init))
@@ -177,7 +189,7 @@ impl<A: App> Connection<A> {
       End::Stop => self.end_everything(),
       End::TimeOut => self.time_out(),
       End::RequestWindow => {
-        if self.lags(timer, self.read, self.options.min_request_rate()) {
+        if !self.filled_read && self.lags(timer, self.read, self.options.min_request_rate()) {
           self.events.push_back(Event::LimitHit {
             limit: LimitKind::RequestRate,
           });
@@ -193,6 +205,7 @@ impl<A: App> Connection<A> {
         }
       }
       End::KeepAlive => self.keep_stream_alive(),
+      End::WsKeepAlive => self.keep_socket_alive(),
       End::Init => self.close(Code::INIT_TIMEOUT, EndReason::Closed),
       End::Close => self.raise(TransportState::Closed),
       End::Expired => self.credential_ended(Cause::Expired),
@@ -206,7 +219,7 @@ impl<A: App> Connection<A> {
   /// since the timer no longer runs and its row still wants it.
   fn lags(&self, timer: Timer, counter: u64, rate: NonZeroU32) -> bool {
     let octets = counter.saturating_sub(self.timers.mark(timer));
-    !keeps_up(octets, rate, self.options.rate_window().as_millis())
+    !keeps_up(octets, rate, self.options.rate_window().as_nanos())
   }
 }
 

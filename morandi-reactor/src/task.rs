@@ -4,6 +4,7 @@ use core::panic::AssertUnwindSafe;
 use std::{boxed::Box, panic::catch_unwind};
 
 use agnostic_lite::{AsyncSpawner, JoinHandle, RuntimeLite};
+use futures_util::{FutureExt as _, future::BoxFuture};
 
 type Handle<R> = <<R as RuntimeLite>::Spawner as AsyncSpawner>::JoinHandle<()>;
 
@@ -47,6 +48,11 @@ impl<T> Guarded<T> {
     Self(Some(value))
   }
 
+  /// An empty guard holding no value.
+  pub(crate) const fn empty() -> Self {
+    Self(None)
+  }
+
   /// Borrows the inner value while it is still present.
   pub(crate) fn as_ref(&self) -> Option<&T> {
     self.0.as_ref()
@@ -67,6 +73,37 @@ impl<T> Drop for Guarded<T> {
   fn drop(&mut self) {
     if let Some(value) = self.0.take() {
       quiet_drop(value);
+    }
+  }
+}
+
+/// Awaits a boxed application future and drops it inside a separate unwind boundary so a panic in
+/// poll, in drop, or in both returns `None` instead of unwinding out of the task or aborting
+/// during cleanup.
+pub(crate) async fn caught<T>(mut future: Guarded<BoxFuture<'_, T>>) -> Option<T> {
+  let answer = {
+    let inner = future.as_mut()?;
+    AssertUnwindSafe(inner.as_mut()).catch_unwind().await
+  };
+  let dropped = match future.take() {
+    Some(future) => catch_unwind(AssertUnwindSafe(move || drop(future))),
+    None => Ok(()),
+  };
+  match (answer, dropped) {
+    (Ok(value), Ok(())) => Some(value),
+    (Ok(value), Err(payload)) => {
+      quiet_drop(value);
+      quiet_drop(payload);
+      None
+    }
+    (Err(payload), Ok(())) => {
+      quiet_drop(payload);
+      None
+    }
+    (Err(poll_payload), Err(drop_payload)) => {
+      quiet_drop(poll_payload);
+      quiet_drop(drop_payload);
+      None
     }
   }
 }

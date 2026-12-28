@@ -54,6 +54,9 @@ pub(crate) struct Socket<A: App> {
   /// No other operation's message counts, or a client that does not read its events would hold a
   /// revoked socket open.
   pub(super) last_told: u64,
+  /// How many octets had been queued once the last keepalive ping was placed in `tx`. No second
+  /// keepalive ping is queued while `tx.written() < ping_until`.
+  pub(crate) ping_until: u64,
 }
 
 /// How far a socket is.
@@ -159,6 +162,7 @@ impl<A: App> Socket<A> {
       ops: BTreeMap::new(),
       ready: VecDeque::new(),
       last_told: 0,
+      ping_until: 0,
     }
   }
 
@@ -266,7 +270,7 @@ impl<A: App> Socket<A> {
     matches!(self.state, State::AwaitingInit)
   }
 
-  const fn is_closing(&self) -> bool {
+  pub(crate) const fn is_closing(&self) -> bool {
     matches!(self.state, State::Closing)
   }
 
@@ -276,9 +280,13 @@ impl<A: App> Socket<A> {
   }
 
   pub(crate) fn opened(&self, op: OpId) -> Option<Opened<'_>> {
-    let SocketOp { id, stage, .. } = self.ops.get(&op)?;
+    let SocketOp { id, silent, stage } = self.ops.get(&op)?;
     match stage {
-      SocketStage::Running(run) => Some(Opened { id: Some(id), run }),
+      SocketStage::Running(run) => Some(Opened {
+        id: Some(id),
+        silent: *silent,
+        run,
+      }),
       SocketStage::Ready { .. } => None,
     }
   }
@@ -444,6 +452,29 @@ impl<A: App> Connection<A> {
       }
       Ok(())
     });
+  }
+
+  /// Queues one keepalive ping unless the previous keepalive ping is still unsent in `tx`.
+  pub(crate) fn keep_socket_alive(&mut self) {
+    if !self.is_reading() {
+      return;
+    }
+    let Some(socket) = self.phase.socket_mut() else {
+      return;
+    };
+    if socket.is_closing() || self.tx.written() < socket.ping_until {
+      return;
+    }
+    let mut frame = [0_u8; FRAME_MAX];
+    match socket.proto.encode_ping(&[], &mut frame) {
+      Ok(n) => {
+        self.tx.push_run(frame.get(..n).unwrap_or(&[]));
+        socket.ping_until = self.tx.queued();
+      }
+      Err(_) => {
+        self.sound(false);
+      }
+    }
   }
 
   /// Tells websocket-proto the time, if it waits for it, and answers whether it did.

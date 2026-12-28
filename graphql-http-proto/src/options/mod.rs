@@ -546,7 +546,9 @@ impl Options {
 
   /// Sets the maximum input buffer size in bytes (default 64 KiB).
   ///
-  /// A value below 16 KiB is read as 16 KiB, the largest request head the server accepts.
+  /// A value below 16 KiB is read as 16 KiB, the largest request head the server accepts. A
+  /// smaller buffer, or a read with fewer than 8 KiB free, does not renew a due request-rate
+  /// window on a full read and judges the rate as usual.
   #[must_use]
   pub const fn with_input_buffer_max(mut self, bytes: NonZeroU32) -> Self {
     self.input_buffer_max = bytes;
@@ -789,6 +791,10 @@ impl Options {
   }
 
   /// Sets the minimum inbound request body rate in bytes per second (default 1 KiB/s).
+  ///
+  /// When a window ends on a read that filled an offered buffer of at least 8 KiB, that window
+  /// counts as kept and a new one begins there, so filling a 16 KiB buffer once per 30 s window
+  /// stays above half of the default minimum.
   #[must_use]
   pub const fn with_min_request_rate(mut self, bytes_per_sec: NonZeroU32) -> Self {
     self.min_request_rate = bytes_per_sec;

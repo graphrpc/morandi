@@ -76,14 +76,6 @@ struct Window {
   splices: bool,
 }
 
-/// How a download was left.
-pub(crate) struct Left {
-  /// The application has something open, and is to be told that nobody reads it any more.
-  pub(crate) releases: bool,
-  /// The status of the head that was queued, if one was.
-  pub(crate) status: Option<Status>,
-}
-
 impl Download {
   /// The download of an exchange whose question to the application was just asked.
   const fn asked(method: DownloadMethod) -> Self {
@@ -114,12 +106,9 @@ impl Download {
     self.sent.is_some()
   }
 
-  /// Leaves it for good.
-  pub(crate) fn leave(mut self) -> Left {
-    Left {
-      releases: self.source.release(),
-      status: self.sent.map(|sent| sent.status),
-    }
+  /// Leaves it for good, returning whether the application still holds an open source to release.
+  pub(crate) const fn leave(mut self) -> bool {
+    self.source.release()
   }
 }
 

@@ -292,8 +292,9 @@ pub(crate) fn write(
     // what was asked for with `Authorization` (RFC 9111 §3.5), but a cookie names a client too. So
     // this is what a GET states, unless the application knows better.
     //
-    // Where the application's rule was withheld, any answer states it. Another field of the
-    // application's can let a cache keep it, that of a POST too (RFC 9110 §9.3.3).
+    // An answer with errors or a `Set-Cookie` always states `no-store`, even when the application
+    // added no `Cache-Control` of its own: another field such as `Expires` or `Content-Location`
+    // can let a shared cache store a POST response too (RFC 9110 §9.3.3, RFC 9111 §3).
     cache_control: (answer.no_store || (is_of_get && !is_ruled)).then_some(&b"no-store"[..]),
     content_type: answer.body.map(|body| content_type(body.media)),
     // RFC 9110 §8.6: a 204 states no length.

@@ -159,6 +159,9 @@ pub(crate) fn work(queue: &Mutex<Queue>, mut tell: impl FnMut(PartId, Result<u64
         tell(part, outcome);
       }
     }
+    if let Some(first) = removed.first() {
+      let _ = first.spool().retry_stuck();
+    }
     drop(removed);
   }
 }

@@ -243,6 +243,7 @@ impl<A: App> Connection<A> {
         self.notes.push(Note { op, why });
       }
       if self.outlives(op) {
+        self.scratch.discard();
         if why.is_some() {
           self.forget_outliving(op);
         }
@@ -263,7 +264,10 @@ impl<A: App> Connection<A> {
           self.deliver_written(written, Outcome::Result { has_errors }, EndReason::Complete);
         }
         // An operation that is ended at its one result has no other output.
-        Offer::Complete | Offer::Failed { .. } => self.defect(),
+        Offer::Complete | Offer::Failed { .. } => {
+          self.scratch.discard();
+          self.defect();
+        }
       }
     }
   }
@@ -278,20 +282,24 @@ impl<A: App> Connection<A> {
       &mut |op, output: Output<'_, Bytes, A::Space, RequestContext<A>>| {
         let opened = phase.opened(op);
         let id = opened.and_then(|opened| opened.id);
+        let silent = outliving.is_some_and(|outliving| outliving.has(op))
+          || opened.is_some_and(|opened| opened.silent);
         let has_errors = match &output {
           Output::Next(next) => next.response().errors().next().is_some(),
           _ => false,
         };
         let output = match output {
-          // Nobody reads this one, so it is not written, and no limit is hit over it.
-          Output::Next(_) if outliving.is_some_and(|outliving| outliving.has(op)) => {
-            Offer::Next(Written::Whole)
-          }
+          // Nobody reads this one, so nothing is written and no limit is hit over it.
+          Output::Next(_) if silent => Offer::Next(Written::Whole),
           Output::Next(next) => Offer::Next(scratch.fill_in(id.map(Message::Next), |out| {
             write_response_with(out, next.response(), next.source(), |value, json| {
               next.space().write_leaf(value, json)
             })
           })),
+          Output::Failed(failed) if silent => Offer::Failed {
+            written: Written::Whole,
+            opened: failed.source_opened(),
+          },
           Output::Failed(failed) => {
             // A source that had opened broke an operation. One that had not is a result like any
             // other.
@@ -414,8 +422,8 @@ impl<A: App> Connection<A> {
   /// goes. No other place does any of that, and [`leave_sparing`](Self::leave_sparing) is the only
   /// other way out of a stage.
   ///
-  /// A download reports here that its exchange is done, whether it ended or was cut, since its head
-  /// went out long before.
+  /// A download releases its source here on every way out; [`end_download`](Self::end_download)
+  /// reports [`Event::ExchangeDone`] only when the download completes.
   ///
   /// The uploads of a form end here too. Its side stays, and what it has not read of the body: the
   /// answer asks for that, and then [`drop_content`](Self::drop_content) ends it.
@@ -437,17 +445,10 @@ impl<A: App> Connection<A> {
         self.expects(had_opened);
       }
       Stage::Download { download, .. } => {
-        let left = download.leave();
-        if left.releases {
+        if download.leave() {
           self
             .actions
             .push_back(Action::CloseDownload { exchange: id });
-        }
-        if let Some(status) = left.status {
-          self.events.push_back(Event::ExchangeDone {
-            exchange: id,
-            status: status.code(),
-          });
         }
       }
       Stage::Upgrading { .. } | Stage::Asked { .. } | Stage::Reading { .. } | Stage::Answered => {}

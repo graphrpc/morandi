@@ -174,6 +174,9 @@ pub struct Connection<A: App> {
   pub(crate) input: InputBuffer,
   /// Octets ever reported read.
   read: u64,
+  /// Set only during [`handle_read`](Self::handle_read) when the call filled an offered buffer of
+  /// at least [`FULL_READ_MIN`](input::FULL_READ_MIN) octets.
+  pub(super) filled_read: bool,
   /// The client's side has ended.
   pub(crate) eof: bool,
   pub(crate) tx: TxQueue,
@@ -222,6 +225,7 @@ impl<A: App> Connection<A> {
       faults: Faults::default(),
       input: InputBuffer::new(options.input_buffer_max()),
       read: 0,
+      filled_read: false,
       eof: false,
       tx: TxQueue::new(options.transmit_high_water()),
       timers: Timers::new(),
@@ -284,12 +288,15 @@ impl<A: App> Connection<A> {
   /// lent, with no other call into the connection between the two. A call between them takes the
   /// buffer back, and the octets in it are lost.
   pub fn handle_read(&mut self, now: Now, n: usize) {
+    self.filled_read = false;
     self.turn(now, |connection| {
       connection.take_octets(|connection| {
         let possible = n == 0 || !connection.eof;
+        let offered = connection.input.offered();
         if !possible || connection.input.commit_read(n).is_err() {
           return false;
         }
+        connection.filled_read = offered >= input::FULL_READ_MIN && n == offered;
         let octets = u64::try_from(n).unwrap_or(u64::MAX);
         connection.read = connection.read.saturating_add(octets);
         if matches!(connection.level, TransportState::Lingering) {
@@ -298,6 +305,7 @@ impl<A: App> Connection<A> {
         true
       });
     });
+    self.filled_read = false;
   }
 
   /// Reports that the client's side has ended: it will send nothing more. It may still read, so

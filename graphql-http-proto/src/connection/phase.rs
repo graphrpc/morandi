@@ -30,6 +30,8 @@ pub(crate) enum Phase<A: App> {
 pub(crate) struct Opened<'p> {
   /// The client's own id for it, which it has on a WebSocket.
   pub(crate) id: Option<&'p str>,
+  /// Nobody reads its results any more (a WebSocket mutation completed by the client).
+  pub(crate) silent: bool,
   pub(crate) run: &'p Running,
 }
 
@@ -76,7 +78,11 @@ impl<A: App> Phase<A> {
     match self {
       Self::Http(http) => {
         let run = http.exchange.as_ref()?.run()?;
-        (run.op == op).then_some(Opened { id: None, run })
+        (run.op == op).then_some(Opened {
+          id: None,
+          silent: false,
+          run,
+        })
       }
       Self::WebSocket(socket) => socket.opened(op),
       Self::Switching => None,

@@ -193,16 +193,18 @@ impl<A: App> Connection<A> {
     }
   }
 
-  /// Ends the download in flight behind its last octet: the file is released, and the connection
-  /// goes on to the next request, or closes.
+  /// Ends the download in flight behind its last octet: the file is released, its completion is
+  /// reported, and the connection goes on to the next request, or closes.
   pub(super) fn end_download(&mut self) {
     let Some(exchange) = self.phase.exchange() else {
       return;
     };
+    let id = exchange.id;
     let Stage::Download { download, .. } = &exchange.stage else {
       return;
     };
-    let closes = download.sent.is_some_and(|sent| sent.close);
+    let sent = download.sent;
+    let closes = sent.is_some_and(|sent| sent.close);
     if download.window.is_some() {
       let finished = self.queue(|connection| match connection.phase.http_mut() {
         Some(http) => respond::finish(&mut http.h1, &mut connection.tx),
@@ -213,6 +215,12 @@ impl<A: App> Connection<A> {
       }
     }
     self.leave(EndReason::Complete);
+    if let Some(sent) = sent {
+      self.events.push_back(Event::ExchangeDone {
+        exchange: id,
+        status: sent.status.code(),
+      });
+    }
     if let Some(exchange) = self.phase.exchange_mut() {
       exchange.answered = true;
     }

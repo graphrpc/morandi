@@ -284,6 +284,7 @@ impl<A: App> Connection<A> {
   /// where it `completes`, or why it holds nothing whole.
   fn say_last(&mut self, id: &str, written: Written, completes: bool) {
     if let Some(text) = self.shortfall(written) {
+      self.scratch.discard();
       self.say(&mut encode::error(id, text), None);
       return;
     }
@@ -317,6 +318,7 @@ impl<A: App> Connection<A> {
       .is_some_and(|record| record.silent);
     if output == Offer::Next(Written::Whole) {
       if silent {
+        self.scratch.discard();
         return;
       }
       let mut text = self.scratch.take();
@@ -331,9 +333,11 @@ impl<A: App> Connection<A> {
       .and_then(|socket| socket.ops.remove(&op));
     self.expects(record.is_some());
     let Some(record) = record else {
+      self.scratch.discard();
       return;
     };
     if silent {
+      self.scratch.discard();
       if let Offer::Next(written) = output {
         let had_opened = self.end_op(op, EndReason::Failed, DropReason::Closed);
         self.expects(had_opened);

@@ -38,14 +38,11 @@ impl Protos {
     let h1 = H1::default_limits()
       .with_max_body_bytes(options.max_body_bytes())
       .with_max_chunk_framing_bytes(options.max_chunk_framing_bytes());
-    // An interval of zero would be due again at the instant it was met.
-    let keepalive = options
-      .ws_keepalive()
-      .filter(|interval| !interval.is_zero());
+    // Keepalive pings are scheduled by `Connection` so at most one sits unsent in `tx`.
     let ws = ConnectionConfig::new()
       .with_max_frame_payload(u64::from(options.ws_max_frame().get()))
       .with_max_message_size(u64::from(options.ws_max_message().get()))
-      .with_keepalive(keepalive)
+      .with_keepalive(None)
       .with_close_timeout(options.ws_close_timeout());
     // `operations` and `map` are parts too.
     let form = FormLimits::new()

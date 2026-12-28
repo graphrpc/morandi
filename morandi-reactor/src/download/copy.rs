@@ -20,13 +20,14 @@
 //!   dropped. Until then it holds the connection's place under the limits.
 
 use core::{
+  convert::Infallible,
   num::NonZeroU32,
   pin::Pin,
   task::{Context, Poll, ready},
 };
 use std::{boxed::Box, fs::File, io, sync::Arc, vec::Vec};
 
-use futures_channel::oneshot;
+use futures_channel::{mpsc, oneshot};
 
 use crate::{admission::Permit, conn::host::SpliceError, task::Blocking};
 
@@ -39,7 +40,18 @@ pub(super) struct SpliceCopy {
   /// The read that is out. It has the buffer of `window`, which is empty meanwhile.
   read: Option<oneshot::Receiver<io::Result<Window>>>,
   place: Arc<Permit>,
+  running: mpsc::Sender<Infallible>,
   blocking: Blocking,
+}
+
+/// Holds the resources of one blocking read in drop order so `file`, `place`, and `window` are
+/// always released before the server's shutdown guard drops, even if the job is dropped unstarted
+/// or unwinds.
+struct Hold {
+  file: Arc<File>,
+  place: Arc<Permit>,
+  window: Option<Window>,
+  _running: mpsc::Sender<Infallible>,
 }
 
 /// Octets of a file.
@@ -77,13 +89,20 @@ impl Window {
 
 impl SpliceCopy {
   /// Copies `file`, `size` octets at once. `blocking` runs each read.
-  pub(super) fn new(file: File, size: NonZeroU32, place: Arc<Permit>, blocking: Blocking) -> Self {
+  pub(super) fn new(
+    file: File,
+    size: NonZeroU32,
+    place: Arc<Permit>,
+    running: mpsc::Sender<Infallible>,
+    blocking: Blocking,
+  ) -> Self {
     Self {
       file: Arc::new(file),
       size,
       window: Window::default(),
       read: None,
       place,
+      running,
       blocking,
     }
   }
@@ -120,16 +139,30 @@ impl SpliceCopy {
   fn start(&mut self, offset: u64, n: u64) {
     let most = n.min(u64::from(self.size.get()));
     let most = usize::try_from(most).unwrap_or(usize::MAX);
-    let window = core::mem::take(&mut self.window);
-    let file = Arc::clone(&self.file);
-    let place = Arc::clone(&self.place);
+    let mut hold = Hold {
+      file: Arc::clone(&self.file),
+      place: Arc::clone(&self.place),
+      window: Some(core::mem::take(&mut self.window)),
+      _running: self.running.clone(),
+    };
     let (sender, receiver) = oneshot::channel();
     (self.blocking)(Box::new(move || {
-      let read = window.fill(&file, offset, most);
-      // The last hold may be this one, and what it holds goes before the answer.
-      drop((file, place));
-      // The machine may have let go of the file since.
+      let read = hold
+        .window
+        .take()
+        .unwrap_or_default()
+        .fill(&hold.file, offset, most);
+      // Release the file and permit before notifying the connection; if the connection already
+      // dropped the receiver, `send` drops `read` (and its buffer) before `_running` drops.
+      let Hold {
+        file,
+        place,
+        window,
+        _running,
+      } = hold;
+      drop((file, place, window));
       let _ = sender.send(read);
+      drop(_running);
     }));
     self.read = Some(receiver);
   }

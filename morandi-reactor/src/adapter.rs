@@ -1,6 +1,7 @@
 //! The application, as the loop of one connection needs it.
 
 use core::{
+  convert::Infallible,
   num::NonZeroU32,
   panic::AssertUnwindSafe,
   task::{Context, Poll, ready},
@@ -10,10 +11,10 @@ use std::{collections::HashMap, net::SocketAddr, panic::catch_unwind, sync::Arc,
 use agnostic_lite::RuntimeLite;
 use bytes_1::Bytes;
 use futures_channel::mpsc;
-use futures_util::{FutureExt as _, StreamExt as _, future::BoxFuture};
+use futures_util::{FutureExt as _, StreamExt as _};
 use graphql_http_proto::{
-  Action, App, AuthInput, DownloadError, Event, ExchangeId, Handler, Principal, RequestContext,
-  Splice, Ticket, UploadError,
+  Action, App, AuthInput, Event, ExchangeId, Handler, Principal, RequestContext, Splice, Ticket,
+  UploadError,
 };
 use morandi_proto::{
   FieldRequest, Owned, SourceField,
@@ -28,7 +29,7 @@ use crate::{
   download::{DownloadRequest, Downloads, Told},
   revoke::Revocation,
   spool::{self, Spool, Spools},
-  task::{Guarded, Task, blocking, quiet_drop},
+  task::{Guarded, Task, blocking, caught, quiet_drop},
   uploads::{Head, Live, Report},
 };
 
@@ -64,6 +65,9 @@ pub(crate) struct ForFiles {
   pub(crate) spool: Option<Arc<Spool>>,
   /// The connection's place under the limits, which each stored file holds.
   pub(crate) place: Arc<Permit>,
+  /// The server's shutdown guard, held by detached blocking file reads until they release their
+  /// file and buffer.
+  pub(crate) running: mpsc::Sender<Infallible>,
   /// How many octets the reader of an upload asks for at once.
   pub(crate) credit: NonZeroU32,
   /// How many octets of a file that is served are read at once.
@@ -119,6 +123,7 @@ where
     let ForFiles {
       spool,
       place,
+      running,
       credit,
       copy_buffer,
     } = files;
@@ -133,8 +138,13 @@ where
       asked: Vec::new(),
       ops: HashMap::new(),
       uploads: Live::new(credit, blocking::<R>),
-      downloads: Downloads::new(Arc::clone(&place), copy_buffer),
-      spools: Spools::new(spool, place, connection.map_or(0, ConnectionId::number)),
+      downloads: Downloads::new(Arc::clone(&place), running.clone(), copy_buffer),
+      spools: Spools::new(
+        spool,
+        place,
+        running,
+        connection.map_or(0, ConnectionId::number),
+      ),
     }
   }
 
@@ -205,13 +215,29 @@ where
 
   /// Has the application open what `exchange` asks for. The request is the action's own.
   fn open_download(&mut self, exchange: ExchangeId, request: DownloadRequest<A>) {
-    let handler = Arc::clone(&self.handler);
     let connection = self.connection;
-    self.downloads.open(exchange, async move {
-      match connection {
-        Some(connection) => handler.open_download(connection, request).await,
-        None => Err(DownloadError::Failed),
-      }
+    let handler = Guarded::new(Arc::clone(&self.handler));
+    let mut request = Guarded::new(request);
+    self.downloads.open(exchange, move || {
+      let future = if let (Some(connection), Some(handler)) = (connection, handler.as_ref())
+        && let Some(request) = request.take()
+      {
+        match catch_unwind(AssertUnwindSafe(|| {
+          handler.open_download(connection, request)
+        })) {
+          Ok(future) => Some(Guarded::new(future)),
+          Err(payload) => {
+            quiet_drop(payload);
+            None
+          }
+        }
+      } else {
+        None
+      };
+      // Release the handler clone inside its guard before awaiting so cancellation never drops a
+      // final handler reference unguarded.
+      drop(handler);
+      future
     });
   }
 
@@ -253,37 +279,6 @@ fn send<A: App>(answering: &mpsc::UnboundedSender<Guarded<Done<A>>>, done: Done<
 /// log.
 fn internal<V>() -> FieldError<V> {
   FieldError::new("internal error")
-}
-
-/// Awaits a boxed application future and drops it inside a separate unwind boundary so a panic in
-/// poll, in drop, or in both returns `None` instead of unwinding out of the task or aborting
-/// during cleanup.
-async fn caught<T>(mut future: Guarded<BoxFuture<'static, T>>) -> Option<T> {
-  let answer = {
-    let inner = future.as_mut()?;
-    AssertUnwindSafe(inner.as_mut()).catch_unwind().await
-  };
-  let dropped = match future.take() {
-    Some(future) => catch_unwind(AssertUnwindSafe(move || drop(future))),
-    None => Ok(()),
-  };
-  match (answer, dropped) {
-    (Ok(value), Ok(())) => Some(value),
-    (Ok(value), Err(payload)) => {
-      quiet_drop(value);
-      quiet_drop(payload);
-      None
-    }
-    (Err(payload), Ok(())) => {
-      quiet_drop(payload);
-      None
-    }
-    (Err(poll_payload), Err(drop_payload)) => {
-      quiet_drop(poll_payload);
-      quiet_drop(drop_payload);
-      None
-    }
-  }
 }
 
 /// Pulls one item of `events` for each demand, until they end.

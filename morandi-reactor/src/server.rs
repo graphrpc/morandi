@@ -5,7 +5,7 @@ use core::{
 };
 use std::{io, net::SocketAddr, panic::catch_unwind, sync::Arc};
 
-use agnostic_lite::RuntimeLite;
+use agnostic_lite::{LocalRuntimeLite, RuntimeLite};
 use agnostic_net::{TcpListener, TcpStream};
 use futures_channel::mpsc;
 use futures_util::{
@@ -105,7 +105,9 @@ impl<A: ServerApp, H: AsyncHandler<A>> Server<A, H> {
   ///
   /// At the shutdown the listener is closed at once, and what runs may finish within the grace. If
   /// the future of this is dropped, the listener is closed too, and the connections run on to their
-  /// own ends.
+  /// own ends. Await it to its end; only then is what was spooled cleaned up for certain.
+  ///
+  /// Tasks of the application are stopped, and what they still drop may outlive it.
   ///
   /// `shutdown` fires once. One that has been awaited to its end before, or a clone of that, stops
   /// nothing.
@@ -115,9 +117,10 @@ impl<A: ServerApp, H: AsyncHandler<A>> Server<A, H> {
   ///
   /// # Errors
   ///
-  /// The directory for uploads cannot be made. Nobody is accepted then. An error of the listener
-  /// does not end the server: the application is told of it, by [`ServerEvent::AcceptFailed`], and
-  /// the server goes on.
+  /// The directory for uploads cannot be made (nobody is accepted then), or spooled files or the
+  /// spool directory still cannot be removed when the server ends. An error of the listener does
+  /// not end the server: the application is told of it, by [`ServerEvent::AcceptFailed`], and the
+  /// server goes on.
   pub async fn serve<L: TcpListener>(self, listener: L, shutdown: Shutdown) -> io::Result<()> {
     self.run(listener, shutdown).await
   }
@@ -146,16 +149,13 @@ impl<A: ServerApp, H: AsyncHandler<A>> Server<A, H> {
 
   /// Makes the spool, on a thread that may block. There is none where no request may have an
   /// upload.
-  async fn spool<R: RuntimeLite>(
-    &self,
-    running: mpsc::Sender<Infallible>,
-  ) -> io::Result<Option<Arc<Spool>>> {
+  async fn spool<R: RuntimeLite>(&self) -> io::Result<Option<Arc<Spool>>> {
     if self.options.machine.max_uploads() == 0 {
       return Ok(None);
     }
     let options = self.options.spool.clone();
     let (released, files) = mpsc::unbounded();
-    let made = R::spawn_blocking(move || Spool::create(&options, released, running)).await;
+    let made = R::spawn_blocking(move || Spool::create(&options, released)).await;
     let spool = made.map_err(Into::<io::Error>::into)??;
     R::spawn_detach(spool::delete::<R>(files));
     Ok(Some(Arc::new(spool)))
@@ -164,7 +164,8 @@ impl<A: ServerApp, H: AsyncHandler<A>> Server<A, H> {
   /// [`serve`](Self::serve), over sockets from anywhere.
   pub(crate) async fn run<S: Accepts>(self, sockets: S, shutdown: Shutdown) -> io::Result<()> {
     let (running, mut ended) = mpsc::channel(0);
-    let spool = self.spool::<S::Runtime>(running.clone()).await?;
+    let spool = self.spool::<S::Runtime>().await?;
+    let final_spool = spool.clone();
     let mut accepting = Accepting {
       spool,
       admission: Arc::new(Admission::new(&self.options)),
@@ -195,9 +196,13 @@ impl<A: ServerApp, H: AsyncHandler<A>> Server<A, H> {
     // New clients go elsewhere from here on, and are not left to wait for those that are served.
     drop(sockets);
     drop(accepting);
-    // Nothing is ever sent. It ends when every connection has dropped its own end, and the spool,
-    // which every spooled file holds, has too.
+    // Nothing is ever sent. It ends when every connection, positioned read, and spooled file has
+    // dropped its own end.
     let _ = ended.next().await;
+    if let Some(spool) = final_spool {
+      let cleaned = <S::Runtime as LocalRuntimeLite>::spawn_blocking(move || spool.finish()).await;
+      cleaned.map_err(Into::<io::Error>::into)??;
+    }
     Ok(())
   }
 }
@@ -254,6 +259,7 @@ impl<A: ServerApp, H: AsyncHandler<A>> Accepting<A, H> {
     let files = ForFiles {
       spool: self.spool.clone(),
       place: Arc::clone(&permit),
+      running: self.running.clone(),
       credit: self.server.options.machine.upload_credit_max(),
       copy_buffer: self.server.options.splice_copy_buffer,
     };
@@ -282,6 +288,7 @@ impl<A: ServerApp, H: AsyncHandler<A>> Accepting<A, H> {
     let files = ForFiles {
       spool: None,
       place: Arc::clone(&permit),
+      running: self.running.clone(),
       credit: self.server.options.refusing.upload_credit_max(),
       copy_buffer: self.server.options.splice_copy_buffer,
     };

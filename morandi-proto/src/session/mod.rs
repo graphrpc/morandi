@@ -562,32 +562,47 @@ where
   ///
   /// When `op` was minted by another [`Session`].
   pub fn cancel(&mut self, op: OpId) {
+    if let Some(mut active) = self.detach_open(op) {
+      if active.kind == OperationKind::Subscription {
+        let _ = active.executor.unsubscribe();
+      }
+      drop(active);
+    }
+  }
+
+  /// Releases a reserved or open operation from session bookkeeping and queues
+  /// [`SessionAction::Ended`] for an open operation, returning its active state without running
+  /// `unsubscribe` or dropping application-owned values.
+  fn detach_open(&mut self, op: OpId) -> Option<Box<ActiveOp<S, Sp, C>>> {
     if self.slots.get(op).is_some() {
       self.drain_abandoned(op);
     }
     match self.slots.release(op) {
-      None => {}
+      None => None,
       Some(None) => {
         self.ops[op.index() as usize] = SlotState::Empty;
+        None
       }
       Some(Some(())) => {
-        if let SlotState::Open(mut active) =
-          mem::replace(&mut self.ops[op.index() as usize], SlotState::Empty)
-        {
-          if matches!(
+        let active = match mem::replace(&mut self.ops[op.index() as usize], SlotState::Empty) {
+          SlotState::Open(active) => Some(active),
+          SlotState::Empty | SlotState::Reserved(_) => None,
+        };
+        if let Some(active) = active.as_ref()
+          && matches!(
             active.state,
             OpState::Streaming {
               demand_queued: true,
               ..
             }
-          ) {
-            self.cancel_queued_demand(op);
-          }
-          if active.kind == OperationKind::Subscription {
-            let _ = active.executor.unsubscribe();
-          }
+          )
+        {
+          self.cancel_queued_demand(op);
         }
+        // Close session bookkeeping and queue `Ended` before running `unsubscribe` or dropping
+        // application-owned state so a panicking destructor cannot lose `SessionAction::Ended`.
         self.actions.push_back(SessionAction::Ended(op));
+        active
       }
     }
   }
@@ -840,6 +855,9 @@ where
   /// Delivering [`Output::Complete`] or [`Output::Failed`] releases the operation's slot and key
   /// and queues [`SessionAction::Ended`].
   ///
+  /// If `visit` panics, the operation being offered is cancelled and released once (queueing
+  /// [`SessionAction::Ended`]) while unwinding.
+  ///
   /// Returns the number of outputs handed to `visit`.
   pub fn poll_output(
     &mut self,
@@ -914,8 +932,9 @@ where
       matches!(released, Some(Some(()))),
       "finished operation must occupy an open slot"
     );
-    self.ops[op.index() as usize] = SlotState::Empty;
+    let active = mem::replace(&mut self.ops[op.index() as usize], SlotState::Empty);
     self.actions.push_back(SessionAction::Ended(op));
+    drop(active);
   }
 
   fn poll_resolve_one(
@@ -1039,9 +1058,64 @@ where
       Finish(Flow),
     }
 
+    struct OfferGuard<'a, S: AsRef<[u8]> + 'static, Sp: Space, C>
+    where
+      Sp::Value: Clone,
+    {
+      session: &'a mut Session<S, Sp, C>,
+      op: OpId,
+      armed: bool,
+    }
+
+    impl<S: AsRef<[u8]> + 'static, Sp: Space, C> OfferGuard<'_, S, Sp, C>
+    where
+      Sp::Value: Clone,
+    {
+      fn disarm(mut self) {
+        self.armed = false;
+      }
+    }
+
+    impl<S: AsRef<[u8]> + 'static, Sp: Space, C> Drop for OfferGuard<'_, S, Sp, C>
+    where
+      Sp::Value: Clone,
+    {
+      fn drop(&mut self) {
+        if !self.armed {
+          return;
+        }
+        let Some(mut active) = self.session.detach_open(self.op) else {
+          return;
+        };
+        #[cfg(feature = "std")]
+        {
+          // Run `unsubscribe` and `drop(active)` in separate unwind boundaries so a secondary
+          // panic during unwinding cannot drop `active` inside an inner unwind or abort.
+          if active.kind == OperationKind::Subscription {
+            quiet_run(|| {
+              let _ = active.executor.unsubscribe();
+            });
+          }
+          quiet_run(move || drop(active));
+        }
+        #[cfg(not(feature = "std"))]
+        {
+          if active.kind == OperationKind::Subscription {
+            let _ = active.executor.unsubscribe();
+          }
+          drop(active);
+        }
+      }
+    }
+
     let idx = op.index() as usize;
+    let mut guard = OfferGuard {
+      session: self,
+      op,
+      armed: false,
+    };
     let step = {
-      let SlotState::Open(active) = &mut self.ops[idx] else {
+      let SlotState::Open(active) = &mut guard.session.ops[idx] else {
         return None;
       };
       let active = active.as_mut();
@@ -1049,12 +1123,14 @@ where
         OpState::Executing => {
           let (response, source) = active.executor.poll_response_with_source()?;
           let next = Next::new(response, source, active.space.app(), &active.context);
+          guard.armed = true;
           let flow = visit(op, Output::Next(next));
           Step::ToCompleting(flow)
         }
         OpState::Streaming { pending_end, .. } => {
           let (response, source) = active.executor.poll_response_with_source()?;
           let next = Next::new(response, source, active.space.app(), &active.context);
+          guard.armed = true;
           let flow = visit(op, Output::Next(next));
           match pending_end.take() {
             Some(PendingSourceEnd::Complete) => Step::ToCompleting(flow),
@@ -1063,6 +1139,7 @@ where
           }
         }
         OpState::Completing => {
+          guard.armed = true;
           let flow = visit(op, Output::Complete);
           Step::Finish(flow)
         }
@@ -1070,6 +1147,7 @@ where
           errors,
           source_opened,
         } => {
+          guard.armed = true;
           let flow = visit(
             op,
             Output::Failed(Failed::new(errors, *source_opened, active.space.app())),
@@ -1079,33 +1157,34 @@ where
         OpState::AwaitingSourceOffer | OpState::AwaitingSourceOpen => return None,
       }
     };
-
     match step {
       Step::ToCompleting(flow) => {
+        guard.disarm();
         self.drain_abandoned(op);
         if let SlotState::Open(active) = &mut self.ops[idx] {
+          active.state = OpState::Completing;
           active.executor.retire_delivered_response();
           active.space.clear_variables();
-          active.state = OpState::Completing;
         }
         Some(flow)
       }
       Step::ToFailed(flow, err) => {
+        guard.disarm();
         self.drain_abandoned(op);
         if let SlotState::Open(active) = &mut self.ops[idx] {
-          active.executor.retire_delivered_response();
-          active.space.clear_variables();
           // Only a stream that had opened can owe a failure behind an event's result.
           active.state = OpState::PendingFailed {
             errors: err,
             source_opened: true,
           };
+          active.executor.retire_delivered_response();
+          active.space.clear_variables();
         }
         Some(flow)
       }
       Step::EmitDemand(flow) => {
-        self.drain_abandoned(op);
-        if let SlotState::Open(active) = &mut self.ops[idx] {
+        guard.session.drain_abandoned(op);
+        if let SlotState::Open(active) = &mut guard.session.ops[idx] {
           active.executor.retire_delivered_response();
           if let OpState::Streaming {
             pending_end: None,
@@ -1114,15 +1193,32 @@ where
             && !*demand_queued
           {
             *demand_queued = true;
-            self.actions.push_back(SessionAction::SourceDemand(op));
+            guard
+              .session
+              .actions
+              .push_back(SessionAction::SourceDemand(op));
           }
         }
+        guard.disarm();
         Some(flow)
       }
       Step::Finish(flow) => {
+        guard.disarm();
         self.finish_open_op(op);
         Some(flow)
       }
     }
+  }
+}
+
+#[cfg(feature = "std")]
+fn quiet_run(work: impl FnOnce()) {
+  use core::panic::AssertUnwindSafe;
+  use std::panic::catch_unwind;
+
+  if let Err(payload) = catch_unwind(AssertUnwindSafe(work))
+    && let Err(nested) = catch_unwind(AssertUnwindSafe(move || drop(payload)))
+  {
+    mem::forget(nested);
   }
 }

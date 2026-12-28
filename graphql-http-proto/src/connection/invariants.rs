@@ -62,6 +62,10 @@ impl<A: App> Connection<A> {
   #[cfg_attr(docsrs, doc(cfg(feature = "assert-contracts")))]
   pub fn assert_invariants(&self) {
     assert!(
+      !self.filled_read,
+      "the full-read marker outlived its handle_read call"
+    );
+    assert!(
       self.level.rank() >= self.records.furthest,
       "the close level went back to {:?}",
       self.level

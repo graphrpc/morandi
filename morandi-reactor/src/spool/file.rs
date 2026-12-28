@@ -1,6 +1,9 @@
 //! One part of a form, on disk.
 
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::{
+  convert::Infallible,
+  sync::atomic::{AtomicBool, AtomicU64, Ordering},
+};
 use std::{
   boxed::Box,
   fs::{self, File, OpenOptions},
@@ -10,9 +13,10 @@ use std::{
 };
 
 use bytes_1::Bytes;
+use futures_channel::mpsc;
 use graphql_http_proto::SpoolError;
 
-use super::Spool;
+use super::{Spool, Stuck};
 use crate::{admission::Permit, pieces};
 
 /// One part's file, by its path. Its drop deletes the file, gives back what was taken for it, and
@@ -43,12 +47,16 @@ pub(crate) struct SpoolFile {
   _place: Arc<Permit>,
   /// Behind the rest: the directory goes with the last of these.
   spool: Arc<Spool>,
+  /// Dropped last so `Server::serve` unblocks only after `SpoolFile::drop` has deleted the file or
+  /// recorded a failed deletion in `spool`.
+  _running: mpsc::Sender<Infallible>,
 }
 
 impl SpoolFile {
   pub(super) fn new(
     spool: Arc<Spool>,
     place: Arc<Permit>,
+    running: mpsc::Sender<Infallible>,
     key: Box<[u8]>,
     path: PathBuf,
     first: u64,
@@ -63,7 +71,12 @@ impl SpoolFile {
       has_failed: AtomicBool::new(false),
       _place: place,
       spool,
+      _running: running,
     }
+  }
+
+  pub(super) fn spool(&self) -> &Arc<Spool> {
+    &self.spool
   }
 
   /// Lets go of this hold of the file where that may block. A reader can be dropped anywhere: on a
@@ -126,6 +139,8 @@ impl SpoolFile {
     if self.is_made.load(Ordering::Relaxed) {
       return options.open(&self.path);
     }
+    // Retry any previously failed deletions on this blocking worker before making the next file.
+    let _ = self.spool.retry_stuck();
     options.create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
@@ -147,12 +162,24 @@ impl SpoolFile {
 
 impl Drop for SpoolFile {
   fn drop(&mut self) {
-    if self.is_made.load(Ordering::Relaxed) {
-      // One that cannot be deleted leaves the directory too, and nobody is there to be told.
-      let _ = fs::remove_file(&self.path);
-    }
     let taken = self.taken.load(Ordering::Relaxed);
-    self.spool.ledger.give(&self.key, taken);
+    if !self.is_made.load(Ordering::Relaxed) {
+      self.spool.ledger.give(&self.key, taken);
+      return;
+    }
+    match fs::remove_file(&self.path) {
+      Ok(()) => self.spool.ledger.give(&self.key, taken),
+      Err(error) if error.kind() == io::ErrorKind::NotFound => {
+        self.spool.ledger.give(&self.key, taken);
+      }
+      Err(_) => {
+        self.spool.record_stuck(Stuck {
+          path: core::mem::take(&mut self.path),
+          key: core::mem::take(&mut self.key),
+          taken,
+        });
+      }
+    }
   }
 }
 
