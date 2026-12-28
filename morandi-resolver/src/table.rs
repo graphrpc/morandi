@@ -94,9 +94,42 @@ pub struct Answer<R: Resolver, P, K: Kind = Shared> {
 /// What a field gives that is answered at once.
 type Now<K> = Result<Value<K>, Failure>;
 
+/// What the arguments of one place in an operation were read into, whose type is put away. The first
+/// parent of the place reads them, and each parent is lent them.
+pub(crate) enum Read<K: Kind> {
+  Not,
+  /// Their reader was called. It has panicked, if anybody sees this.
+  Begun,
+  Args(Held<K::Any, K>),
+  Failed(Failure),
+}
+
+impl<K: Kind> Read<K> {
+  fn args<A: Arguments<K>>(&mut self, written: &Fields<K>) -> Result<&A, Failure>
+  where
+    K: Holds<A>,
+  {
+    if let Self::Not = self {
+      *self = Self::Begun;
+      *self = match A::read(written) {
+        Ok(args) => Self::Args(Held::new(args).part(<K as Holds<A>>::erase)),
+        Err(failure) => Self::Failed(failure),
+      };
+    }
+    match self {
+      Self::Args(args) => K::plain(args.get())
+        .downcast_ref()
+        .ok_or_else(Failure::unknown),
+      Self::Failed(failure) => Err(failure.clone()),
+      Self::Not | Self::Begun => Err(Failure::unknown()),
+    }
+  }
+}
+
 /// Answers one parent at once.
-type AtOnce<R, K> =
-  dyn for<'c> Fn(&'c R, &'c Object<K>, &'c Fields<K>, Cx<'c, R>) -> Now<K> + Send + Sync;
+type AtOnce<R, K> = dyn for<'c> Fn(&'c R, &'c Object<K>, &'c Fields<K>, &'c mut Read<K>, Cx<'c, R>) -> Now<K>
+  + Send
+  + Sync;
 
 pub(crate) enum Way<R: Resolver, K: Kind> {
   AtOnce(Arc<AtOnce<R, K>>),
@@ -111,7 +144,7 @@ pub(crate) type Done<K> = Vec<Result<Value<K>, Failure>>;
 
 fn at_once<R: Resolver, P: 'static, T: Output<K>, K: Kind>(
   takes: Vec<Member<K>>,
-  answer: impl for<'c> Fn(&'c R, &'c Object<K>, &'c Fields<K>, Cx<'c, R>) -> Now<K>
+  answer: impl for<'c> Fn(&'c R, &'c Object<K>, &'c Fields<K>, &'c mut Read<K>, Cx<'c, R>) -> Now<K>
   + Send
   + Sync
   + 'static,
@@ -147,7 +180,7 @@ fn foreign<P: 'static, K: Kind>(object: &Object<K>) -> Failure {
 pub fn read<R: Resolver, P: 'static, T: Output<K>, K: Kind>(
   read: impl Fn(&P) -> T + Send + Sync + 'static,
 ) -> Answer<R, P, K> {
-  at_once::<R, P, T, K>(Vec::new(), move |_, object, written, _| {
+  at_once::<R, P, T, K>(Vec::new(), move |_, object, written, _, _| {
     written.only(&[])?;
     Ok(read(parent(object)?).into_value())
   })
@@ -157,7 +190,7 @@ pub fn read<R: Resolver, P: 'static, T: Output<K>, K: Kind>(
 pub fn try_read<R: Resolver, P: 'static, T: Output<K>, E: Into<Failure>, K: Kind>(
   read: impl Fn(&P) -> Result<T, E> + Send + Sync + 'static,
 ) -> Answer<R, P, K> {
-  at_once::<R, P, T, K>(Vec::new(), move |_, object, written, _| {
+  at_once::<R, P, T, K>(Vec::new(), move |_, object, written, _, _| {
     written.only(&[])?;
     read(parent(object)?).map(T::into_value).map_err(Into::into)
   })
@@ -168,7 +201,7 @@ pub fn try_read<R: Resolver, P: 'static, T: Output<K>, E: Into<Failure>, K: Kind
 pub fn lend<R: Resolver, P: 'static, T: Output<K>, K: Kind>(
   part: impl for<'x> Fn(&'x P) -> &'x T + Send + Sync + 'static,
 ) -> Answer<R, P, K> {
-  at_once::<R, P, T, K>(Vec::new(), move |_, object, written, _| {
+  at_once::<R, P, T, K>(Vec::new(), move |_, object, written, _, _| {
     written.only(&[])?;
     let lent = object.lend().try_part(|any| {
       K::plain(any)
@@ -185,7 +218,7 @@ pub fn lend<R: Resolver, P: 'static, T: Output<K>, K: Kind>(
 pub fn lend_option<R: Resolver, P: 'static, T: Output<K>, K: Kind>(
   part: impl for<'x> Fn(&'x P) -> Option<&'x T> + Send + Sync + 'static,
 ) -> Answer<R, P, K> {
-  at_once::<R, P, Option<T>, K>(Vec::new(), move |_, object, written, _| {
+  at_once::<R, P, Option<T>, K>(Vec::new(), move |_, object, written, _, _| {
     written.only(&[])?;
     let lent = object
       .lend()
@@ -201,7 +234,7 @@ pub fn lend_option<R: Resolver, P: 'static, T: Output<K>, K: Kind>(
 pub fn try_lend<R: Resolver, P: 'static, T: Output<K>, E: Into<Failure>, K: Kind>(
   part: impl for<'x> Fn(&'x P) -> Result<&'x T, E> + Send + Sync + 'static,
 ) -> Answer<R, P, K> {
-  at_once::<R, P, T, K>(Vec::new(), move |_, object, written, _| {
+  at_once::<R, P, T, K>(Vec::new(), move |_, object, written, _, _| {
     written.only(&[])?;
     let mut failure = None;
     let lent = object.lend().try_part(|any| {
@@ -215,6 +248,11 @@ pub fn try_lend<R: Resolver, P: 'static, T: Output<K>, E: Into<Failure>, K: Kind
 }
 
 /// Answers one parent at once, by a plain function that is given the arguments too.
+///
+/// The arguments are read once for each place where the field stands in an operation, when its first
+/// parent is answered, and every parent is lent the same `A`. The operation keeps it until it ends.
+/// So in a [`Shared`] program `A` is `Send` and `Sync`, as it is for [`level`], and in a [`Local`]
+/// one it may be anything.
 pub fn now<R, P, A, T, E, K>(
   answer: impl for<'c> Fn(&'c R, &'c P, &'c A, Cx<'c, R>) -> Result<T, E> + Send + Sync + 'static,
 ) -> Answer<R, P, K>
@@ -224,11 +262,22 @@ where
   A: Arguments<K>,
   T: Output<K>,
   E: Into<Failure>,
-  K: Kind,
+  K: Holds<A>,
 {
-  at_once::<R, P, T, K>(A::describe(), move |resolver, object, written, cx| {
-    let (parent, args) = (parent(object)?, A::read(written)?);
-    answer(resolver, parent, &args, cx)
+  let takes = A::describe();
+  let takes_nothing = takes.is_empty();
+  at_once::<R, P, T, K>(takes, move |resolver, object, written, read, cx| {
+    let parent = parent(object)?;
+    let nothing: A;
+    // Whoever asks keeps nothing for a field that takes nothing.
+    let args = match takes_nothing {
+      true => {
+        nothing = A::read(written)?;
+        &nothing
+      }
+      false => read.args(written)?,
+    };
+    answer(resolver, parent, args, cx)
       .map(T::into_value)
       .map_err(Into::into)
   })
@@ -712,8 +761,11 @@ impl<R: Resolver, K: Kind> fmt::Debug for Table<R, K> {
 /// What a field has to be asked with.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Asked {
-  /// [`Table::read`], one parent at a time.
+  /// [`Table::read`], one parent at a time. The field takes nothing, so there is nothing to keep.
   AtOnce,
+  /// The same, for a field with arguments: what they are [`Read`] into is kept from one parent to
+  /// the next.
+  WithArgs,
   /// [`Table::call`], and its future is awaited.
   Later,
   /// The same, and its future blocks the thread that polls it, and is ready then.
@@ -736,19 +788,21 @@ impl<R: Resolver, K: Kind> Table<R, K> {
   /// How the field of this number is asked, or `None` where nothing answers it.
   pub(crate) fn asked(&self, number: u32) -> Option<Asked> {
     self.field(number).map(|(_, field)| match field.way {
-      Way::AtOnce(_) => Asked::AtOnce,
+      Way::AtOnce(_) if field.takes.is_empty() => Asked::AtOnce,
+      Way::AtOnce(_) => Asked::WithArgs,
       Way::Later(_) => Asked::Later,
       Way::Blocks(_) => Asked::Blocks,
     })
   }
 
-  /// Answers one parent at once.
+  /// Answers one parent at once. `read` is what `written` was read into for the parents before it.
   pub(crate) fn read(
     &self,
     number: u32,
     resolver: &R,
     parent: &Object<K>,
     written: &Fields<K>,
+    read: &mut Read<K>,
     cx: Cx<'_, R>,
   ) -> Result<Value<K>, Failure> {
     let Some((
@@ -763,7 +817,7 @@ impl<R: Resolver, K: Kind> Table<R, K> {
         "nothing answers the field {number} at once"
       )));
     };
-    let answer = answer(resolver, parent, written, cx);
+    let answer = answer(resolver, parent, written, read, cx);
     if let Some(cause) = answer.as_ref().err().and_then(Failure::cause) {
       report(resolver, cx.context(), *name, cause);
     }
