@@ -120,6 +120,9 @@ pub trait AsyncHandler<A: ServerApp>: Send + Sync + 'static {
   /// Nothing bounds the answer: a client that has closed its side still waits for it, and holds its
   /// place under the limits. Put a time of your own around what this awaits. A panic is no answer,
   /// and resets the connection.
+  ///
+  /// Once its ticket is revoked nobody waits for the answer. The future is dropped then, also one
+  /// that revokes its own ticket, and a panic in it costs nothing.
   fn authenticate(
     &self,
     request: AuthRequest,

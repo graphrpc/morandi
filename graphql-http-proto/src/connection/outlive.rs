@@ -23,6 +23,28 @@ pub(crate) struct Spared {
   pub(crate) why: EndReason,
 }
 
+impl Spared {
+  /// This time for an operation that may have been `given` another before: the earlier of the two
+  /// holds. So no order of events gives an operation longer than the strictest of them does.
+  ///
+  /// It ends as what set the time that holds. But one whose principal was withdrawn ends as
+  /// [`Revoked`](EndReason::Revoked) whichever that is, since its client is told so.
+  pub(crate) fn within(self, given: Option<Self>) -> Self {
+    let Some(given) = given else {
+      return self;
+    };
+    let until = self.until.min(given.until);
+    let why = if [self.why, given.why].contains(&EndReason::Revoked) {
+      EndReason::Revoked
+    } else if until == given.until {
+      given.why
+    } else {
+      self.why
+    };
+    Self { until, why }
+  }
+}
+
 /// The mutations that run on with nobody to hear of them. There is at least one, and nothing else
 /// runs.
 pub(crate) struct Outliving {

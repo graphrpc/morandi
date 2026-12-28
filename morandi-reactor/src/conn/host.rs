@@ -90,8 +90,9 @@ pub(crate) enum Done<A: App> {
   },
   /// The reader of an upload is done with it.
   UploadReleased { upload: UploadId },
-  /// The connection cannot go on: it is reset.
-  Broken,
+  /// The application has no answer to the question of that ticket, and cannot have one any more. So
+  /// the connection cannot go on: it is reset.
+  Broken { ticket: Ticket },
 }
 
 /// Tells the machine what was `done`. Answers whether the connection can go on.
@@ -124,7 +125,7 @@ pub(crate) fn answer<A: App>(machine: &mut Connection<A>, now: Now, done: Done<A
     Done::SpoolFailed { part, error } => machine.handle_spool_failed(now, part, error),
     Done::UploadDemand { upload, credit } => machine.handle_upload_demand(now, upload, credit),
     Done::UploadReleased { upload } => machine.handle_upload_released(now, upload),
-    Done::Broken => return false,
+    Done::Broken { .. } => return false,
   }
   true
 }

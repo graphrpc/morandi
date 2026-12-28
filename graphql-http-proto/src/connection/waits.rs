@@ -14,7 +14,10 @@ use crate::{
 };
 
 /// How long something may still take, from an option or an argument that says so.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+///
+/// The variants stand in the order of their ends. So the `min` of two is the one that is over first,
+/// and wherever two bound the same thing, that one holds.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub(crate) enum Bound {
   /// Its time is up as it begins.
   AtOnce,

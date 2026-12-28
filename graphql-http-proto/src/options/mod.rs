@@ -846,6 +846,8 @@ impl Options {
   /// counts on a WebSocket alone: over HTTP a request ends with its one result. The grace of a
   /// shutdown can end a mutation earlier.
   ///
+  /// Where several of these times run for one mutation, it ends with the first that is over.
+  ///
   /// A length that the clock cannot reach is no bound at all: such a mutation holds its connection
   /// until it ends, or the server shuts down.
   #[must_use]

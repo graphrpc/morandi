@@ -201,9 +201,9 @@ where
         Some(future) => match caught(future).await {
           Some(answer) => Done::Authenticated { ticket, answer },
           // Nobody has said that this client may not be here, so it is not told so.
-          None => Done::Broken,
+          None => Done::Broken { ticket },
         },
-        None => Done::Broken,
+        None => Done::Broken { ticket },
       };
       send(&answering, done);
     });
@@ -241,13 +241,27 @@ where
     });
   }
 
+  /// Ends the question of `ticket`, if it is still out, and answers whether it was.
+  fn end_question(&mut self, ticket: Ticket) -> bool {
+    let index = self.asked.iter().position(|asked| asked.ticket == ticket);
+    index.map(|index| self.asked.swap_remove(index)).is_some()
+  }
+
+  /// The next principal that was withdrawn. A question of its ticket is spent with it: the task
+  /// ends, and an answer that is on its way already is not told.
+  fn poll_revoked(&mut self, cx: &mut Context<'_>) -> Poll<Done<A>> {
+    let Poll::Ready(Some(revocation)) = self.revocations.poll_next_unpin(cx) else {
+      return Poll::Pending;
+    };
+    let Revocation { ticket, reason } = revocation;
+    self.end_question(ticket);
+    Poll::Ready(Done::Revoked { ticket, reason })
+  }
+
   /// Whether the machine still waits for `done`. What was answered has no guard from here on.
   fn is_wanted(&mut self, done: &Done<A>) -> bool {
     match done {
-      Done::Authenticated { ticket, .. } => {
-        let index = self.asked.iter().position(|asked| asked.ticket == *ticket);
-        index.map(|index| self.asked.swap_remove(index)).is_some()
-      }
+      Done::Authenticated { ticket, .. } | Done::Broken { ticket } => self.end_question(*ticket),
       Done::Resolved { token, .. } => {
         let tasks = self.ops.get_mut(&token.op());
         tasks.is_some_and(|tasks| tasks.fields.remove(token).is_some())
@@ -264,8 +278,7 @@ where
       | Done::DownloadOpened { .. }
       | Done::Pulled { .. }
       | Done::UploadDemand { .. }
-      | Done::UploadReleased { .. }
-      | Done::Broken => true,
+      | Done::UploadReleased { .. } => true,
     }
   }
 }
@@ -533,12 +546,22 @@ where
   }
 
   fn poll_done(&mut self, cx: &mut Context<'_>) -> Poll<Done<A>> {
-    if let Poll::Ready(Some(revocation)) = self.revocations.poll_next_unpin(cx) {
-      let Revocation { ticket, reason } = revocation;
-      return Poll::Ready(Done::Revoked { ticket, reason });
+    if let Poll::Ready(revoked) = self.poll_revoked(cx) {
+      return Poll::Ready(revoked);
     }
     // This end keeps a sender, so the channel does not close.
     while let Poll::Ready(Some(mut done)) = self.answers.poll_next_unpin(cx) {
+      let is_of_a_question = matches!(
+        done.as_ref(),
+        Some(Done::Authenticated { .. } | Done::Broken { .. })
+      );
+      // The application can withdraw a principal and then answer with it, both behind the look
+      // above. The revocation went first, so it can be seen by now. It can name another ticket, so
+      // the answer is not lost: it goes behind the others, and is judged when it comes again.
+      if is_of_a_question && let Poll::Ready(revoked) = self.poll_revoked(cx) {
+        let _ = self.answering.unbounded_send(done);
+        return Poll::Ready(revoked);
+      }
       if done.as_ref().is_some_and(|done| self.is_wanted(done))
         && let Some(done) = done.take()
       {

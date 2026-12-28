@@ -1,6 +1,6 @@
 //! What must be true of a connection after every call, checked under `assert-contracts`.
 
-use super::{Connection, TransportState, outlive::Outliving};
+use super::{Connection, TransportState, outlive::Outliving, waits::Bound};
 use crate::{
   App,
   http::{
@@ -98,6 +98,12 @@ impl<A: App> Connection<A> {
       self.assert_socket(socket);
     }
     self.assert_operations();
+    assert!(
+      self
+        .spared()
+        .is_none_or(|spared| spared.until != Bound::AtOnce),
+      "what has no time left still runs"
+    );
     let most = u64::from(self.options.transmit_high_water().get())
       .saturating_add(INVITATION)
       .saturating_add(LAST_CHUNK)

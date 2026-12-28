@@ -86,8 +86,7 @@ impl<A: App> Connection<A> {
     let Some(socket) = self.phase.socket_mut() else {
       return false;
     };
-    // The time a drain gave them stands, though their client is gone before that is over.
-    let spared = socket.drain().and_then(Drain::spared).unwrap_or(fresh);
+    let spared = fresh.within(socket.drain().and_then(Drain::spared));
     let Some(ops) = socket.begin_closing() else {
       return false;
     };

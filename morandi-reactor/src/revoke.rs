@@ -41,7 +41,8 @@ impl Revoker {
   }
 
   /// Withdraws the principal that `ticket` of `connection` was answered with, or will be: a
-  /// question that is still open is spent. The two are what
+  /// question that is still open is spent. Its future is dropped where it stands, and what it had
+  /// answered by then is not looked at. The two are what
   /// [`AsyncHandler::authenticate`](crate::AsyncHandler::authenticate) was given.
   ///
   /// `reason` comes back in [`Event::Revoked`](graphql_http_proto::Event::Revoked). The client

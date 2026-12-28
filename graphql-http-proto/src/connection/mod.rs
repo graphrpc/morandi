@@ -398,9 +398,9 @@ impl<A: App> Connection<A> {
   ///
   /// Raises [`Event::Revoked`] with `reason`, which is never written to the client, or
   /// [`Event::Stale`] with [`StaleKind::Ticket`] where the ticket names nothing any more. That is
-  /// so too where only a mutation is left that outlives its client: it has its time, and a
-  /// revocation does not change it. A WebSocket that closes over the principal already raises
-  /// neither.
+  /// so too where only a mutation is left that outlives its client: its `drain_timeout` began when
+  /// the client went, and a revocation would not end it earlier. A WebSocket that closes over the
+  /// principal already raises neither.
   pub fn handle_revoke(&mut self, now: Now, ticket: Ticket, reason: &'static str) {
     self.turn(now, |connection| connection.revoke(ticket, reason));
   }
@@ -418,12 +418,10 @@ impl<A: App> Connection<A> {
         http.close();
       }
       connection.drain(Code::GOING_AWAY, EndReason::Closed);
-      match Bound::after(grace, connection.clock.mono()) {
+      let given = connection.closes_at.map_or(Bound::Never, Bound::At);
+      match Bound::after(grace, connection.clock.mono()).min(given) {
         Bound::AtOnce => connection.end_everything(),
-        Bound::At(at) => {
-          let nearest = connection.closes_at.map_or(at, |earlier| earlier.min(at));
-          connection.closes_at = Some(nearest);
-        }
+        Bound::At(at) => connection.closes_at = Some(at),
         Bound::Never => {}
       }
     });
@@ -644,7 +642,8 @@ impl<A: App> Connection<A> {
   /// The transport can be over first. A mutation that has begun runs to its result although its
   /// client is gone: its root fields run one after another, and one that is cut leaves half of its
   /// writes behind. It can still read the files that had come whole. It has `drain_timeout` for
-  /// that, or what is left of a time it had been given or of a shutdown's grace.
+  /// that, or what is left of a time it had been given or of a shutdown's grace, whichever is over
+  /// first.
   ///
   /// It has begun once [`poll_resolve`](Self::poll_resolve) has opened it. One that is read together
   /// with its client's Close, or whose client goes before that call, never starts, and leaves no

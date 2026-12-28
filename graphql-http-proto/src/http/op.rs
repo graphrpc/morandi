@@ -473,12 +473,12 @@ impl<A: App> Connection<A> {
     };
     // What came whole can still be read by the mutation, and what did not never will be.
     let files = self.take_files();
-    // The time it was given stands, though its client is gone before that is over.
-    self.outlive(std::vec![op], given.unwrap_or(fresh), files);
+    self.outlive(std::vec![op], fresh.within(given), files);
   }
 
-  /// Gives the operation of the request in flight its time, if it has none yet. Only a revocation
-  /// changes what it ends as, and nothing changes when.
+  /// Gives the operation of the request in flight its time, and ends it here where that is over at
+  /// once. Of this and a time that it has already the earlier holds. So each settle can ask this
+  /// again, and puts nothing off.
   ///
   /// Having a time spares nothing. Whether the end of its credential does is
   /// [`credential_ended`](Self::credential_ended)'s to say.
@@ -487,15 +487,10 @@ impl<A: App> Connection<A> {
     let Some(exchange) = self.phase.exchange_mut() else {
       return;
     };
-    if let Some(spared) = &mut exchange.spared {
-      if why == EndReason::Revoked {
-        spared.why = why;
-      }
-      return;
-    }
-    exchange.spared = Some(fresh);
-    if fresh.until == Bound::AtOnce {
-      self.end_request(why);
+    let spared = fresh.within(exchange.spared);
+    exchange.spared = Some(spared);
+    if spared.until == Bound::AtOnce {
+      self.end_request(spared.why);
     }
   }
 
