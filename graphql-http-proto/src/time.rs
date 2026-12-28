@@ -2,15 +2,13 @@
 
 use core::time::Duration;
 
+#[cfg(all(any(feature = "std", feature = "alloc"), target_has_atomic = "ptr"))]
 use ::fulmar::proto::websocket::time::Instant as WebSocketInstant;
 
 /// A monotonic point in time, as the span since an origin the driver chooses.
 ///
 /// Every `Instant` a connection is given must come from one clock. Arithmetic is checked and
 /// never panics: an overflow, or a subtraction that would be negative, is `None`.
-///
-/// It implements websocket-proto's `Instant`, so the WebSocket phase runs on the same clock as
-/// the rest of the machine.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
 pub struct Instant(Duration);
 
@@ -40,15 +38,35 @@ impl Instant {
   }
 }
 
-impl WebSocketInstant for Instant {
+/// Crate-internal adapter implementing the WebSocket core's clock trait over [`Instant`] without
+/// exposing a dependency trait on the public type.
+#[cfg(all(any(feature = "std", feature = "alloc"), target_has_atomic = "ptr"))]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(crate) struct WsInstant(Instant);
+
+#[cfg(all(any(feature = "std", feature = "alloc"), target_has_atomic = "ptr"))]
+impl WsInstant {
+  #[inline]
+  pub(crate) const fn new(instant: Instant) -> Self {
+    Self(instant)
+  }
+
+  #[inline]
+  pub(crate) const fn into_instant(self) -> Instant {
+    self.0
+  }
+}
+
+#[cfg(all(any(feature = "std", feature = "alloc"), target_has_atomic = "ptr"))]
+impl WebSocketInstant for WsInstant {
   #[inline]
   fn checked_add_duration(self, dur: Duration) -> Option<Self> {
-    self.0.checked_add(dur).map(Self)
+    self.0.checked_add_duration(dur).map(Self)
   }
 
   #[inline]
   fn checked_duration_since(self, earlier: Self) -> Option<Duration> {
-    self.0.checked_sub(earlier.0)
+    self.0.checked_duration_since(earlier.0)
   }
 }
 

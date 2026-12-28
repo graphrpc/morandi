@@ -147,7 +147,7 @@ impl Pulled {
         line: h1::StartLine::Request(line),
         ..
       } => Self::Head {
-        exchange,
+        exchange: ExchangeId::from_h1(exchange),
         head: Arc::new(RequestHead::keep(&view)),
         version: line.version,
       },

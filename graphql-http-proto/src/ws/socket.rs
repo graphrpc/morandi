@@ -26,6 +26,7 @@ use crate::{
     ws_message::{Assembled, WsAssembler},
   },
   http::exchange::Running,
+  time::WsInstant,
   ws::close::Code,
 };
 
@@ -366,7 +367,7 @@ impl<A: App> Connection<A> {
   /// Hands the next slice of the input to websocket-proto. Each octet goes there once, since it
   /// takes the mask off in place.
   fn feed(&mut self) {
-    let now = self.clock.mono();
+    let now = WsInstant::new(self.clock.mono());
     let Some(socket) = self.phase.socket_mut() else {
       return;
     };
@@ -420,7 +421,7 @@ impl<A: App> Connection<A> {
     ) {
       return;
     }
-    let now = self.clock.mono();
+    let now = WsInstant::new(self.clock.mono());
     let mut frame = [0_u8; FRAME_MAX];
     while let Some(socket) = self.phase.socket_mut() {
       match socket.proto.poll_transmit(now, &mut frame) {
@@ -489,7 +490,7 @@ impl<A: App> Connection<A> {
     let Some(socket) = self.phase.socket_mut() else {
       return false;
     };
-    match socket.proto.handle_timeout(now) {
+    match socket.proto.handle_timeout(WsInstant::new(now)) {
       // The client did not answer our Close.
       Ok(Some(_)) => self.cut(),
       Ok(None) => self.flush_frames(),
@@ -505,6 +506,11 @@ impl<A: App> Connection<A> {
     if !self.is_reading() {
       return None;
     }
-    self.phase.socket()?.proto.poll_timeout()
+    self
+      .phase
+      .socket()?
+      .proto
+      .poll_timeout()
+      .map(WsInstant::into_instant)
   }
 }

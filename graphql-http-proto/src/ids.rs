@@ -1,7 +1,23 @@
 //! Identities the machine hands to the driver and takes back, each stale once its exchange is done.
 
-/// The id of one HTTP exchange, minted by `h1-proto` from a per-connection counter.
-pub use ::fulmar::proto::h1::ExchangeId;
+/// The id of one HTTP exchange, minted from a per-connection counter.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct ExchangeId(u64);
+
+impl ExchangeId {
+  /// Wraps an HTTP exchange id minted by the HTTP/1.1 protocol core.
+  #[cfg(all(any(feature = "std", feature = "alloc"), target_has_atomic = "ptr"))]
+  #[inline]
+  pub(crate) const fn from_h1(id: ::fulmar::proto::h1::ExchangeId) -> Self {
+    Self(id.get())
+  }
+
+  /// The underlying per-connection exchange number.
+  #[inline]
+  pub const fn get(self) -> u64 {
+    self.0
+  }
+}
 
 /// One mapped part of a multipart request: the exchange it arrived in and its index in the request's
 /// `map`. The driver names the part's spool after it.

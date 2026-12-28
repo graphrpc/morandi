@@ -18,10 +18,11 @@ use crate::{
   Instant,
   fulmar::{respond::H1, ws_message::WsAssembler},
   options::Options,
+  time::WsInstant,
 };
 
 /// The server's side of one WebSocket.
-pub(crate) type Proto = connection::Connection<Instant, Server>;
+pub(crate) type Proto = connection::Connection<WsInstant, Server>;
 
 /// Every fulmar protocol machine the server uses is built here.
 pub(crate) struct Protos {
@@ -81,7 +82,7 @@ impl Protos {
 
   /// Builds the WebSocket that a handshake `negotiated`, as of `now`.
   pub(crate) fn ws(&self, negotiated: &Negotiated, now: Instant) -> Proto {
-    Proto::new(negotiated, self.ws, Server::new(), now)
+    Proto::new(negotiated, self.ws, Server::new(), WsInstant::new(now))
   }
 
   /// Builds what puts the messages of one WebSocket together.
