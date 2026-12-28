@@ -84,7 +84,7 @@ fn exchange() -> ExchangeId {
   let Some(Item::Head { exchange, .. }) = items.next().unwrap() else {
     panic!("no head");
   };
-  exchange
+  ExchangeId::from_h1(exchange)
 }
 
 /// The request of a form with these two parts, of which 64 files may be mapped.

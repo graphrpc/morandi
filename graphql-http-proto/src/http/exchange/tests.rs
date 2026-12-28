@@ -64,7 +64,7 @@ fn a_declared_length_costs_no_memory() {
     panic!("no head");
   };
   let mut exchange = Exchange::<MockApp>::new(
-    exchange,
+    crate::ExchangeId::from_h1(exchange),
     Arc::new(RequestHead::keep(&view)),
     Version::Http11,
     ReplyHead {

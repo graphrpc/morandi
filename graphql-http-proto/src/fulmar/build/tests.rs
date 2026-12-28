@@ -7,7 +7,7 @@ use ::fulmar::proto::{
 };
 
 use super::Protos;
-use crate::{Instant, options::Options};
+use crate::{Instant, options::Options, time::WsInstant};
 
 const START: Instant = Instant::from_duration(Duration::ZERO);
 
@@ -83,7 +83,7 @@ fn a_websocket_has_the_limits_of_the_options() {
   ] {
     let mut proto = Protos::new(&options).ws(&Negotiated::none(), START);
     let mut octets = frames;
-    let mut events = proto.handle(START, &mut octets).unwrap();
+    let mut events = proto.handle(WsInstant::new(START), &mut octets).unwrap();
     let mut code = None;
     while let Some(event) = events.next() {
       if let Event::Closed(closed) = event {

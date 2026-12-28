@@ -2,7 +2,7 @@ use core::time::Duration;
 
 use ::fulmar::proto::websocket::time::Instant as WebSocketInstant;
 
-use super::{Instant, Now};
+use super::{Instant, Now, WsInstant};
 
 #[test]
 fn instant_math_is_checked() {
@@ -34,12 +34,15 @@ fn the_websocket_trait_answers_what_the_inherent_methods_answer() {
   }
 
   let at = Instant::from_duration(Duration::from_secs(7));
-  let (sum, since) = through_the_trait(at, Duration::from_secs(1));
-  assert_eq!(sum, at.checked_add_duration(Duration::from_secs(1)));
+  let (sum, since) = through_the_trait(WsInstant::new(at), Duration::from_secs(1));
+  assert_eq!(
+    sum.map(WsInstant::into_instant),
+    at.checked_add_duration(Duration::from_secs(1))
+  );
   assert_eq!(since, Some(Duration::ZERO));
 
   let (overflow, _) = through_the_trait(
-    Instant::from_duration(Duration::MAX),
+    WsInstant::new(Instant::from_duration(Duration::MAX)),
     Duration::from_nanos(1),
   );
   assert_eq!(overflow, None);

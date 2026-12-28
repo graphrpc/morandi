@@ -1,7 +1,7 @@
 use ::fulmar::proto::h1::Item;
 
 use super::UploadPasses;
-use crate::{PartId, UploadError, UploadId, fulmar::respond::H1};
+use crate::{ExchangeId, PartId, UploadError, UploadId, fulmar::respond::H1};
 
 #[test]
 fn the_second_attach_is_taken() {
@@ -10,7 +10,7 @@ fn the_second_attach_is_taken() {
   let Some(Item::Head { exchange, .. }) = items.next().unwrap() else {
     panic!("no head");
   };
-  let part = PartId::new(exchange, 0);
+  let part = PartId::new(ExchangeId::from_h1(exchange), 0);
   let (first, second) = (UploadId::new(part, 0), UploadId::new(part, 1));
 
   let mut passes = UploadPasses::new();

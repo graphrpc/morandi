@@ -178,7 +178,10 @@ fn sample_exchange_and_head() -> (ExchangeId, Arc<RequestHead>) {
   let Some(Item::Head { exchange, view, .. }) = items.next().unwrap() else {
     panic!("expected request head");
   };
-  (exchange, Arc::new(RequestHead::keep(&view)))
+  (
+    ExchangeId::from_h1(exchange),
+    Arc::new(RequestHead::keep(&view)),
+  )
 }
 
 fn assert_send<T: Send>() {}

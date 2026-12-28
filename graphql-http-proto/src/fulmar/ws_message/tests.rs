@@ -6,7 +6,7 @@ use ::fulmar::proto::websocket::{
 };
 
 use super::{Assembled, WsAssembler};
-use crate::Instant;
+use crate::{Instant, time::WsInstant};
 
 /// A frame from a client whose mask is all zeros, so that its payload stands as it is.
 fn frame(first: u8, payload: &[u8]) -> Vec<u8> {
@@ -24,7 +24,7 @@ fn frame(first: u8, payload: &[u8]) -> Vec<u8> {
 
 /// The whole messages in `octets`, a binary one as `None`, and what is left of the last.
 fn assembled(mut octets: Vec<u8>) -> (Vec<Option<String>>, usize) {
-  let now = Instant::from_duration(Duration::ZERO);
+  let now = WsInstant::new(Instant::from_duration(Duration::ZERO));
   let mut connection = Connection::new(
     &Negotiated::none(),
     ConnectionConfig::new(),

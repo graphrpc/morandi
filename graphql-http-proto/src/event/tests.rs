@@ -13,7 +13,7 @@ fn sample_exchange() -> ExchangeId {
   let Some(Item::Head { exchange, .. }) = items.next().unwrap() else {
     panic!("expected request head");
   };
-  exchange
+  ExchangeId::from_h1(exchange)
 }
 
 #[test]

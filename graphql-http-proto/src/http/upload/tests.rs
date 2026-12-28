@@ -110,6 +110,7 @@ fn at_a_file() -> FormSide {
   let Some(Item::Head { exchange, .. }) = items.next().unwrap() else {
     panic!("no head");
   };
+  let exchange = crate::ExchangeId::from_h1(exchange);
   let part = PartId::new(exchange, 0);
   let file = File::new("0", part, vec![UploadId::new(part, 0)]);
   form.expect(Files::new(exchange, vec![file], &Options::new()));

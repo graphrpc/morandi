@@ -15,7 +15,7 @@ fn exchange() -> ExchangeId {
   let Some(Item::Head { exchange, .. }) = items.next().unwrap() else {
     panic!("no head");
   };
-  exchange
+  ExchangeId::from_h1(exchange)
 }
 
 /// Files with one path each, which the application knows of.

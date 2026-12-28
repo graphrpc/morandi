@@ -270,7 +270,10 @@ fn exchange(tag: &str) -> (ExchangeId, Arc<RequestHead>) {
   let Some(Item::Head { exchange, view, .. }) = items.next().unwrap() else {
     panic!("a request's head comes first");
   };
-  (exchange, Arc::new(RequestHead::keep(&view)))
+  (
+    ExchangeId::from_h1(exchange),
+    Arc::new(RequestHead::keep(&view)),
+  )
 }
 
 fn asker() -> AuthInput {

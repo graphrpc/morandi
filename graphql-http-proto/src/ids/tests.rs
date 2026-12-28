@@ -10,7 +10,7 @@ fn heads(connection: &mut Connection<Server, General>, input: &[u8]) -> (Vec<Exc
   let mut seen = Vec::new();
   while let Some(item) = items.next().unwrap() {
     if let Item::Head { exchange, .. } = item {
-      seen.push(exchange);
+      seen.push(ExchangeId::from_h1(exchange));
     }
   }
   (seen, items.consumed())
@@ -68,6 +68,7 @@ fn a_part_reads_back_what_it_was_made_from() {
 fn ids_order_by_exchange_then_file_then_path() {
   let ids = exchanges();
   assert!(ids[0] < ids[1]);
+  assert!(ids[0].get() < ids[1].get());
 
   assert!(PartId::new(ids[0], 9) < PartId::new(ids[1], 0));
   assert!(PartId::new(ids[0], 0) < PartId::new(ids[0], 1));

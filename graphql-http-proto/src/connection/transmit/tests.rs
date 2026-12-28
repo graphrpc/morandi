@@ -9,7 +9,7 @@ fn exchange_id() -> ExchangeId {
   let mut connection = Connection::<Server, General>::new();
   let mut items = connection.handle(b"GET / HTTP/1.1\r\nHost: h\r\n\r\n");
   match items.next().unwrap() {
-    Some(Item::Head { exchange, .. }) => exchange,
+    Some(Item::Head { exchange, .. }) => ExchangeId::from_h1(exchange),
     other => panic!("expected request head, got {other:?}"),
   }
 }
