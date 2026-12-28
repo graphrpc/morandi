@@ -432,10 +432,7 @@ mod tests {
     use core::convert::Infallible;
     use std::sync::Mutex;
 
-    use futures_util::{
-      FutureExt as _, StreamExt as _,
-      future::{pending, poll_fn},
-    };
+    use futures_util::{FutureExt as _, StreamExt as _, future::pending};
 
     use super::Source;
 
@@ -450,6 +447,19 @@ mod tests {
           self.held.store(true, Ordering::SeqCst);
         }
       }
+    }
+
+    // It asks again and again and does not wait to be woken: `CheckGuard` polls the same receiver,
+    // which holds one waker.
+    async fn has_ended(ended: &Mutex<mpsc::Receiver<Infallible>>) -> bool {
+      for _ in 0..1_000 {
+        let next = ended.lock().unwrap().next().now_or_never();
+        if next.is_some() {
+          return true;
+        }
+        tokio::task::yield_now().await;
+      }
+      false
     }
 
     struct PendingSource {
@@ -483,11 +493,7 @@ mod tests {
         tokio::task::yield_now().await;
       }
       drop(downloads);
-      assert!(
-        poll_fn(|cx| ended.lock().unwrap().poll_next_unpin(cx))
-          .await
-          .is_none()
-      );
+      assert!(has_ended(&ended).await);
       assert!(
         held.load(Ordering::SeqCst),
         "open task dropped shutdown guard before application state (yield={yield_before_cancel})"
@@ -516,11 +522,7 @@ mod tests {
         tokio::task::yield_now().await;
       }
       drop(downloads);
-      assert!(
-        poll_fn(|cx| ended.lock().unwrap().poll_next_unpin(cx))
-          .await
-          .is_none()
-      );
+      assert!(has_ended(&ended).await);
       assert!(
         held.load(Ordering::SeqCst),
         "read task dropped shutdown guard before pull source (yield={yield_before_cancel})"
