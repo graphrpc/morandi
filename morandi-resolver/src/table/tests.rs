@@ -7,7 +7,7 @@ use std::{
 };
 
 use super::{
-  Answers, Asked, Call, Done, ObjectAnswers, Root, Table, blocking,
+  Answers, Asked, Call, Done, ObjectAnswers, Read, Root, Table, blocking,
   check::{Of, Served, ServedField, ServedInput, ServedType, Way},
   lend, lend_option, level, now, read, root, try_lend, try_read,
 };
@@ -719,8 +719,10 @@ fn at_once<R: Resolver, K: Kind>(
   parent: &Object<K>,
   written: Fields<K>,
 ) -> Result<Value<K>, Failure> {
-  assert_eq!(table.asked(number), Some(Asked::AtOnce));
-  table.read(number, resolver, parent, &written, Cx::of(context))
+  let asked = table.asked(number);
+  assert!(matches!(asked, Some(Asked::AtOnce | Asked::WithArgs)));
+  let read = &mut Read::Not;
+  table.read(number, resolver, parent, &written, read, Cx::of(context))
 }
 
 #[test]
@@ -2379,9 +2381,12 @@ fn walk<R: Resolver>(
     };
     let at = number(schema, name, field);
     let done: Done<Local> = match table.asked(at).unwrap() {
-      Asked::AtOnce => {
-        let fields = wrote(written.clone());
-        let one = |parent| table.read(at, resolver.get(), parent, &fields, Cx::of(context));
+      Asked::AtOnce | Asked::WithArgs => {
+        let (fields, mut read) = (wrote(written.clone()), Read::Not);
+        let one = |parent| {
+          let cx = Cx::of(context);
+          table.read(at, resolver.get(), parent, &fields, &mut read, cx)
+        };
         parents.iter().map(one).collect()
       }
       _ => block_on(
