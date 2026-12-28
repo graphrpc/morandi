@@ -1,0 +1,75 @@
+type Query {
+  "The product of this id."
+  product(id: ID!): Product
+  search(words: String!, first: Int! = 10): [Found!]!
+  find(by: ProductBy!): Product
+  node(id: ID!): Node
+  products(since: Day): Int!
+}
+
+# A type of the shop's own, which says itself how it is read and answered.
+scalar Day @extern(lang: "rust", type: "crate::db::Day")
+
+type Mutation {
+  addReview(review: NewReview!): Review!
+  change(id: ID!, to: ProductPatch!): Product
+}
+
+interface Node {
+  id: ID!
+}
+
+type Product implements Node {
+  id: ID!
+  name: String!
+  price: Money!
+  added: Day!
+  picture(size: Int! = 64): String! @resolve(now: true)
+  reviews(first: Int! = 3): [Review!]!
+}
+
+type Review implements Node {
+  id: ID!
+  stars: Int!
+  text: String
+  authorId: ID!
+  author: Customer @resolve
+}
+
+type Customer implements Node {
+  id: ID!
+  name: String!
+}
+
+type Money {
+  cents: Int!
+  currency: Currency!
+}
+
+enum Currency {
+  EUR
+  NZD
+}
+
+union Found = Product | Customer
+
+input NewReview {
+  product: ID!
+  stars: Int!
+  text: String
+}
+
+input ProductBy @oneOf {
+  id: ID
+  name: String
+}
+
+input ProductPatch {
+  name: String
+  note: String @rust(presence: true)
+}
+
+# Nothing reaches it, so no server has it, and nobody answers it.
+type Attic {
+  dust: Int! @resolve
+}
