@@ -1571,15 +1571,8 @@ fn the_standard_introspection_query_passes_the_default_cost_policy_on_large_sche
   triple_src.push_str("}\nfragment FullType");
   triple_src.push_str(fragments);
 
-  let triple_doc = Parser::with_parser::<
-    GraphqlLexer<'_, str>,
-    ExecutableDocument<&str>,
-    GraphqlErrors<&str>,
-    _,
-    GraphQL,
-  >(executable_document)
-  .parse_str(&triple_src)
-  .expect("triple introspection query parses");
+  let triple_doc = syntactic::parse(executable_document, triple_src.as_str())
+    .expect("triple introspection query parses");
   let triple_op = get_operation(&triple_doc, None).expect("one operation");
   let empty = Coerced::<()>::new();
 
@@ -1608,13 +1601,20 @@ fn the_standard_introspection_query_passes_the_default_cost_policy_on_large_sche
       prepared.max_introspection_complexity().get(),
       "{name}: precomputed per-schema default must equal 2x the standard query complexity"
     );
+    let Err(CostRefusal::IntrospectionComplexity { estimated, max, .. }) =
+      measure_cost(&schema, &prepared, &triple_doc, triple_op, &empty)
+    else {
+      panic!("{name}: 3x aliased introspection query must be refused by the introspection ceiling");
+    };
     assert_eq!(
-      measure_cost(&schema, &prepared, &triple_doc, triple_op, &empty),
-      Err(CostRefusal::IntrospectionComplexity {
-        estimated: shape.introspection_complexity() * 3,
-        max: prepared.max_introspection_complexity().get(),
-      }),
-      "{name}: 3x aliased introspection query must be refused by the introspection ceiling"
+      estimated,
+      shape.introspection_complexity() * 3,
+      "{name}: 3x aliased introspection complexity mismatch"
+    );
+    assert_eq!(
+      max,
+      prepared.max_introspection_complexity().get(),
+      "{name}: 3x aliased introspection ceiling mismatch"
     );
   }
 }
