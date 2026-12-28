@@ -115,7 +115,7 @@ impl Resolver for Shop {
 
 fn table<K>() -> Answers<Shop, K>
 where
-  K: Kind + morandi_resolver::Holds<Vec<As<Day>>>,
+  K: Kind + morandi_resolver::Holds<Parcel> + morandi_resolver::Holds<Vec<As<Day>>>,
 {
   [object(
     "Parcel",
