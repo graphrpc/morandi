@@ -22,7 +22,7 @@ use std::{
 
 use bytes_1::Bytes;
 use hipstr_0_8::HipStr;
-use packvec_0_2::Vec as PackBytes;
+use packvec_0_3::Vec as PackBytes;
 use morandi_compiler::schema::Schema;
 use morandi_parser::graphql::{
   ast::ExecutableDocument,

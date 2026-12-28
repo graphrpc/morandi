@@ -259,7 +259,7 @@ PLANTS = {
 }
 
 # A PURE ALIAS NEEDS NOTHING OF THE UMBRELLA. A dependency's feature is versioned — `bytes_1`,
-# `packvec_0_2` — and the unversioned name only turns it on: `bytes = ["bytes_1"]`. The alias
+# `packvec_0_3` — and the unversioned name only turns it on: `bytes = ["bytes_1"]`. The alias
 # holds no state, so a dependent loses nothing by being unable to ask for it through `morandi`, and
 # its versioned target, which IS a member feature, is checked here and asserted equal below. An
 # equivalence on the alias itself could not hold: `morandi/bytes` forwards `morandi-lexer/bytes_1`,
