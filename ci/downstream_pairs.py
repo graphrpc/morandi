@@ -94,6 +94,8 @@ UNMOUNTED = {
   "morandi-reactor": "the async driver of the server's machine, `morandi::http`; the facade does not "
   "depend on it, since its features choose a runtime and a TLS stack, which is an application's "
   "choice",
+  "morandi-resolver": "what a resolver is given and answers, for any transport; it is not published, "
+  "and the facade does not depend on it",
 }
 
 # THE ONLY ESCAPE FROM BEING ASSERTED IS TO NAME A DIFFERENT TWIN, never to be left out.

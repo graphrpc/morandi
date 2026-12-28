@@ -1813,9 +1813,9 @@ jobs:
         # It is this leg the decision rests on, because this is the repository's ONLY nightly
         # `cargo test --doc`. A `compile_fail,EXXXX` fence has its ERROR CODE checked only by a
         # nightly rustdoc; on stable a snippet that fails with some other code satisfies the fence
-        # and the run is green. So every coded fence in the workspace — 73 today, across
+        # and the run is green. So every coded fence in the workspace — 75 today, across
         # `morandi-lexer` (12), `morandi-parser` (33), `morandi-proto` (7), `morandi-compiler` (1) and
-        # `morandi-resolver` (20) — is enforced here or nowhere, and this is the one leg that
+        # `morandi-resolver` (22) — is enforced here or nowhere, and this is the one leg that
         # enforces all of them. There is no
         # second nightly doctest step because none is needed: the audit of issue 173 found no
         # coded fence whose item needs a feature this feature set lacks, and none whose point is
@@ -1825,7 +1825,7 @@ jobs:
         #     `E0061`, an `E0603` and an `E0616`), whose items also need pointer-width atomics, which
         #     this runner has; `morandi-lexer`'s `keyword!` (1), the string carriers under
         #     `string_lexer` (11); `morandi-parser`'s `value::nesting` `Children` fence (1);
-        #     `morandi-resolver` (20), which declares no feature
+        #     `morandi-resolver` (22), none of them behind its `graphql`
         #   - `graphql`: `morandi-parser`'s `graphql::ast` hash-key fences (4: `OperationType` and the
         #     three `type_system` locations), `value::nesting`'s `Leaf` fences under a
         #     `cfg_attr(graphql, doc)` (5), and `layer::__pins`' fence on the seal of GraphQL's

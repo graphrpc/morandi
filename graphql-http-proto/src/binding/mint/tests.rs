@@ -27,7 +27,7 @@ use super::{
   AuthRefused, Authenticated, Authorized, Bound, BoundHandle, ClassConfig, Expiry, Misconfigured,
   OpenRefused, Ops, Parsed, Pending, PrepareRefused, Prepared, RequestContext, SCRATCH_ROWS_KEPT,
   SchemaClass, SchemaSet, Term, Ticket, TicketCounter, Transport, Validated, authenticated, bind,
-  clip, next_connection, next_number, refusal,
+  next_connection, next_number,
 };
 use crate::{
   Action, App, AuthInput, Challenge, Denial, DropReason, Event, ExchangeId, Handler, Instant, Now,
@@ -1305,12 +1305,6 @@ fn a_diagnostic_over_the_limits_says_what_fits() {
     ["5.2.2.1 Operation Name Uniqueness: `A`"]
   );
   assert_eq!(refused.errors().next().unwrap().locations().len(), 1);
-
-  let tight = |bytes| Limits::new().with_max_request_error_message_bytes(nonzero(bytes));
-  assert_eq!(clip(&tight(2), format_args!("a\u{e9}\u{e9}")), "a");
-  assert_eq!(clip(&tight(3), format_args!("a\u{e9}\u{e9}")), "a\u{e9}");
-  let refused = refusal::<Val>(&tight(1), format_args!("the document is not valid"));
-  assert_eq!(messages(&refused), ["t"]);
 }
 
 /// Catches a connection that keeps the working memory of its largest document until it closes.

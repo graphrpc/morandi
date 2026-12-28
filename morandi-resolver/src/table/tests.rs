@@ -581,7 +581,7 @@ fn a_shared_table_is_answered_on_any_thread() {
   let schema = served(SHOP);
   let table = shared::answers::<Shop>()
     .collect::<Answers<_>>()
-    .check(&schema)
+    .against(&schema)
     .unwrap();
   let shop = Held::<_, Shared>::new(Shop::default());
   let written = wrote([
@@ -670,7 +670,7 @@ fn a_local_table_is_answered_on_its_own_thread() {
   let at = number(&schema, "Product", "reviews");
 
   let table = local::answers::<Core>().collect::<Answers<_, _>>();
-  let table = table.check(&schema).unwrap_err();
+  let table = table.against(&schema).unwrap_err();
   assert_eq!(
     table.iter().collect::<Vec<_>>(),
     ["nothing answers `Review`"]
@@ -678,7 +678,7 @@ fn a_local_table_is_answered_on_its_own_thread() {
   let schema = served(&schema_without_review());
   let table = local::answers::<Core>()
     .collect::<Answers<_, _>>()
-    .check(&schema)
+    .against(&schema)
     .unwrap();
   let core = Held::<_, Local>::new(Core::default());
   let later = table
@@ -692,7 +692,7 @@ fn a_local_table_is_answered_on_its_own_thread() {
 
   let table = plain::answers::<Till>()
     .collect::<Answers<_, _>>()
-    .check(&schema)
+    .against(&schema)
     .unwrap();
   let till = Held::<_, Local>::new(Till {
     stars: RefCell::new(3),
@@ -728,7 +728,7 @@ fn a_field_is_read_lent_or_answered_at_once() {
   let schema = served(SHOP);
   let table = shared::answers::<Shop>()
     .collect::<Answers<_>>()
-    .check(&schema)
+    .against(&schema)
     .unwrap();
   let shop = Shop::default();
   let tea = of::<Shared>(product("tea"));
@@ -807,7 +807,7 @@ fn a_field_without_arguments_takes_no_name() {
   let table = [answers]
     .into_iter()
     .collect::<Answers<Shop>>()
-    .check(&schema)
+    .against(&schema)
     .unwrap();
   let shop = Shop::default();
   let tea = of::<Shared>(product("tea"));
@@ -864,7 +864,7 @@ fn a_root_is_asked_for_below_another_field() {
     "root Query { relay: Query!; house: Money!; gift: Money; tried: Money!; count: Int!; each: \
       Int! }",
   );
-  let table = [query].into_iter().collect::<Answers<_>>().check(&schema);
+  let table = [query].into_iter().collect::<Answers<_>>().against(&schema);
   let table = table.unwrap();
   let shop = Held::<_, Shared>::new(Counted(Mutex::new(0)));
   let relay = number(&schema, "Query", "relay");
@@ -919,7 +919,7 @@ fn the_answers_of_another_level_are_refused() {
     let table = [answers]
       .into_iter()
       .collect::<Answers<_>>()
-      .check(&schema)
+      .against(&schema)
       .unwrap();
     let shop = Held::<_, Shared>::new(Shop::default());
     let parents = vec![of_product("tea"), of_product("cup")];
@@ -1000,7 +1000,7 @@ fn a_sorted_copy_of_the_level_is_refused() {
   let table = [answers]
     .into_iter()
     .collect::<Answers<_>>()
-    .check(&schema)
+    .against(&schema)
     .unwrap();
   let parents = || vec![of_product("tea"), of_product("cup"), of_product("mug")];
   for field in ["sorted", "sortedJoined"] {
@@ -1055,7 +1055,7 @@ fn a_foreign_level_of_zero_sized_parents_is_refused() {
   let table = [answers]
     .into_iter()
     .collect::<Answers<_>>()
-    .check(&schema)
+    .against(&schema)
     .unwrap();
   let shop = Held::<_, Shared>::new(Shop::default());
   let parents = || vec![of(Tag), of(Tag)];
@@ -1110,7 +1110,7 @@ fn a_foreign_level_on_a_root_field_is_refused() {
   let table = [answers]
     .into_iter()
     .collect::<Answers<_>>()
-    .check(&schema)
+    .against(&schema)
     .unwrap();
   for count in [1, 2] {
     let shop = Held::<_, Shared>::new(Shop::default());
@@ -1194,7 +1194,7 @@ fn a_level_of_none_asks_nobody() {
   let table = [query, product]
     .into_iter()
     .collect::<Answers<_>>()
-    .check(&schema)
+    .against(&schema)
     .unwrap();
   let shop = Held::<_, Shared>::new(Shop::default());
   for (of, field) in [
@@ -1232,14 +1232,14 @@ fn a_part_that_is_not_there_is_null() {
     [shelf].into_iter().collect::<Answers<Shop>>()
   };
   let wrong = answers()
-    .check(&served("type Shelf { cheapest: Money! }"))
+    .against(&served("type Shelf { cheapest: Money! }"))
     .unwrap_err();
   assert_eq!(
     wrong.to_string(),
     "`Shelf.cheapest` is `Money!`, and its answer gives `Money`"
   );
   let table = answers()
-    .check(&served("type Shelf { cheapest: Money }"))
+    .against(&served("type Shelf { cheapest: Money }"))
     .unwrap();
   let ask = |shelf: &Object| at_once(&table, 0, &Shop::default(), &1, shelf, wrote([]));
   let shelf = |prices: &[i32]| Shelf {
@@ -1263,14 +1263,14 @@ fn a_table_by_hand_reads_rows() {
      type Product { id: String!; price: Money!; cents: Int!; first(first: Int!): Int! }
      type Money { cents: Int! }",
   );
-  let wrong = by_hand().check(&schema).unwrap_err();
+  let wrong = by_hand().against(&schema).unwrap_err();
   assert_eq!(wrong.to_string(), "nothing answers `Money`");
   let schema = served(
     "root Query { best: Node! }
      union Node = Product
      type Product { id: String!; price: Money!; cents: Int!; first(first: Int!): Int! }",
   );
-  let table = by_hand().check(&schema).unwrap();
+  let table = by_hand().against(&schema).unwrap();
   let core = Held::<_, Local>::new(Core::default());
   let rows = vec![of(row("a")), of(row("b"))];
   let at = number(&schema, "Product", "first");
@@ -1349,7 +1349,7 @@ fn each_mismatch_is_said_at_once() {
   let wrong = shared::answers::<Shop>()
     .chain([more, stray, sold, shelf])
     .collect::<Answers<_>>()
-    .check(&schema);
+    .against(&schema);
   let wrong = wrong.unwrap_err();
   assert_eq!(
     wrong.iter().collect::<Vec<_>>(),
@@ -1429,7 +1429,7 @@ fn a_scalar_of_the_schema_is_read_before_anything_runs() {
   )]
   .into_iter()
   .collect::<Answers<_>>();
-  let table = table.check(&schema).unwrap();
+  let table = table.against(&schema).unwrap();
   let refused = |name, written| {
     table
       .accepts(name, &written)
@@ -1470,7 +1470,7 @@ fn an_object_is_read_off_one_type() {
     ),
   ];
   let answers = answers.into_iter().collect::<Answers<Shop>>();
-  let wrong = answers.check(&served(
+  let wrong = answers.against(&served(
     "type Review { stars: Int!; age: Int!; days: Int! }",
   ));
   assert_eq!(
@@ -1536,7 +1536,7 @@ fn two_objects_of_one_row_stand_behind_an_abstract_type() {
     .into_iter()
     .chain(objects())
     .collect::<Answers<Shop>>()
-    .check(&abstract_schema);
+    .against(&abstract_schema);
   assert!(ok.is_ok());
 
   let product_field = root(|_: &Shop, _: &(), _| {
@@ -1567,7 +1567,7 @@ fn two_objects_of_one_row_stand_behind_an_abstract_type() {
   .into_iter()
   .chain(objects())
   .collect::<Answers<Shop>>()
-  .check(&concrete_schema)
+  .against(&concrete_schema)
   .unwrap_err();
   assert_eq!(
     wrong.iter().collect::<Vec<_>>(),
@@ -1608,7 +1608,7 @@ fn what_is_read_is_of_the_kind_that_the_schema_has() {
     Ok::<_, Failure>(args.order.by)
   });
   let answers = [object("Query", [("count", count)])];
-  let wrong = answers.into_iter().collect::<Answers<_>>().check(&served(
+  let wrong = answers.into_iter().collect::<Answers<_>>().against(&served(
     "root Query { count(range: Range!, order: Order!): Int! }
      input Range { to: Int! }
      enum Order { NEWEST OLDEST }",
@@ -1633,7 +1633,7 @@ fn what_is_read_is_of_the_kind_that_the_schema_has() {
   arguments!(At { at: "at" });
   let count = now(|_: &Shop, _: &Root, args: &At, _| Ok::<_, Failure>(args.at.x));
   let answers = [object("Query", [("count", count)])];
-  let table = answers.into_iter().collect::<Answers<_>>().check(&served(
+  let table = answers.into_iter().collect::<Answers<_>>().against(&served(
     "root Query { count(at: Point!): Int! }
      scalar Point",
   ));
@@ -1673,7 +1673,7 @@ fn two_types_of_one_name_are_two() {
     now(|_: &Shop, _: &Root, args: &Asked, _| Ok::<_, Failure>(args.range.to))
   };
   let answers = [object("Query", [("a", whole), ("b", half)])];
-  let wrong = answers.into_iter().collect::<Answers<_>>().check(&served(
+  let wrong = answers.into_iter().collect::<Answers<_>>().against(&served(
     "root Query { a(range: Range!): Int!; b(range: Range!): Int! }
      input Range { from: Int, to: Int! }",
   ));
@@ -1703,7 +1703,7 @@ fn a_name_read_twice_is_refused_for_arguments_and_input_fields() {
   let wrong = [object("Query", [("count", via_args)])]
     .into_iter()
     .collect::<Answers<_>>()
-    .check(&served("root Query { count(n: Int!): Int! }"))
+    .against(&served("root Query { count(n: Int!): Int! }"))
     .unwrap_err();
   assert_eq!(
     wrong.to_string(),
@@ -1739,7 +1739,7 @@ fn a_name_read_twice_is_refused_for_arguments_and_input_fields() {
   let wrong = [object("Query", [("count", via_input)])]
     .into_iter()
     .collect::<Answers<_>>()
-    .check(&served(
+    .against(&served(
       "root Query { count(filter: Filter!): Int! }
        input Filter { n: Int! }",
     ))
@@ -1767,7 +1767,7 @@ fn a_name_read_twice_is_refused_for_arguments_and_input_fields() {
   let wrong = [object("Query", [("count", via_hand_args)])]
     .into_iter()
     .collect::<Answers<_>>()
-    .check(&served("root Query { count(n: Int!): Int! }"))
+    .against(&served("root Query { count(n: Int!): Int! }"))
     .unwrap_err();
   assert_eq!(
     wrong.iter().collect::<Vec<_>>(),
@@ -1804,7 +1804,7 @@ fn a_name_read_twice_is_refused_for_arguments_and_input_fields() {
   let wrong = [object("Query", [("count", via_hand_input)])]
     .into_iter()
     .collect::<Answers<_>>()
-    .check(&served(
+    .against(&served(
       "root Query { count(filter: Filter!): Int! }
        input Filter { n: Int! }",
     ))
@@ -1876,7 +1876,7 @@ fn what_is_answered_is_of_the_kind_that_the_schema_has() {
   let wrong = answers
     .into_iter()
     .collect::<Answers<Shop>>()
-    .check(&schema)
+    .against(&schema)
     .unwrap_err();
   assert_eq!(
     wrong.iter().collect::<Vec<_>>(),
@@ -1959,7 +1959,7 @@ fn what_is_answered_is_of_the_kind_that_the_schema_has() {
     ok_answers
       .into_iter()
       .collect::<Answers<Shop>>()
-      .check(&ok_schema)
+      .against(&ok_schema)
       .is_ok()
   );
 }
@@ -2014,7 +2014,7 @@ fn explicit_declarations_for_built_in_names_override_scalar_widening() {
     ]
     .into_iter()
     .collect::<Answers<Shop>>()
-    .check(&union_id_schema)
+    .against(&union_id_schema)
     .is_ok()
   );
   // Scalar `i32` (`Int` scalar) is rejected for `union ID = Int`.
@@ -2024,7 +2024,7 @@ fn explicit_declarations_for_built_in_names_override_scalar_widening() {
   ]
   .into_iter()
   .collect::<Answers<Shop>>()
-  .check(&union_id_schema)
+  .against(&union_id_schema)
   .unwrap_err();
   assert_eq!(
     wrong_scalar.to_string(),
@@ -2037,7 +2037,7 @@ fn explicit_declarations_for_built_in_names_override_scalar_widening() {
   ]
   .into_iter()
   .collect::<Answers<Shop>>()
-  .check(&union_id_schema)
+  .against(&union_id_schema)
   .unwrap_err();
   assert_eq!(
     wrong_string.to_string(),
@@ -2095,7 +2095,7 @@ fn explicit_declarations_for_built_in_names_override_scalar_widening() {
   )]
   .into_iter()
   .collect::<Answers<Shop>>()
-  .check(&enum_id_schema)
+  .against(&enum_id_schema)
   .unwrap_err();
   assert_eq!(
     wrong_enum.iter().collect::<Vec<_>>(),
@@ -2122,7 +2122,7 @@ fn explicit_declarations_for_built_in_names_override_scalar_widening() {
     )]
     .into_iter()
     .collect::<Answers<Shop>>()
-    .check(&enum_id_schema)
+    .against(&enum_id_schema)
     .is_ok()
   );
 
@@ -2147,7 +2147,7 @@ fn explicit_declarations_for_built_in_names_override_scalar_widening() {
   let wrong_same_name = [object("Query", [("num", read(|_: &Root| 1_i32))])]
     .into_iter()
     .collect::<Answers<Shop>>()
-    .check(&enum_int_schema)
+    .against(&enum_int_schema)
     .unwrap_err();
   assert_eq!(
     wrong_same_name.to_string(),
@@ -2194,7 +2194,7 @@ fn explicit_declarations_for_built_in_names_override_scalar_widening() {
     )]
     .into_iter()
     .collect::<Answers<Shop>>()
-    .check(&implicit_scalars)
+    .against(&implicit_scalars)
     .is_ok()
   );
 }
@@ -2424,7 +2424,7 @@ fn a_second_caller_walks_the_same_table() {
   let schema = served(&schema_without_review());
   let table = local::answers::<Core>()
     .collect::<Answers<_, _>>()
-    .check(&schema)
+    .against(&schema)
     .unwrap();
   let core = Held::<_, Local>::new(Core::default());
   let cents = Asks([("cents", (Vec::new(), Asks::default()))].into());

@@ -218,8 +218,6 @@ EXEMPT_MEMBERS = {
   "morandi-noatomic": "compiles the schema representation for a core with no atomics by "
   "`#[path]`-including `morandi`'s own files; it has an empty `[dependencies]` table, which CI "
   "asserts, so there is no edge for a feature to travel",
-  "morandi-resolver": "what a resolver is given and answers, for any transport; it is not published, "
-  "`morandi` does not mount it, and it declares no feature yet",
   "morandi-smoke": "consumes `morandi` the way a dependent does and is `publish = false`; it is the "
   "far side of this gate, not a member with a surface to forward",
   "source-census": "reads `morandi`'s source as text and links nothing in this workspace",

@@ -56,6 +56,9 @@ members = [
 # `morandi-cli` turns on `morandi-codegen`, and so `morandi-compiler/graphqlx`: what
 # `morandi-codegen` does above, no more.
 #
+# `morandi-resolver`'s `graphql` turns `morandi-compiler/graphql` on. So a selection that holds `morandi`
+# and `morandi-resolver` names `validator` beside a bare `graphql`, as one with `morandi-compiler` does.
+#
 # TWO members this arithmetic does not reach, both deliberately and for different reasons.
 #
 # `morandi-noatomic`'s `[dependencies]` table is empty and CI asserts that out of `cargo metadata`,

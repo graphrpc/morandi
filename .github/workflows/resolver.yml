@@ -8,8 +8,9 @@ name: Resolver
 # threads and one whose stay. `plants` builds each defect that `held/plants.rs` lists, and passes
 # only where Miri names it. A plant whose test passes is a lane gone blind.
 #
-# The crate stands on no other member, so a pull request runs this when it touches the crate, or the
-# root manifest, which has the crate's lints and the versions that it is built with.
+# This runs the crate without its feature `graphql`, and so without another member: a pull request
+# runs it when it touches the crate, or the root manifest, which has the crate's lints and the
+# versions that it is built with.
 
 on:
   push:
