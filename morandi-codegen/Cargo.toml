@@ -14,8 +14,8 @@ morandi-compiler = { workspace = true, features = ["std", "graphql", "graphqlx"]
 # The decoder of a string literal that morandi keeps as written.
 morandi-lexer = { workspace = true, features = ["std"] }
 tokora = { workspace = true }
-# 0.1.5 is the first release with `Family::ALL_WORDS`.
-vitrina-codegen = "0.1.5"
+# 0.1.6 emits `TakeDefault` for generic `take_*` methods (0.1.5 added `Family::ALL_WORDS`).
+vitrina-codegen = "0.1.6"
 syn = { version = "3", features = ["full", "extra-traits", "visit", "visit-mut"] }
 quote = "1"
 proc-macro2 = "1"
@@ -28,7 +28,7 @@ ra-ap-rustc_lexer = "=0.174.0"
 rustc-literal-escaper = "=0.0.8"
 # `is_nfc`, the check of rustc 1.100.1's NFC normalization of identifiers. Its manifest declares
 # `rust-version = "1.36"`, and its one dependency, `tinyvec` 1, declares 1.47 in its README: both are
-# below the workspace's 1.95.
+# below the workspace's 1.100.
 unicode-normalization = "=0.1.26"
 
 [lints]
