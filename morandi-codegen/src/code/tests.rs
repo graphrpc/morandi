@@ -61,9 +61,9 @@ fn three_codes_are_warnings() {
 
 #[test]
 fn all_lists_every_variant_once() {
-  assert_eq!(DiagnosticKind::ALL.len(), 14);
+  assert_eq!(DiagnosticKind::ALL.len(), 15);
   let distinct: BTreeSet<DiagnosticKind> = DiagnosticKind::ALL.iter().copied().collect();
-  assert_eq!(distinct.len(), 14);
+  assert_eq!(distinct.len(), 15);
   // Declaration order, which the derived `Ord` follows.
   assert!(DiagnosticKind::ALL.windows(2).all(|pair| pair[0] < pair[1]));
 }

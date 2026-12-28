@@ -4,6 +4,7 @@ Unsupported morandi::codegen::unsupported error
 UnmappedType morandi::codegen::unmapped-type error
 InvalidRustType morandi::codegen::invalid-rust-type error
 RustMisuse morandi::codegen::rust-misuse error
+ResolveMisuse morandi::codegen::resolve-misuse error
 FactConflict morandi::codegen::fact-conflict error
 NameCollision morandi::codegen::name-collision error
 MethodDropped morandi::codegen::method-dropped warning

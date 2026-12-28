@@ -1,0 +1,19 @@
+type Query {
+  "The `One` of this number."
+  one(of: Int!): One
+}
+
+interface Kept {
+  kept: Int
+  level(first: Int! = 3): [One!]!
+}
+
+type One implements Kept {
+  kept: Int
+  now: Int @resolve(now: true)
+  level(first: Int! = 3): [One!]! @rust(name: "ones")
+}
+
+type Unreached {
+  dust: Int! @resolve
+}
