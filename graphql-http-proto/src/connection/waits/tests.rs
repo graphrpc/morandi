@@ -6,10 +6,16 @@ use crate::Instant;
 #[test]
 fn a_window_asks_for_the_rate_and_no_more() {
   let rate = NonZeroU32::new(1_024).unwrap();
-  assert!(keeps_up(30_720, rate, 30_000));
-  assert!(!keeps_up(30_719, rate, 30_000));
-  assert!(keeps_up(u64::MAX, rate, 30_000));
+  let thirty_seconds = Duration::from_secs(30).as_nanos();
+  assert!(keeps_up(30_720, rate, thirty_seconds));
+  assert!(!keeps_up(30_719, rate, thirty_seconds));
+  assert!(keeps_up(u64::MAX, rate, thirty_seconds));
   assert!(!keeps_up(u64::MAX, NonZeroU32::MAX, u128::MAX));
+
+  let half_ms = Duration::from_micros(500).as_nanos();
+  assert!(!keeps_up(0, rate, half_ms));
+  assert!(keeps_up(1, rate, half_ms));
+  assert!(!keeps_up(0, NonZeroU32::MIN, 1));
 }
 
 #[test]

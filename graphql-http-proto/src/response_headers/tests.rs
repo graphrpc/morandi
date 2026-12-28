@@ -94,20 +94,29 @@ fn an_empty_rule_for_caches_is_none() {
 #[test]
 fn a_rule_for_caches_is_withheld() {
   let line = |name: &str| -> Line { (Box::from(name), Box::from(&b"1"[..])) };
-  for (names, has_errors, left) in [
+  for (names, has_errors, expected_withheld, left) in [
     (
       &["Cache-Control", "X"][..],
       false,
+      false,
       &["Cache-Control", "X"][..],
     ),
-    (&["Cache-Control", "X", "cache-control"], true, &["X"]),
-    (&["CACHE-CONTROL", "set-cookie"], false, &["set-cookie"]),
-    (&["Set-Cookie", "X"], true, &["Set-Cookie", "X"]),
-    (&[], true, &[]),
+    (&["Cache-Control", "X", "cache-control"], true, true, &["X"]),
+    (
+      &["CACHE-CONTROL", "set-cookie"],
+      false,
+      true,
+      &["set-cookie"],
+    ),
+    (&["Set-Cookie", "X"], false, true, &["Set-Cookie", "X"]),
+    (&["Set-Cookie", "X"], true, true, &["Set-Cookie", "X"]),
+    (&["X"], true, true, &["X"]),
+    (&[], true, true, &[]),
+    (&[], false, false, &[]),
   ] {
     let mut lines: Vec<Line> = names.iter().copied().map(line).collect();
     let withheld = withhold_cache_control(&mut lines, has_errors);
-    assert_eq!(withheld, left.len() < names.len());
+    assert_eq!(withheld, expected_withheld, "{names:?} {has_errors}");
     let names: Vec<&str> = lines.iter().map(|(name, _)| &**name).collect();
     assert_eq!(names, left);
   }

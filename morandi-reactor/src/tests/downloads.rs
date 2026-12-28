@@ -159,6 +159,54 @@ async fn a_source_that_panics() {
   assert_eq!(site_at_read.office.book().dropped, ["source"]);
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_download_future_drop_panic_is_contained() {
+  let opens = |source| Opens {
+    source,
+    ..pulled(&octets(10, 100))
+  };
+  for source in [OpensAs::OpenDropPanics, OpensAs::OpenPollAndDropPanics] {
+    let site = site(opens(source));
+    let client = site.enter();
+    client.send(GET);
+    pass(5).await;
+    let (head, _) = received(&client);
+    assert!(head.starts_with("HTTP/1.1 500 "), "{head}");
+    assert!(!head.contains("secret"), "{head}");
+  }
+
+  for source in [OpensAs::ReadDropPanics, OpensAs::ReadPollAndDropPanics] {
+    let site = site(opens(source));
+    let client = site.enter();
+    client.send(GET);
+    pass(5).await;
+    let (head, body) = received(&client);
+    assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{head}");
+    assert!(body.is_empty());
+    assert!(client.is_dropped());
+    assert_eq!(site.office.book().dropped, ["source"]);
+  }
+
+  for (source, drop_key) in [
+    (OpensAs::OpenPendingDropPanics, "download_open"),
+    (OpensAs::ReadPendingDropPanics, "download_read"),
+    (OpensAs::SourceDropPanics, "source"),
+  ] {
+    let site = site(opens(source));
+    let client = site.enter();
+    client.send(GET);
+    pass(5).await;
+    client.pipe().reset();
+    pass(1).await;
+    assert_eq!(site.closed(), 1);
+    assert!(
+      site.office.book().dropped.iter().any(|key| key == drop_key),
+      "expected {drop_key} in {:?}",
+      site.office.book().dropped
+    );
+  }
+}
+
 fn never() -> Opens {
   Opens {
     source: OpensAs::Never,
@@ -338,5 +386,161 @@ fn a_stuck_file_holds_the_place() {
     served.send(&post("{ hello }"));
     pass(5).await;
     assert!(served.text().starts_with("HTTP/1.1 200 OK\r\n"));
+  });
+}
+
+/// Server shutdown waits until a queued positioned file read releases its file handle and buffer.
+#[test]
+fn shutdown_waits_for_queued_splice_read() {
+  use core::time::Duration;
+  use std::{fs::OpenOptions, path::PathBuf};
+
+  use futures_channel::oneshot;
+  use futures_util::future::ready;
+  use tokio::{
+    io::{AsyncReadExt as _, AsyncWriteExt as _},
+    net::{TcpListener, TcpStream},
+    time::{sleep, timeout},
+  };
+
+  use super::schema::schemas;
+  use crate::{
+    ConnectionId, Download, DownloadError, DownloadRequest, DownloadSource, Representation, Server,
+    shutdown,
+  };
+
+  struct LockedSplice {
+    office: Office,
+    path: PathBuf,
+    len: u64,
+  }
+
+  impl AsyncHandler<TestApp> for LockedSplice {
+    fn begin(&self, cx: &RequestContext<TestApp>, uploads: &Uploads) -> (TestSpace, TestValue) {
+      self.office.begin(cx, uploads)
+    }
+
+    fn field(&self, cx: &mut Cx<'_>, field: &Field<'_>) -> Answer<TestValue> {
+      self.office.field(cx, field)
+    }
+
+    fn source(
+      &self,
+      cx: &mut Cx<'_>,
+      field: &SourceField<'_, 'static, Bytes, TestValue, Owned<Bytes>>,
+    ) -> SourceAnswer<TestValue> {
+      self.office.source(cx, field)
+    }
+
+    fn authenticate(
+      &self,
+      request: AuthRequest,
+    ) -> BoxFuture<'static, Result<Authorized<Member>, Denial>> {
+      self.office.authenticate(request)
+    }
+
+    fn open_download(
+      &self,
+      _: ConnectionId,
+      _: DownloadRequest<TestApp>,
+    ) -> BoxFuture<'static, Result<Download, DownloadError>> {
+      let path = self.path.clone();
+      let len = self.len;
+      Box::pin(ready(
+        std::fs::File::open(&path)
+          .and_then(|file| {
+            file.lock_shared()?;
+            Ok(Download::new(
+              Representation::new("application/octet-stream", Body::splice(len)),
+              DownloadSource::File(file),
+            ))
+          })
+          .map_err(|_| DownloadError::Failed),
+      ))
+    }
+  }
+
+  let runtime = tokio::runtime::Builder::new_multi_thread()
+    .worker_threads(2)
+    .max_blocking_threads(1)
+    .enable_all()
+    .build()
+    .unwrap();
+  runtime.block_on(async {
+    let place = Place::new();
+    let path = place.path().join("payload.bin");
+    fs::write(&path, vec![b'z'; 4_096]).unwrap();
+
+    let machine = options().with_max_uploads(0);
+    let options = crate::Options::new()
+      .with_machine(machine)
+      .resolve()
+      .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = Server::new(
+      options,
+      schemas(),
+      LockedSplice {
+        office: Office::default(),
+        path: path.clone(),
+        len: 4_096,
+      },
+    );
+    let (trigger, shutdown_rx) = shutdown();
+    let mut serves = tokio::spawn(server.serve(
+      agnostic_net::tokio::TcpListener::from(listener),
+      shutdown_rx,
+    ));
+
+    let (started_tx, started_rx) = oneshot::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let blocker = tokio::task::spawn_blocking(move || {
+      let _ = started_tx.send(());
+      let _ = release_rx.recv();
+    });
+    started_rx.await.unwrap();
+
+    let mut client = TcpStream::connect(addr).await.unwrap();
+    client.write_all(GET.as_bytes()).await.unwrap();
+
+    let mut head = Vec::new();
+    timeout(Duration::from_secs(5), async {
+      while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+        head.push(client.read_u8().await.unwrap());
+      }
+    })
+    .await
+    .expect("download head");
+    assert!(String::from_utf8_lossy(&head).starts_with("HTTP/1.1 200 OK\r\n"));
+    sleep(Duration::from_millis(50)).await;
+
+    // Trigger immediate shutdown: `serve` must not return while the queued splice job holds `File`.
+    trigger.trigger(Duration::ZERO);
+    assert!(
+      timeout(Duration::from_millis(100), &mut serves)
+        .await
+        .is_err(),
+      "serve returned while queued splice read still held its file"
+    );
+
+    let _ = release_tx.send(());
+    blocker.await.unwrap();
+    timeout(Duration::from_secs(5), serves)
+      .await
+      .expect("serve finishes once blocking pool unblocks")
+      .unwrap()
+      .unwrap();
+
+    // The download `File` and its shared lock must already be released when `serve` returns.
+    let probe = OpenOptions::new()
+      .read(true)
+      .write(true)
+      .open(&path)
+      .unwrap();
+    probe
+      .try_lock()
+      .expect("file lock must already be released after serve returns");
+    let _ = probe.unlock();
   });
 }

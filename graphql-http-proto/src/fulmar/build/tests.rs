@@ -56,13 +56,13 @@ fn protos_h1_applies_body_and_chunk_framing_limits() {
 }
 
 #[test]
-fn a_keepalive_of_zero_is_none() {
+fn websocket_proto_leaves_keepalive_to_connection() {
   let deadline = |interval| {
     let protos = Protos::new(&Options::new().with_ws_keepalive(interval));
     protos.ws(&Negotiated::none(), START).poll_timeout()
   };
   let minute = Duration::from_secs(60);
-  assert_eq!(deadline(Some(minute)), Some(Instant::from_duration(minute)));
+  assert_eq!(deadline(Some(minute)), None);
   assert_eq!(deadline(Some(Duration::ZERO)), None);
   assert_eq!(deadline(None), None);
 }

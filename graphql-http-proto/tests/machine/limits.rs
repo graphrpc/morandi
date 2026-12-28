@@ -6,8 +6,8 @@ use crate::{
   app::Class,
   harness::{Event, Harness, assert_output, check, who},
   reply::{
-    ACCEPT_G, CLOSE, G, JSON, NO_BODY, VARY, asks_for, hello, one_error, post, reply, request,
-    statuses,
+    ACCEPT_G, CLOSE, G, JSON, NO_BODY, NO_STORE, VARY, asks_for, hello, one_error, post, reply,
+    request, statuses,
   },
 };
 
@@ -49,7 +49,7 @@ fn a_result_has_a_limit() {
   let harness = result(16_777_198);
   assert_output(
     &harness,
-    &reply("500 Internal Server Error", &[NO_BODY, VARY], ""),
+    &reply("500 Internal Server Error", &[NO_STORE, NO_BODY, VARY], ""),
     "one octet too many",
   );
   assert_eq!(harness.ended()[0].1, EndReason::Failed);

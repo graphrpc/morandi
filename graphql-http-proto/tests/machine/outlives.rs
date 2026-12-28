@@ -10,7 +10,9 @@ use crate::{
   app::{Class, TestValue},
   downloads,
   harness::{Ack, Event, Frame, Harness, closes, subscribe, who, who_until, ws_frame, ws_text},
-  reply::{CLOSE, G, JSON, NO_BODY, VARY, asks_for, post, post_hello, reply, request, statuses},
+  reply::{
+    CLOSE, G, JSON, NO_BODY, NO_STORE, VARY, asks_for, post, post_hello, reply, request, statuses,
+  },
 };
 
 const WRITE: &str = "mutation { write(v: 1) }";
@@ -90,7 +92,11 @@ fn assert_over(harness: &Harness, expected: &[EndReason]) {
 
 /// The answer to a request whose operation had its time.
 fn unanswered() -> String {
-  reply("500 Internal Server Error", &[NO_BODY, VARY, CLOSE], "")
+  reply(
+    "500 Internal Server Error",
+    &[NO_STORE, NO_BODY, VARY, CLOSE],
+    "",
+  )
 }
 
 fn forbidden() -> String {
@@ -416,7 +422,7 @@ fn a_half_closed_client_has_thirty_seconds() {
     harness.feed(post_hello().as_bytes());
     harness.eof();
     harness.advance(30_000);
-    let kept = reply("500 Internal Server Error", &[NO_BODY, VARY], "");
+    let kept = reply("500 Internal Server Error", &[NO_STORE, NO_BODY, VARY], "");
     assert_eq!(harness.take_output(), kept);
     assert_eq!(harness.questions(), 1);
     harness.authenticate(who(Class::Operator));

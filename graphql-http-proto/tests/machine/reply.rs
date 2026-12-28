@@ -8,6 +8,7 @@ use crate::harness::{Event, Harness, Seen, check};
 const DATE: &str = "Date: Tue, 14 Nov 2023 22:13:20 GMT";
 
 pub const NO_BODY: &str = "Content-Length: 0";
+pub const NO_STORE: &str = "Cache-Control: no-store";
 pub const VARY: &str = "Vary: Origin, Accept";
 pub const VARY_DOWNLOAD: &str = "Vary: Origin";
 pub const CLOSE: &str = "Connection: close";
@@ -128,7 +129,13 @@ pub fn post_hello() -> String {
 /// result, and hands out that body.
 pub fn one_error(output: &str, status: &str, media: &str) -> String {
   let (_, body) = output.split_once("\r\n\r\n").expect("a reply has a head");
-  assert_eq!(output, json(status, media, body));
+  let expected = if media.starts_with(NO_STORE) {
+    json(status, media, body)
+  } else {
+    let length = format!("Content-Length: {}", body.len());
+    reply(status, &[NO_STORE, media, &length, VARY], body)
+  };
+  assert_eq!(output, expected);
   assert!(body.starts_with(r#"{"errors":[{"message":""#), "{body}");
   assert_eq!(body.matches(r#""message":"#).count(), 1, "{body}");
   assert!(!body.contains(r#""data""#), "{body}");

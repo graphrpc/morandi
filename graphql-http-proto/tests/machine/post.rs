@@ -6,8 +6,8 @@ use crate::{
   app::Class,
   harness::{Harness, Seen, check, who},
   reply::{
-    G, J, JSON, NO_BODY, VARY, asks_for, hello, json, one_error, post, post_hello, reply, request,
-    statuses,
+    G, J, JSON, NO_BODY, NO_STORE, VARY, asks_for, hello, one_error, post, post_hello, reply,
+    request, statuses,
   },
 };
 
@@ -138,6 +138,11 @@ fn a_subscription_needs_a_stream() {
 
 #[test]
 fn a_field_that_fails_is_a_result() {
+  let body = concat!(
+    r#"{"errors":[{"message":"no","locations":[{"line":1,"column":3}],"path":["slow"]}],"#,
+    r#""data":{"slow":null}}"#
+  );
+  let length = format!("Content-Length: {}", body.len());
   check(
     Options::new,
     |harness| {
@@ -145,14 +150,7 @@ fn a_field_that_fails_is_a_result() {
       harness.authenticate(who(Class::Operator));
       harness.fail("slow", "no");
     },
-    &json(
-      "200 OK",
-      G,
-      concat!(
-        r#"{"errors":[{"message":"no","locations":[{"line":1,"column":3}],"path":["slow"]}],"#,
-        r#""data":{"slow":null}}"#
-      ),
-    ),
+    &reply("200 OK", &[NO_STORE, G, &length, VARY], body),
   );
 }
 
@@ -166,6 +164,6 @@ fn a_foreign_class_is_500() {
       assert_eq!(harness.transport(), TransportState::Open);
       assert_eq!(harness.begun(), 0);
     },
-    &reply("500 Internal Server Error", &[NO_BODY, VARY], ""),
+    &reply("500 Internal Server Error", &[NO_STORE, NO_BODY, VARY], ""),
   );
 }

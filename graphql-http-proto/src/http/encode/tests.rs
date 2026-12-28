@@ -53,6 +53,28 @@ fn a_large_result_gives_its_memory_back() {
   let small = octets.capacity();
   scratch.put_back(octets);
   assert_eq!(scratch.octets.capacity(), small);
+
+  // Oversized or unwritable outputs shrink the scratch buffer right away.
+  let mut scratch = Scratch::new(NonZeroU32::new(131_072).unwrap());
+  assert_eq!(fill(&mut scratch, 131_073), Written::TooLarge);
+  assert!(scratch.octets.is_empty());
+  assert!(scratch.octets.capacity() < KEPT * 2);
+
+  let written = scratch.fill(|out| {
+    for _ in 0..50_000 {
+      out.write_str("ab")?;
+    }
+    Err(Error::NonFiniteFloat)
+  });
+  assert_eq!(written, Written::Unwritable);
+  assert!(scratch.octets.is_empty());
+  assert!(scratch.octets.capacity() < KEPT * 2);
+
+  assert_eq!(fill(&mut scratch, 100_000), Written::Whole);
+  assert!(scratch.octets.capacity() >= 100_000);
+  scratch.discard();
+  assert!(scratch.octets.is_empty());
+  assert!(scratch.octets.capacity() < KEPT * 2);
 }
 
 #[test]

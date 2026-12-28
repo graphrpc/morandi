@@ -76,6 +76,7 @@ fn a_resolver_that_answers_later_adds_headers() {
     "Set-Cookie: session=1; HttpOnly",
     "set-cookie: theme=dark",
     "x-trace-id: 7",
+    NO_STORE,
   ];
   let expected = json_with("200 OK", &added, G, WRITTEN);
   assert_eq!(harness.take_output(), expected);
@@ -153,7 +154,7 @@ fn a_500_states_them() {
   let tiny = || Options::new().with_response_bytes_max(NonZeroU32::MIN);
   let output = traced(tiny, sends(post_hello(), Class::Operator));
   let failed = "500 Internal Server Error";
-  assert_eq!(output, reply(failed, &[TRACE, NO_BODY, VARY], ""));
+  assert_eq!(output, reply(failed, &[TRACE, NO_STORE, NO_BODY, VARY], ""));
 
   // Its client has closed its side, and its time is over.
   let slow = sends(post(&asks_for("{ slow }")), Class::Operator);
@@ -162,7 +163,10 @@ fn a_500_states_them() {
     harness.eof();
     harness.advance(30_000);
   });
-  assert_eq!(output, reply(failed, &[TRACE, NO_BODY, VARY, CLOSE], ""));
+  assert_eq!(
+    output,
+    reply(failed, &[TRACE, NO_STORE, NO_BODY, VARY, CLOSE], "")
+  );
 }
 
 /// The operator, whose credential expires in 5 s.
@@ -251,7 +255,7 @@ fn a_withdrawal_behind_the_result_changes_nothing() {
   harness.set_ack(Ack::Whole);
   harness.tick();
   let cookie = "Set-Cookie: session=renewed";
-  let expected = json_with("200 OK", &[cookie], G, WRITTEN);
+  let expected = json_with("200 OK", &[cookie, NO_STORE], G, WRITTEN);
   assert_eq!(harness.take_output(), expected);
 }
 
@@ -333,7 +337,7 @@ fn a_handle_adds_to_its_own_response_alone() {
   let cookie = "Set-Cookie: session=second";
   let expected = [
     json("200 OK", G, WRITTEN),
-    json_with("200 OK", &[cookie], G, WRITTEN),
+    json_with("200 OK", &[cookie, NO_STORE], G, WRITTEN),
   ];
   assert_eq!(harness.take_output(), expected.concat());
 }
@@ -415,11 +419,24 @@ fn a_rule_for_caches() {
       by_get: &[COOKIE, EXPIRES, NO_STORE],
       by_post: &[COOKIE, EXPIRES, NO_STORE],
     },
+    // Even without an application `Cache-Control`, `Set-Cookie` or field errors state `no-store`.
+    Caching {
+      adds: &[COOKIE, EXPIRES],
+      fails: false,
+      by_get: &[COOKIE, EXPIRES, NO_STORE],
+      by_post: &[COOKIE, EXPIRES, NO_STORE],
+    },
+    Caching {
+      adds: &[EXPIRES],
+      fails: true,
+      by_get: &[EXPIRES, NO_STORE],
+      by_post: &[EXPIRES, NO_STORE],
+    },
     Caching {
       adds: &[COOKIE],
       fails: true,
       by_get: &[COOKIE, NO_STORE],
-      by_post: &[COOKIE],
+      by_post: &[COOKIE, NO_STORE],
     },
     // It says nothing, so it leaves the server's word as it is.
     Caching {
@@ -459,8 +476,9 @@ fn a_rule_for_caches() {
 fn a_500_keeps_no_rule_for_caches() {
   let get = request("GET /graphql?query=%7Bhello%7D", &[]);
   for (input, adds, stated) in [
-    (&get, None, &[NO_BODY, VARY][..]),
+    (&get, None, &[NO_STORE, NO_BODY, VARY][..]),
     (&get, Some("max-age=60"), &[NO_STORE, NO_BODY, VARY]),
+    (&post_hello(), None, &[NO_STORE, NO_BODY, VARY]),
     (
       &post_hello(),
       Some("max-age=60"),
@@ -604,6 +622,12 @@ fn a_client_reads_what_was_taken_and_nothing_beside_it() {
       }
     }
     taken += expected.len();
+    if expected
+      .iter()
+      .any(|(name, _)| name.eq_ignore_ascii_case("Set-Cookie"))
+    {
+      expected.push(("Cache-Control".to_owned(), b"no-store".to_vec()));
+    }
     written(&mut harness);
     let (lines, content) = read(&harness.take_output_octets());
     // `Date` stands in front, and the type, the length and `Vary` behind.

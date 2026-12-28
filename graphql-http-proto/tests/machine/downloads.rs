@@ -688,7 +688,7 @@ fn a_source_that_lies() {
     assert_eq!(harness.transport(), TransportState::Closed, "{reads:?}");
     assert_eq!(harness.queued(), 0);
     assert_eq!(closes(&harness), 1, "{reads:?}");
-    assert_eq!(statuses(&harness), [200], "{reads:?}");
+    assert!(statuses(&harness).is_empty(), "{reads:?}");
   }
   // A body without a length is cut before its last chunk.
   let mut script = unknown_length();
@@ -697,6 +697,8 @@ fn a_source_that_lies() {
   let harness = serve(options(), Ack::Whole, input.as_bytes(), &[], &[Ok(script)]);
   assert!(!harness.output().ends_with(b"0\r\n\r\n"));
   assert_eq!(harness.transport(), TransportState::Closed);
+  assert_eq!(closes(&harness), 1);
+  assert!(statuses(&harness).is_empty());
 }
 
 #[test]

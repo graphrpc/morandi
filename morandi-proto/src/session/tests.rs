@@ -5075,3 +5075,339 @@ fn cancel_after_poll_resolve_unwind_emits_ended_and_frees_slot_and_key() {
   assert_eq!(reused.index(), op.index());
   assert_ne!(reused, op);
 }
+
+#[test]
+fn drop_panic_in_cancel_and_finish_still_queues_ended() {
+  use std::panic::{AssertUnwindSafe, catch_unwind};
+
+  struct PanicContext(bool);
+
+  impl Drop for PanicContext {
+    fn drop(&mut self) {
+      if self.0 {
+        panic!("context drop panicked");
+      }
+    }
+  }
+
+  let schema = build_schema("type Query { a: String }");
+  let vars = read_json("{}", DEFAULT_MAX_DEPTH).expect("valid JSON");
+  let vars_root = vars.root();
+
+  // 1. `Session::cancel` queues `SessionAction::Ended` and releases slot/key before dropping state.
+  {
+    let mut session: Session<&'static str, TestSpace, PanicContext> =
+      Session::new(SessionLimits::new(1));
+    let op = session.reserve(Some(b"k1")).expect("reserve slot");
+    let req = OpRequest::new(
+      build_holder(&schema, "{ a }"),
+      None,
+      &vars_root,
+      TestSpace::default(),
+      Val::Null,
+      PanicContext(true),
+      OperationKinds::QUERY,
+      None,
+      Limits::default(),
+    );
+    session.open(op, req).expect("open operation");
+    assert_eq!(session.live(), 1);
+
+    let unwind = catch_unwind(AssertUnwindSafe(|| {
+      session.cancel(op);
+    }));
+    assert!(unwind.is_err());
+
+    assert_eq!(session.live(), 0);
+    assert_eq!(drain_actions(&mut session), vec![SessionAction::Ended(op)]);
+    let reused = session
+      .reserve(Some(b"k1"))
+      .expect("slot and key freed despite context drop panic");
+    assert_eq!(reused.index(), op.index());
+  }
+
+  // 2. `finish_open_op` on `Output::Complete` queues `SessionAction::Ended` before dropping state.
+  {
+    let mut session: Session<&'static str, TestSpace, PanicContext> =
+      Session::new(SessionLimits::new(1));
+    let op = session.reserve(Some(b"k2")).expect("reserve slot");
+    let req = OpRequest::new(
+      build_holder(&schema, "{ __typename }"),
+      None,
+      &vars_root,
+      TestSpace::default(),
+      Val::Null,
+      PanicContext(true),
+      OperationKinds::QUERY,
+      None,
+      Limits::default(),
+    );
+    session.open(op, req).expect("open __typename query");
+
+    let unwind = catch_unwind(AssertUnwindSafe(|| {
+      session.poll_output(&mut |_op, _out| Flow::Continue);
+    }));
+    assert!(unwind.is_err());
+
+    assert_eq!(session.live(), 0);
+    assert_eq!(drain_actions(&mut session), vec![SessionAction::Ended(op)]);
+    let reused = session
+      .reserve(Some(b"k2"))
+      .expect("slot and key freed despite context drop panic in finish_open_op");
+    assert_eq!(reused.index(), op.index());
+  }
+}
+
+#[test]
+fn poll_output_visitor_panic_cancels_and_releases_operation_once() {
+  use std::panic::{AssertUnwindSafe, catch_unwind};
+
+  let schema = build_schema("type Query { a: String } type Subscription { ticks: Int }");
+  let vars = read_json("{}", DEFAULT_MAX_DEPTH).expect("valid JSON");
+  let vars_root = vars.root();
+
+  // 1. Visitor panics on `Output::Next` for an executing query.
+  {
+    let mut session: Session<&'static str, TestSpace, ()> = Session::new(SessionLimits::new(1));
+    let op = session.reserve(Some(b"q1")).expect("reserve sole slot");
+    let req = OpRequest::new(
+      build_holder(&schema, "{ __typename }"),
+      None,
+      &vars_root,
+      TestSpace::default(),
+      Val::Null,
+      (),
+      OperationKinds::QUERY,
+      None,
+      Limits::default(),
+    );
+    session.open(op, req).expect("open __typename query");
+    assert!(session.has_ready_output());
+
+    let unwind = catch_unwind(AssertUnwindSafe(|| {
+      session.poll_output(&mut |_op, output| {
+        if matches!(output, Output::Next(_)) {
+          panic!("visitor panicked on Next");
+        }
+        Flow::Continue
+      });
+    }));
+    assert!(unwind.is_err());
+
+    assert_eq!(session.live(), 0);
+    assert!(!session.has_ready_work());
+    assert!(!session.has_ready_output());
+    assert_eq!(drain_actions(&mut session), vec![SessionAction::Ended(op)]);
+    // A defensive follow-up cancel must not emit a duplicate `Ended`.
+    session.cancel(op);
+    assert!(drain_actions(&mut session).is_empty());
+    let reused = session
+      .reserve(Some(b"q1"))
+      .expect("slot and key reusable after visitor panic");
+    assert_eq!(reused.index(), op.index());
+  }
+
+  // 2. Visitor panics on `Output::Complete`.
+  {
+    let mut session: Session<&'static str, TestSpace, ()> = Session::new(SessionLimits::new(1));
+    let op = session.reserve(Some(b"q2")).expect("reserve sole slot");
+    let req = OpRequest::new(
+      build_holder(&schema, "{ __typename }"),
+      None,
+      &vars_root,
+      TestSpace::default(),
+      Val::Null,
+      (),
+      OperationKinds::QUERY,
+      None,
+      Limits::default(),
+    );
+    session.open(op, req).expect("open __typename query");
+
+    let unwind = catch_unwind(AssertUnwindSafe(|| {
+      session.poll_output(&mut |_op, output| {
+        if matches!(output, Output::Complete) {
+          panic!("visitor panicked on Complete");
+        }
+        Flow::Continue
+      });
+    }));
+    assert!(unwind.is_err());
+
+    assert_eq!(session.live(), 0);
+    assert_eq!(drain_actions(&mut session), vec![SessionAction::Ended(op)]);
+    assert!(session.reserve(Some(b"q2")).is_ok());
+  }
+
+  // 3. Visitor panics on `Output::Next` for a streaming subscription.
+  {
+    struct OpenSync;
+    impl Resolve<'static, &'static str, TestSpace, (), Owned<&'static str>> for OpenSync {
+      fn field(
+        &mut self,
+        _: &mut FieldCx<'_, &'static str, TestSpace, ()>,
+        _: &FieldRequest<'_, 'static, &'static str, Val, Owned<&'static str>>,
+      ) -> Resolution<Val> {
+        Resolution::Value(Val::Int(42))
+      }
+
+      fn source(
+        &mut self,
+        _: &mut FieldCx<'_, &'static str, TestSpace, ()>,
+        _: &SourceField<'_, 'static, &'static str, Val, Owned<&'static str>>,
+      ) -> Resolution<()> {
+        Resolution::Value(())
+      }
+    }
+
+    let mut session: Session<&'static str, TestSpace, ()> = Session::new(SessionLimits::new(1));
+    let op = session.reserve(Some(b"sub1")).expect("reserve sole slot");
+    let req = OpRequest::new(
+      build_holder(&schema, "subscription { ticks }"),
+      None,
+      &vars_root,
+      TestSpace::default(),
+      Val::Obj(Vec::new()),
+      (),
+      OperationKinds::SUBSCRIPTION,
+      None,
+      Limits::default(),
+    );
+    session.open(op, req).expect("open subscription");
+    assert_eq!(session.poll_resolve(&mut OpenSync, 4), 1);
+    assert_eq!(
+      drain_actions(&mut session),
+      vec![SessionAction::SourceDemand(op)]
+    );
+
+    session.handle_source_event(op, Val::Int(42));
+    assert_eq!(session.poll_resolve(&mut OpenSync, 4), 1);
+    assert!(session.has_ready_output());
+
+    let unwind = catch_unwind(AssertUnwindSafe(|| {
+      session.poll_output(&mut |_op, output| {
+        if matches!(output, Output::Next(_)) {
+          panic!("visitor panicked on subscription Next");
+        }
+        Flow::Continue
+      });
+    }));
+    assert!(unwind.is_err());
+
+    assert_eq!(session.live(), 0);
+    assert!(!session.has_ready_work());
+    assert!(!session.has_ready_output());
+    assert_eq!(drain_actions(&mut session), vec![SessionAction::Ended(op)]);
+    assert!(session.reserve(Some(b"sub1")).is_ok());
+  }
+
+  // 4. Visitor panics on `Output::Failed`.
+  {
+    struct FailSync;
+    impl Resolve<'static, &'static str, TestSpace, (), Owned<&'static str>> for FailSync {
+      fn field(
+        &mut self,
+        _: &mut FieldCx<'_, &'static str, TestSpace, ()>,
+        _: &FieldRequest<'_, 'static, &'static str, Val, Owned<&'static str>>,
+      ) -> Resolution<Val> {
+        Resolution::Value(Val::Null)
+      }
+
+      fn source(
+        &mut self,
+        _: &mut FieldCx<'_, &'static str, TestSpace, ()>,
+        _: &SourceField<'_, 'static, &'static str, Val, Owned<&'static str>>,
+      ) -> Resolution<()> {
+        Resolution::Error(FieldError::new("denied"))
+      }
+    }
+
+    let mut session: Session<&'static str, TestSpace, ()> = Session::new(SessionLimits::new(1));
+    let op = session.reserve(Some(b"sub2")).expect("reserve sole slot");
+    let req = OpRequest::new(
+      build_holder(&schema, "subscription { ticks }"),
+      None,
+      &vars_root,
+      TestSpace::default(),
+      Val::Obj(Vec::new()),
+      (),
+      OperationKinds::SUBSCRIPTION,
+      None,
+      Limits::default(),
+    );
+    session.open(op, req).expect("open subscription");
+    assert_eq!(session.poll_resolve(&mut FailSync, 4), 1);
+    assert!(session.has_ready_output());
+
+    let unwind = catch_unwind(AssertUnwindSafe(|| {
+      session.poll_output(&mut |_op, output| {
+        if matches!(output, Output::Failed(_)) {
+          panic!("visitor panicked on Failed");
+        }
+        Flow::Continue
+      });
+    }));
+    assert!(unwind.is_err());
+
+    assert_eq!(session.live(), 0);
+    assert_eq!(drain_actions(&mut session), vec![SessionAction::Ended(op)]);
+    assert!(session.reserve(Some(b"sub2")).is_ok());
+  }
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn poll_output_visitor_panic_contains_panicking_context_drop() {
+  use std::{
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::{Arc, Mutex},
+  };
+
+  struct PoisonedContext(Arc<Mutex<()>>);
+
+  impl Drop for PoisonedContext {
+    fn drop(&mut self) {
+      let _guard = self.0.lock().unwrap();
+    }
+  }
+
+  let schema = build_schema("type Query { a: String }");
+  let vars = read_json("{}", DEFAULT_MAX_DEPTH).expect("valid JSON");
+  let vars_root = vars.root();
+
+  let lock = Arc::new(Mutex::new(()));
+  let mut session: Session<&'static str, TestSpace, PoisonedContext> =
+    Session::new(SessionLimits::new(1));
+  let op = session
+    .reserve(Some(b"q-poison"))
+    .expect("reserve sole slot");
+  let req = OpRequest::new(
+    build_holder(&schema, "{ __typename }"),
+    None,
+    &vars_root,
+    TestSpace::default(),
+    Val::Null,
+    PoisonedContext(Arc::clone(&lock)),
+    OperationKinds::QUERY,
+    None,
+    Limits::default(),
+  );
+  session.open(op, req).expect("open __typename query");
+
+  let unwind = catch_unwind(AssertUnwindSafe(|| {
+    session.poll_output(&mut |_op, _output| {
+      let _guard = lock.lock().unwrap();
+      panic!("visitor panicked while holding mutex");
+    });
+  }));
+  assert!(unwind.is_err());
+
+  assert_eq!(session.live(), 0);
+  assert!(!session.has_ready_work());
+  assert!(!session.has_ready_output());
+  assert_eq!(drain_actions(&mut session), vec![SessionAction::Ended(op)]);
+  let reused = session
+    .reserve(Some(b"q-poison"))
+    .expect("slot and key freed without double-panic abort");
+  assert_eq!(reused.index(), op.index());
+}

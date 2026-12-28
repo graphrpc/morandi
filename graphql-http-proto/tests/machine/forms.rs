@@ -11,8 +11,8 @@ use crate::{
   app::{Class, TestValue},
   harness::{Event, Harness, Reader, Seen, every_split, who, who_until},
   reply::{
-    ACCEPT_G, CLOSE, G, J, NO_BODY, VARY, hello, json, one_error, post_hello, reply, request,
-    statuses, undated,
+    ACCEPT_G, CLOSE, G, J, NO_BODY, NO_STORE, VARY, hello, json, one_error, post_hello, reply,
+    request, statuses, undated,
   },
 };
 
@@ -154,7 +154,9 @@ pub fn uploaded(value: &str) -> String {
 
 /// The answer whose one field failed with `error`.
 pub fn failed(error: UploadError) -> String {
-  json("200 OK", J, &failure(error))
+  let body = failure(error);
+  let length = format!("Content-Length: {}", body.len());
+  reply("200 OK", &[NO_STORE, J, &length, VARY], &body)
 }
 
 /// The result of [`QUERY`] whose one field failed with `error`.

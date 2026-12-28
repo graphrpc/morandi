@@ -1,11 +1,13 @@
 use core::{
+  convert::Infallible,
   num::NonZeroU32,
   sync::atomic::{AtomicUsize, Ordering},
   task::{Context, Poll},
 };
-use std::{fs, fs::File};
+use std::{fs, fs::File, sync::Mutex};
 
-use futures_util::task::noop_waker_ref;
+use futures_channel::mpsc;
+use futures_util::{FutureExt as _, StreamExt as _, task::noop_waker_ref};
 
 use super::SpliceCopy;
 use crate::{
@@ -15,6 +17,10 @@ use crate::{
 };
 
 const SIZE: NonZeroU32 = NonZeroU32::new(65_536).unwrap();
+
+fn running() -> mpsc::Sender<Infallible> {
+  mpsc::channel(0).0
+}
 
 fn at_once(work: Box<dyn FnOnce() + Send>) {
   work();
@@ -46,7 +52,7 @@ fn one_read_for_many_writes() {
   }
   let place = Place::new();
   let all = octets(1, 65_536);
-  let mut copy = SpliceCopy::new(file(&place, &all), SIZE, permit(), counts);
+  let mut copy = SpliceCopy::new(file(&place, &all), SIZE, permit(), running(), counts);
   for offset in (0..all.len()).step_by(16_384) {
     let some = get(&mut copy, offset, all.len() - offset).unwrap();
     assert_eq!(some, all[offset..]);
@@ -59,7 +65,7 @@ fn each_question_names_its_octet() {
   let place = Place::new();
   let all = octets(2, 10_000);
   let small = NonZeroU32::new(1_000).unwrap();
-  let mut copy = SpliceCopy::new(file(&place, &all), small, permit(), at_once);
+  let mut copy = SpliceCopy::new(file(&place, &all), small, permit(), running(), at_once);
   let mut offset = 0;
   for taken in [1, 998, 1, 700, 1_000, 3].iter().cycle() {
     // The splice point is a part of the file, and may end before that does.
@@ -79,7 +85,7 @@ fn each_question_names_its_octet() {
 fn a_file_that_got_shorter() {
   let place = Place::new();
   let all = octets(3, 4_000);
-  let mut copy = SpliceCopy::new(file(&place, &all), SIZE, permit(), at_once);
+  let mut copy = SpliceCopy::new(file(&place, &all), SIZE, permit(), running(), at_once);
   assert_eq!(get(&mut copy, 0, 10_000).unwrap(), all);
   assert_eq!(get(&mut copy, 4_000, 6_000), Err(SpliceError::Source));
 }
@@ -93,7 +99,7 @@ fn clones_do_not_disturb_each_other() {
   let small = NonZeroU32::new(1_000).unwrap();
   let mut copies = [0, 1].map(|_| {
     let clone = file.try_clone().unwrap();
-    SpliceCopy::new(clone, small, permit(), at_once)
+    SpliceCopy::new(clone, small, permit(), running(), at_once)
   });
   let [first, second] = &mut copies;
   for step in 0..5 {
@@ -102,4 +108,24 @@ fn clones_do_not_disturb_each_other() {
     let behind = step * 1_000;
     assert_eq!(get(second, behind, 1_000).unwrap(), all[behind..ahead]);
   }
+}
+
+#[test]
+fn queued_read_holds_shutdown_guard_until_finished() {
+  static QUEUED: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
+  fn hold(work: Box<dyn FnOnce() + Send>) {
+    *QUEUED.lock().unwrap() = Some(work);
+  }
+  let place = Place::new();
+  let all = octets(5, 1_024);
+  let (guard, mut ended) = mpsc::channel(0);
+  let mut copy = SpliceCopy::new(file(&place, &all), SIZE, permit(), guard, hold);
+  let mut cx = Context::from_waker(noop_waker_ref());
+  assert!(matches!(copy.poll(&mut cx, 0, 1_024), Poll::Pending));
+  // Dropping `copy` drops its own `running` sender, leaving only the queued blocking job's clone.
+  drop(copy);
+  assert!(ended.next().now_or_never().is_none());
+  let work = QUEUED.lock().unwrap().take().expect("blocking read queued");
+  work();
+  assert_eq!(ended.next().now_or_never(), Some(None));
 }

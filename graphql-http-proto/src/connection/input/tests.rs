@@ -262,3 +262,63 @@ fn the_front_is_changed_in_place() {
   input.consume(4).unwrap();
   assert!(input.front_mut(9).is_empty());
 }
+
+#[test]
+fn compacts_before_lending_a_small_tail() {
+  let mut stream = Stream::new(65_536);
+  stream.fill_all(16_000);
+  stream.consume(15_927);
+  assert_eq!(stream.input.len(), 73);
+  stream.moved = 0;
+
+  let offered = stream.input.read_buffer(false).unwrap().len();
+  assert_eq!(offered, 16_384 - 73);
+  assert!(offered >= super::FULL_READ_MIN);
+  assert_eq!(stream.input.len(), 73);
+
+  // When `start < filled`, spare space is still lent directly without compacting.
+  let mut uncompacted = Stream::new(16_384);
+  uncompacted.fill_all(9_100);
+  uncompacted.consume(100);
+  uncompacted.moved = 0;
+  let offered = uncompacted.fill(false, 1).unwrap();
+  assert_eq!(offered, 1);
+  assert_eq!(uncompacted.moved, 0);
+}
+
+#[test]
+fn early_compaction_moves_at_most_one_octet_per_consumed() {
+  for max in [16_384_u32, 65_536_u32] {
+    let buf_len = usize::try_from(max).unwrap();
+    let mut stream = Stream::new(max);
+    stream.fill_all(buf_len);
+    stream.consume(buf_len);
+    let base_read = stream.read;
+    stream.moved = 0;
+
+    let mut state = 0x5EED_CAFE_u32;
+    let mut next = |bound: usize| {
+      state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+      (state >> 8) as usize % bound
+    };
+
+    for _ in 0..2_000 {
+      // Leave `< FULL_READ_MIN` trailing spare bytes and a smaller unread tail so compaction runs.
+      let target = buf_len - 4_000 + next(3_900);
+      let add = target.saturating_sub(stream.input.len());
+      if add > 0 {
+        assert_eq!(stream.fill(false, add), Some(add));
+      }
+      let keep = [1, 4, 73, 512, 2_048, 4_096][next(6)].min(stream.input.len());
+      stream.consume(stream.input.len() - keep);
+      assert_eq!(stream.fill(false, 1), Some(1));
+      let consumed = stream.read - base_read;
+      assert!(
+        stream.moved <= consumed,
+        "max={max}: moved {} octets for {consumed} consumed",
+        stream.moved
+      );
+    }
+    assert!(stream.moved > 0, "max={max}: expected compaction to run");
+  }
+}

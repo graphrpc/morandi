@@ -156,7 +156,7 @@ fn is_cut(harness: &Harness) {
   assert_eq!(harness.transport(), TransportState::Closed);
   assert_eq!(harness.queued(), 0);
   assert_eq!(closes(harness), 1);
-  assert_eq!(statuses(harness), [200]);
+  assert!(statuses(harness).is_empty());
 }
 
 #[test]

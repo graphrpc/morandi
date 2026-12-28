@@ -1,3 +1,4 @@
+use core::convert::Infallible;
 use std::{io, net::Ipv4Addr, path::PathBuf, sync::Arc};
 
 use bytes_1::Bytes;
@@ -17,6 +18,11 @@ pub(crate) fn spool(place: &Place, total: u64) -> Arc<Spool> {
   spool_and_released(place, total).0
 }
 
+/// A server shutdown guard for unit tests.
+pub(crate) fn running() -> mpsc::Sender<Infallible> {
+  mpsc::channel(0).0
+}
+
 /// The same, and what its readers let go of.
 pub(crate) fn spool_and_released(
   place: &Place,
@@ -27,9 +33,8 @@ pub(crate) fn spool_and_released(
     share: total,
     parent: place.path().to_owned(),
   };
-  let (running, _) = mpsc::channel(0);
   let (released, files) = mpsc::unbounded();
-  let spool = Spool::create(&options, released, running).unwrap();
+  let spool = Spool::create(&options, released).unwrap();
   (Arc::new(spool), files)
 }
 
@@ -79,7 +84,7 @@ fn two_connections_one_share() {
     panic!("two were asked for");
   };
   let mut connections =
-    [0, 1].map(|number| Spools::new(Some(Arc::clone(&spool)), permit(), number));
+    [0, 1].map(|number| Spools::new(Some(Arc::clone(&spool)), permit(), running(), number));
   for spools in &mut connections {
     spools.open(part, b"share");
     told.push(spools.write(part, 0, Bytes::from_static(b"sixsix")));
@@ -112,7 +117,7 @@ fn the_directory_goes_with_the_last_file() {
   let spool = spool(&place, 10);
   assert_eq!(place.directories(), [spool.directory().to_owned()]);
   let part = parts(1)[0];
-  let mut spools = Spools::new(Some(Arc::clone(&spool)), permit(), 0);
+  let mut spools = Spools::new(Some(Arc::clone(&spool)), permit(), running(), 0);
   spools.open(part, b"share");
   spools.write(part, 0, Bytes::from_static(b"six")).unwrap();
   work(&spools.job().unwrap(), |_, _| {});

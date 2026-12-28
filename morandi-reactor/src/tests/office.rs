@@ -137,8 +137,22 @@ pub(crate) enum OpensAs {
   File(PathBuf),
   /// Nothing: the opening panics.
   Panics,
-  /// A source whose first read panics.
+  /// Opening resolves, then the opening future panics in `Drop`.
+  OpenDropPanics,
+  /// Opening panics in both `poll` and `Drop`.
+  OpenPollAndDropPanics,
+  /// Opening waits forever and panics in `Drop` when cancelled.
+  OpenPendingDropPanics,
+  /// A source whose first read panics in the call.
   PanicsAtRead,
+  /// A source whose read future resolves and then panics in `Drop`.
+  ReadDropPanics,
+  /// A source whose read future panics in both `poll` and `Drop`.
+  ReadPollAndDropPanics,
+  /// A source whose read future waits forever and panics in `Drop` when cancelled.
+  ReadPendingDropPanics,
+  /// A source whose own `Drop` panics when released, with a pending read.
+  SourceDropPanics,
   /// A source that never answers a read.
   Never,
 }
@@ -146,7 +160,16 @@ pub(crate) enum OpensAs {
 /// A source of the application's. Its drop is noted as `source`.
 struct Pulls {
   source: OpensAs,
+  office: Office,
   _guard: Guard,
+}
+
+impl Drop for Pulls {
+  fn drop(&mut self) {
+    if matches!(self.source, OpensAs::SourceDropPanics) {
+      panic!("a secret in pull source drop");
+    }
+  }
 }
 
 impl PullSource for Pulls {
@@ -159,6 +182,39 @@ impl PullSource for Pulls {
         Box::pin(ready(Ok(Bytes::copy_from_slice(&octets[from..until]))))
       }
       OpensAs::PanicsAtRead => panic!("a read that panics in the call"),
+      OpensAs::ReadDropPanics => Box::pin(DropPanics {
+        value: Some(Ok(Bytes::from_static(b"ok"))),
+        poll_text: None,
+        drop_text: "a secret in read future drop",
+      }),
+      OpensAs::ReadPollAndDropPanics => Box::pin(DropPanics {
+        value: Some(Ok(Bytes::from_static(b"ok"))),
+        poll_text: Some("a secret in read future poll"),
+        drop_text: "a secret in read future drop",
+      }),
+      OpensAs::ReadPendingDropPanics => {
+        let (sender, receiver) = oneshot::channel();
+        Box::pin(PendingDropPanics {
+          office: self.office.clone(),
+          key: "download_read".to_owned(),
+          sender: Some(sender),
+          _receiver: receiver,
+          drop_text: "a secret in cancelled read future drop",
+          _output: core::marker::PhantomData,
+        })
+      }
+      OpensAs::SourceDropPanics => {
+        let (sender, receiver) = oneshot::channel();
+        self
+          .office
+          .book()
+          .waiting
+          .insert("download_source".to_owned(), sender);
+        Box::pin(async move {
+          let _ = receiver.await;
+          Ok(Bytes::new())
+        })
+      }
       _ => Box::pin(pending()),
     }
   }
@@ -661,6 +717,39 @@ impl AsyncHandler<TestApp> for Office {
     };
     let gate = opens.waits.then(|| self.held(format!("open{who}")));
     let office = self.clone();
+    match opens.source {
+      OpensAs::OpenDropPanics | OpensAs::OpenPollAndDropPanics => {
+        let poll_text = matches!(opens.source, OpensAs::OpenPollAndDropPanics)
+          .then_some("a secret in open future poll");
+        let representation = Representation::new("text/plain", opens.body).with_seekable(true);
+        let source = DownloadSource::Pull(Box::new(Pulls {
+          source: OpensAs::SourceDropPanics,
+          office: office.clone(),
+          _guard: Guard {
+            office,
+            key: "source".to_owned(),
+            is_given: false,
+          },
+        }));
+        return Box::pin(DropPanics {
+          value: Some(Ok(Download::new(representation, source))),
+          poll_text,
+          drop_text: "a secret in open future drop",
+        });
+      }
+      OpensAs::OpenPendingDropPanics => {
+        let (sender, receiver) = oneshot::channel();
+        return Box::pin(PendingDropPanics {
+          office,
+          key: "download_open".to_owned(),
+          sender: Some(sender),
+          _receiver: receiver,
+          drop_text: "a secret in cancelled open future drop",
+          _output: core::marker::PhantomData,
+        });
+      }
+      _ => {}
+    }
     Box::pin(async move {
       if let Some(gate) = gate {
         gate.await;
@@ -671,6 +760,7 @@ impl AsyncHandler<TestApp> for Office {
         OpensAs::File(path) => DownloadSource::File(File::open(path).unwrap()),
         source => DownloadSource::Pull(Box::new(Pulls {
           source,
+          office: office.clone(),
           _guard: Guard {
             office,
             key: "source".to_owned(),

@@ -6,6 +6,7 @@ use std::{
 };
 
 use agnostic_net::TcpStream as _;
+use graphql_http_proto::{Body, RoutePath};
 use morandi_reactor::{Options, ResponseHeaderError, Server, shutdown};
 use smol::{
   Timer,
@@ -23,16 +24,16 @@ mod office;
 #[allow(dead_code, reason = "the crate's own tests use the rest")]
 mod schema;
 
-use office::Office;
+use office::{Office, Opens, OpensAs};
 use schema::{TestApp, TestValue, schemas};
 
-/// Runs `clients` against a server, which then shuts down.
-fn serves(clients: impl AsyncFnOnce(SocketAddr, &Office)) {
+/// Runs `clients` against a server configured with `options`, which then shuts down.
+fn serves_with(options: Options, clients: impl AsyncFnOnce(SocketAddr, &Office)) {
   smol::block_on(async {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let office = Office::default();
-    let options = Options::new().resolve().unwrap();
+    let options = options.resolve().unwrap();
     let server = Server::<TestApp, Office>::new(options, schemas(), office.clone());
     let (trigger, shutdown) = shutdown();
     let listener = agnostic_net::smol::TcpListener::from(listener);
@@ -41,6 +42,11 @@ fn serves(clients: impl AsyncFnOnce(SocketAddr, &Office)) {
     trigger.trigger(Duration::from_secs(5));
     serves.await.unwrap();
   });
+}
+
+/// Runs `clients` against a server, which then shuts down.
+fn serves(clients: impl AsyncFnOnce(SocketAddr, &Office)) {
+  serves_with(Options::new(), clients);
 }
 
 /// Asks for `query`, as the last request of the connection.
@@ -177,4 +183,52 @@ fn a_cancelled_pending_subscription_drop_panic_does_not_end_the_server() {
     let text = answer(&mut second).await;
     assert!(text.ends_with(r#"{"data":{"hello":"world"}}"#), "{text}");
   });
+}
+
+#[test]
+fn a_cancelled_download_drop_panic_does_not_end_the_server() {
+  for (source, wait_key, drop_key) in [
+    (
+      OpensAs::OpenPendingDropPanics,
+      "download_open",
+      "download_open",
+    ),
+    (
+      OpensAs::ReadPendingDropPanics,
+      "download_read",
+      "download_read",
+    ),
+    (OpensAs::SourceDropPanics, "download_source", "source"),
+  ] {
+    let machine =
+      graphql_http_proto::Options::new().with_download_prefix(RoutePath::new("/files").unwrap());
+    serves_with(
+      Options::new().with_machine(machine),
+      async |address, office| {
+        office.book().downloads.insert(
+          "a".to_owned(),
+          Opens {
+            body: Body::pull(Some(100)),
+            source,
+            waits: false,
+          },
+        );
+        let mut client = TcpStream::connect(address).await.unwrap();
+        client
+          .write_all(b"GET /files/a HTTP/1.1\r\nHost: x\r\n\r\n")
+          .await
+          .unwrap();
+        until("download task is pending", || office.is_waiting(wait_key)).await;
+        reset(client);
+        until("download value was dropped", || {
+          office.book().dropped.iter().any(|key| key == drop_key)
+        })
+        .await;
+        let mut second = TcpStream::connect(address).await.unwrap();
+        ask(&mut second, "{ hello }").await;
+        let text = answer(&mut second).await;
+        assert!(text.ends_with(r#"{"data":{"hello":"world"}}"#), "{text}");
+      },
+    );
+  }
 }

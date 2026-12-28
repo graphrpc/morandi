@@ -156,6 +156,16 @@ fn entries(path: &Path) -> Vec<PathBuf> {
 
 impl Drop for Place {
   fn drop(&mut self) {
+    #[cfg(unix)]
+    {
+      use std::os::unix::fs::PermissionsExt as _;
+      if let Ok(entries) = fs::read_dir(&self.0) {
+        for entry in entries.flatten() {
+          let _ = fs::set_permissions(entry.path(), fs::Permissions::from_mode(0o700));
+        }
+      }
+      let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+    }
     let _ = fs::remove_dir_all(&self.0);
   }
 }

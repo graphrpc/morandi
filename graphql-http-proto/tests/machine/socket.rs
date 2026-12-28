@@ -213,6 +213,87 @@ fn a_quiet_socket_is_pinged() {
   harness.advance(1_000_000);
   assert!(harness.ws_frames().is_empty());
   assert_eq!(harness.next_timeout(), None);
+
+  let options = Options::new().with_ws_keepalive(None);
+  let mut harness = Harness::acked(options);
+  harness.advance(1_000_000);
+  assert!(harness.ws_frames().is_empty());
+  assert_eq!(harness.next_timeout(), None);
+}
+
+#[test]
+fn at_most_one_keepalive_ping_waits_unsent() {
+  let options = Options::new()
+    .with_transmit_high_water(NonZeroU32::MIN)
+    .with_ws_keepalive(Some(Duration::from_millis(1)))
+    .with_write_stall_timeout(Duration::ZERO)
+    .with_rate_window(Duration::ZERO);
+  let mut harness = Harness::acked(options);
+  harness.set_ack(Ack::Hold);
+
+  // The first interval queues one 2-byte ping, then keepalive disarms while it remains unsent.
+  harness.advance(1);
+  assert_eq!(harness.queued(), 2);
+  assert_eq!(harness.next_timeout(), None);
+  for _ in 0..2_000 {
+    harness.advance(1);
+  }
+  assert_eq!(harness.queued(), 2);
+  assert_eq!(harness.unwritten(), [Frame::Ping(Vec::new())]);
+
+  // Once the client drains the ping, the next keepalive interval arms again.
+  harness.set_ack(Ack::Whole);
+  harness.tick();
+  assert_eq!(harness.ws_frames(), [Frame::Ping(Vec::new())]);
+  assert_eq!(harness.next_timeout(), Some(2_002));
+  harness.advance(1);
+  assert_eq!(harness.ws_frames(), [Frame::Ping(Vec::new())]);
+
+  // Client Ping -> Pong and server Close still queue while a keepalive ping is unsent.
+  let options = Options::new()
+    .with_ws_keepalive(Some(Duration::from_millis(10)))
+    .with_write_stall_timeout(Duration::ZERO)
+    .with_rate_window(Duration::ZERO);
+  let mut harness = Harness::acked(options);
+  harness.set_ack(Ack::Hold);
+  harness.advance(10);
+  harness.feed(&ws_frame(true, 9, b"echo"));
+  harness.shutdown(10_000);
+  harness.set_ack(Ack::Whole);
+  harness.tick();
+  assert_eq!(
+    harness.ws_frames(),
+    [
+      Frame::Ping(Vec::new()),
+      Frame::Pong(b"echo".to_vec()),
+      closes(1_001)
+    ]
+  );
+}
+
+#[test]
+fn websocket_activity_renews_the_keepalive_quiet_interval() {
+  // Inbound traffic at second 29 resets the 30 s quiet interval.
+  let mut harness = Harness::acked(Options::new());
+  harness.advance(29_000);
+  assert!(harness.ws_frames().is_empty());
+  harness.feed(&ws_frame(true, 10, b""));
+  harness.advance(29_999);
+  assert!(harness.ws_frames().is_empty());
+  harness.advance(1);
+  assert_eq!(harness.ws_frames(), [Frame::Ping(Vec::new())]);
+
+  // Outbound traffic at second 29 also resets the 30 s quiet interval.
+  let mut harness = running(Options::new());
+  let op = harness.asked_sources()[0];
+  harness.advance(29_000);
+  assert!(harness.ws_frames().is_empty());
+  harness.give(op, TestValue::Int(1));
+  assert_eq!(harness.ws_frames(), [tick("1", 1)]);
+  harness.advance(29_999);
+  assert!(harness.ws_frames().is_empty());
+  harness.advance(1);
+  assert_eq!(harness.ws_frames(), [Frame::Ping(Vec::new())]);
 }
 
 #[test]

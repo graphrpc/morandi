@@ -151,6 +151,7 @@ async fn a_replay_is_let_go_of_once() {
     let mut spools = Spools::new(
       Some(crate::spool::tests::spool(&place, 1_000_000)),
       permit(),
+      crate::spool::tests::running(),
       0,
     );
     let (mut live, table, uploads) = begun(1);
@@ -200,7 +201,12 @@ async fn a_replay_is_let_go_of_once() {
 fn a_kept_handle_keeps_no_file() {
   let place = Place::new();
   let spool = crate::spool::tests::spool(&place, 100);
-  let mut spools = Spools::new(Some(Arc::clone(&spool)), permit(), 0);
+  let mut spools = Spools::new(
+    Some(Arc::clone(&spool)),
+    permit(),
+    crate::spool::tests::running(),
+    0,
+  );
   let (mut live, table, uploads) = begun(1);
   let id = table.get(0).unwrap();
   let part = id.part();
@@ -234,7 +240,7 @@ fn a_file_is_not_deleted_where_its_reader_is_dropped() {
   for has_begun in [false, true] {
     let place = Place::new();
     let (spool, mut released) = crate::spool::tests::spool_and_released(&place, 1_000_000);
-    let mut spools = Spools::new(Some(spool), permit(), 0);
+    let mut spools = Spools::new(Some(spool), permit(), crate::spool::tests::running(), 0);
     let (mut live, table, uploads) = begun(1);
     let id = table.get(0).unwrap();
     let part = id.part();

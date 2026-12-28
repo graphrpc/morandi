@@ -14,7 +14,7 @@ use crate::{
     sent, starts, uploaded,
   },
   harness::{Event, Harness, Reader, Rng, Seen, SpoolMode, who_until},
-  reply::{CLOSE, G, J, NO_BODY, VARY, hello, json, post_hello, reply, statuses},
+  reply::{CLOSE, G, J, NO_BODY, NO_STORE, VARY, hello, json, post_hello, reply, statuses},
 };
 
 /// A file for two places in the variables, and one for each.
@@ -116,7 +116,11 @@ fn closing(answer: &str) -> String {
 
 /// The answer to a client that had its time.
 fn unanswered() -> String {
-  reply("500 Internal Server Error", &[NO_BODY, VARY, CLOSE], "")
+  reply(
+    "500 Internal Server Error",
+    &[NO_STORE, NO_BODY, VARY, CLOSE],
+    "",
+  )
 }
 
 #[test]
