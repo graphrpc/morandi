@@ -10,6 +10,7 @@ mod headers;
 pub(crate) mod office;
 mod pace;
 pub(crate) mod pipe;
+mod questions;
 mod rig;
 pub(crate) mod schema;
 mod serve;

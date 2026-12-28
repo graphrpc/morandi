@@ -29,3 +29,11 @@ fn a_bound_is_at_once_at_an_instant_or_never() {
   );
   assert_eq!(Bound::after(Duration::MAX, now), Bound::Never);
 }
+
+#[test]
+fn the_least_bound_is_over_first() {
+  let at = |ms| Bound::At(Instant::from_duration(Duration::from_millis(ms)));
+  let latest = at(u64::MAX);
+  let bounds = [Bound::AtOnce, at(0), at(1), latest, Bound::Never];
+  assert!(bounds.is_sorted_by(|one, next| one < next));
+}

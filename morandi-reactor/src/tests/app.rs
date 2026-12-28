@@ -70,9 +70,10 @@ impl Desk {
     });
   }
 
-  /// The connection cannot go on.
+  /// The question that was asked last has no answer.
   pub(crate) fn break_off(&mut self) {
-    self.push(Done::Broken);
+    let ticket = *self.tickets.last().expect("a question was asked");
+    self.push(Done::Broken { ticket });
   }
 
   /// The source that was asked for last opens.

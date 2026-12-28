@@ -1,6 +1,6 @@
 //! The application of the tests: its schema, its values and its principals.
 
-use core::{fmt, num::NonZeroU32};
+use core::{any::Any, fmt, num::NonZeroU32};
 use std::{
   net::SocketAddr,
   sync::{Arc, OnceLock},
@@ -108,12 +108,15 @@ pub(crate) fn schemas() -> Arc<SchemaSet> {
 #[derive(Clone)]
 pub(crate) struct Member {
   pub(crate) name: String,
+  /// It is dropped with the last of them.
+  pub(crate) _holds: Option<Arc<dyn Any + Send + Sync>>,
 }
 
 impl Member {
   pub(crate) fn named(name: &str) -> Self {
     Self {
       name: name.to_owned(),
+      _holds: None,
     }
   }
 }

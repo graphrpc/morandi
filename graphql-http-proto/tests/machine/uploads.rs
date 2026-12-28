@@ -677,16 +677,17 @@ fn a_cut_body_spares_what_began() {
 
 #[test]
 fn a_cut_body_has_its_time() {
-  let options = || {
-    Options::new()
-      .with_abandoned_timeout(Duration::from_secs(20))
-      .with_drain_timeout(Duration::from_secs(10))
-  };
-  for (cut, time, reason) in [
-    (Cut::Eof, 20_000, EndReason::Cancelled),
-    (Cut::Chunk, 10_000, EndReason::Closed),
+  // The end of the client's input gives its time first, and the body that it cuts another.
+  for (cut, abandoned, drain, time, reason) in [
+    (Cut::Eof, 20, 10, 10_000, EndReason::Closed),
+    (Cut::Eof, 10, 20, 10_000, EndReason::Cancelled),
+    (Cut::Chunk, 20, 10, 10_000, EndReason::Closed),
+    (Cut::Chunk, 10, 20, 20_000, EndReason::Closed),
   ] {
-    let mut harness = cut_inside(options(), WRITE_FIRST, cut);
+    let options = Options::new()
+      .with_abandoned_timeout(Duration::from_secs(abandoned))
+      .with_drain_timeout(Duration::from_secs(drain));
+    let mut harness = cut_inside(options, WRITE_FIRST, cut);
     harness.advance(time - 1);
     assert!(reasons(&harness).is_empty(), "{cut:?}");
     harness.advance(1);

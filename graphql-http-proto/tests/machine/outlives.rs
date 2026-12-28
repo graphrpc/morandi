@@ -44,6 +44,26 @@ fn waiting(options: Options, query: &str) -> Harness {
   harness
 }
 
+/// The same, whose answer is an event stream.
+fn streaming(options: Options, query: &str) -> Harness {
+  let body = asks_for(query);
+  let length = format!("Content-Length: {}", body.len());
+  let fields = [JSON, &length, "Accept: text/event-stream"];
+  let mut harness = Harness::new(options);
+  harness.feed((request("POST /graphql", &fields) + &body).as_bytes());
+  harness.authenticate(who(Class::Operator));
+  assert_eq!(harness.asked(), 1);
+  harness
+}
+
+/// Options under which a client that has closed its side has the time `abandoned`, and one that is
+/// gone or whose principal is withdrawn has the time `drain`.
+fn times(abandoned: Duration, drain: Duration) -> Options {
+  Options::new()
+    .with_abandoned_timeout(abandoned)
+    .with_drain_timeout(drain)
+}
+
 /// A socket on which two mutations and a subscription run.
 fn busy() -> Harness {
   let mut harness = Harness::acked(quiet());
@@ -465,8 +485,15 @@ fn the_two_times_are_apart() {
     assert_over(&harness, &[EndReason::Cancelled]);
   }
 
-  // The time that was given first stands when the transport fails too, and so does its reason.
+  // A client that is gone after all is not one that may still read.
   let mut harness = waiting(strict(), WRITE);
+  harness.eof();
+  harness.advance(10_000);
+  harness.reset();
+  assert_over(&harness, &[EndReason::Reset]);
+
+  // What is left of the first time stands where that is over first, and so does its reason.
+  let mut harness = waiting(Options::new(), WRITE);
   harness.eof();
   harness.advance(10_000);
   harness.reset();
@@ -474,6 +501,140 @@ fn the_two_times_are_apart() {
   assert_outlives(&harness);
   harness.advance(1);
   assert_over(&harness, &[EndReason::Cancelled]);
+}
+
+#[test]
+fn a_revocation_ends_what_had_a_longer_time() {
+  for begin in [waiting, streaming] {
+    let mut harness = begin(times(Duration::from_secs(60), Duration::ZERO), TWO);
+    harness.eof();
+    harness.advance(1_000);
+    assert!(reasons(&harness).is_empty());
+    let ticket = harness.last_ticket();
+    let transport = harness.call(|connection, now| {
+      connection.handle_revoke(now, ticket, "withdrawn");
+      connection.transport()
+    });
+    assert_eq!(transport, TransportState::CloseAfterFlush);
+    harness.tick();
+    assert_eq!(harness.raised(REVOKED), 1);
+    assert_over(&harness, &[EndReason::Revoked]);
+  }
+}
+
+/// What can bound a mutation that runs.
+#[derive(Clone, Copy, Debug)]
+enum Bounds {
+  Eof,
+  Revoked,
+  Reset,
+}
+
+/// What happens and when, when the mutation ends then, and as what.
+type Row = (&'static [(u64, Bounds)], u64, EndReason);
+
+/// Checks each of `rows`, where a client that has closed its side has the time `abandoned`, and one
+/// that is gone or whose principal is withdrawn has the time `drain`.
+fn assert_ends(abandoned: Duration, drain: Duration, rows: &[Row]) {
+  for &(happens, end, reason) in rows {
+    for begin in [waiting, streaming] {
+      let row = format!("{abandoned:?} {drain:?} {happens:?}");
+      let mut harness = begin(times(abandoned, drain), WRITE);
+      // At 0 the clock could still say when `Duration::MAX` is over.
+      harness.advance(1);
+      let mut at = 0;
+      for &(then, what) in happens {
+        assert!(reasons(&harness).is_empty(), "{row}");
+        // What is reported at the very end of a time comes before that is judged.
+        harness.sleep(then - at);
+        at = then;
+        match what {
+          Bounds::Eof => harness.eof(),
+          Bounds::Revoked => revoke(&mut harness),
+          Bounds::Reset => harness.reset(),
+        }
+      }
+      if at < end {
+        harness.advance(end - at - 1);
+        assert!(reasons(&harness).is_empty(), "{row}");
+        harness.advance(1);
+      }
+      assert_eq!(reasons(&harness), [reason], "{row}");
+      assert!(harness.finished(), "{row}");
+    }
+  }
+}
+
+const TEN: Duration = Duration::from_secs(10);
+const SIXTY: Duration = Duration::from_secs(60);
+
+#[test]
+fn a_revocation_shortens_a_time_and_extends_none() {
+  use Bounds::{Eof, Revoked};
+  let revoked = EndReason::Revoked;
+  let rows: [Row; 6] = [
+    (&[(0, Eof), (0, Revoked)], 10_000, revoked),
+    (&[(0, Eof), (1_000, Revoked)], 11_000, revoked),
+    (&[(0, Eof), (50_000, Revoked)], 60_000, revoked),
+    (&[(0, Eof), (55_000, Revoked)], 60_000, revoked),
+    (&[(0, Eof), (60_000, Revoked)], 60_000, revoked),
+    // Twice.
+    (
+      &[(0, Eof), (1_000, Revoked), (5_000, Revoked)],
+      11_000,
+      revoked,
+    ),
+  ];
+  assert_ends(SIXTY, TEN, &rows);
+  let rows: [Row; 1] = [(&[(0, Eof), (1_000, Revoked)], 11_000, revoked)];
+  assert_ends(Duration::MAX, TEN, &rows);
+  let rows: [Row; 1] = [(&[(0, Eof), (1_000, Revoked)], 10_000, revoked)];
+  assert_ends(TEN, Duration::MAX, &rows);
+}
+
+#[test]
+fn a_client_that_closes_its_side_extends_no_revocation() {
+  use Bounds::{Eof, Revoked};
+  let happens = &[(0, Revoked), (1_000, Eof)];
+  for (abandoned, drain, end) in [
+    (SIXTY, TEN, 10_000),
+    (TEN, SIXTY, 11_000),
+    (Duration::ZERO, SIXTY, 1_000),
+    (TEN, Duration::MAX, 11_000),
+  ] {
+    assert_ends(abandoned, drain, &[(happens, end, EndReason::Revoked)]);
+  }
+}
+
+#[test]
+fn a_reset_shortens_a_time_and_extends_none() {
+  use Bounds::{Eof, Reset, Revoked};
+  let rows: [Row; 3] = [
+    (&[(0, Eof), (1_000, Reset)], 11_000, EndReason::Reset),
+    (
+      &[(0, Eof), (1_000, Revoked), (5_000, Reset)],
+      11_000,
+      EndReason::Revoked,
+    ),
+    // The ticket names nothing any more, and a time of its own would be over later.
+    (
+      &[(0, Eof), (1_000, Reset), (2_000, Revoked)],
+      11_000,
+      EndReason::Reset,
+    ),
+  ];
+  assert_ends(SIXTY, TEN, &rows);
+  let rows: [Row; 2] = [
+    (&[(0, Eof), (1_000, Reset)], 10_000, EndReason::Cancelled),
+    (
+      &[(0, Revoked), (1_000, Eof), (5_000, Reset)],
+      11_000,
+      EndReason::Revoked,
+    ),
+  ];
+  assert_ends(TEN, SIXTY, &rows);
+  let rows: [Row; 1] = [(&[(0, Eof), (1_000, Reset)], 1_000, EndReason::Reset)];
+  assert_ends(SIXTY, Duration::ZERO, &rows);
 }
 
 #[test]

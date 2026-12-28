@@ -1,6 +1,6 @@
 //! What the application answers, at once or when a row says so.
 
-use core::num::NonZeroU32;
+use core::{any::Any, num::NonZeroU32};
 use std::{
   collections::HashMap,
   fs::File,
@@ -41,6 +41,8 @@ pub(crate) enum Auth {
   PayloadPanics,
   /// After its own ticket was revoked.
   Revokes(Revoker),
+  /// It panics after that.
+  RevokesAndPanics(Revoker),
 }
 
 /// One question.
@@ -67,6 +69,8 @@ pub(crate) struct Book {
   /// `hello` is answered later.
   pub(crate) later: bool,
   pub(crate) auth: Auth,
+  /// What the next principal holds.
+  pub(crate) holds: Option<Arc<dyn Any + Send + Sync>>,
   /// The kinds of notice at which the application panics.
   pub(crate) panics_at: Option<fn(&Told) -> bool>,
   pub(crate) panics_at_begin: bool,
@@ -667,7 +671,11 @@ impl AsyncHandler<TestApp> for Office {
     let credential = credential.map_or_else(String::new, |octets| {
       String::from_utf8(octets.into_vec()).unwrap()
     });
-    let authorized = Ok(Authorized::new(Member::named(&credential)));
+    let member = Member {
+      _holds: self.book().holds.take(),
+      ..Member::named(&credential)
+    };
+    let authorized = Ok(Authorized::new(member));
     let auth = self.book().auth.clone();
     self.book().asked.push(Asked {
       connection,
@@ -700,6 +708,10 @@ impl AsyncHandler<TestApp> for Office {
       Auth::Revokes(revoker) => Box::pin(async move {
         revoker.revoke(connection, ticket, "withdrawn");
         authorized
+      }),
+      Auth::RevokesAndPanics(revoker) => Box::pin(async move {
+        revoker.revoke(connection, ticket, "withdrawn");
+        panics("a question that panics once it is spent").await
       }),
     }
   }

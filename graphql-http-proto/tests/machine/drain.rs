@@ -258,6 +258,20 @@ fn a_second_revocation_changes_nothing() {
 }
 
 #[test]
+fn a_revocation_behind_an_expiry_changes_nothing() {
+  let mut harness = mutating_until();
+  harness.advance(15_000);
+  let events = harness.events().len();
+  revoke(&mut harness);
+  assert_eq!(harness.events().len(), events);
+  harness.advance(19_999);
+  assert!(harness.ws_frames().is_empty());
+  harness.advance(1);
+  assert_eq!(harness.ws_frames(), [failed("m", CUT), closes(4_403)]);
+  assert_eq!(reasons(&harness), [EndReason::Expired]);
+}
+
+#[test]
 fn nothing_starts_while_it_drains() {
   let draining = || {
     let mut harness = mutating(quiet());

@@ -499,5 +499,5 @@ async fn a_revocation_beats_the_answer_it_raced() {
   let text = client.text();
   assert!(text.starts_with("HTTP/1.1 403 Forbidden\r\n"), "{text}");
   assert_eq!(site.office.book().begun, 0);
-  assert_eq!(site.office.told(is_stale(StaleKind::Ticket)), 1);
+  assert_eq!(site.office.told(is_stale(StaleKind::Ticket)), 0);
 }
