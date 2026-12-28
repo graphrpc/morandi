@@ -12,7 +12,7 @@ description = "Resolvers with types: what a resolver is given and what it answer
 readme = "README.md"
 
 [features]
-# The half for GraphQL: answers are compared with a schema.
+# The half for GraphQL: answers are compared with a schema, and a program runs operations over them.
 graphql = ["dep:morandi-proto", "dep:morandi-compiler", "dep:morandi-parser"]
 
 [dependencies]
@@ -23,6 +23,18 @@ morandi-proto = { workspace = true, features = ["std"], optional = true }
 morandi-compiler = { workspace = true, features = ["std", "graphql"], optional = true }
 # A document is kept in the text type that this crate has already, `packvec`'s.
 morandi-parser = { workspace = true, features = ["std", "graphql", "packvec_0_3"], optional = true }
+
+[[test]]
+name = "graphql_shared"
+required-features = ["graphql"]
+
+[[test]]
+name = "graphql_local"
+required-features = ["graphql"]
+
+[[test]]
+name = "graphql_allocations"
+required-features = ["graphql"]
 
 [lints]
 workspace = true

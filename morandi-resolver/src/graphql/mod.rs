@@ -1,32 +1,88 @@
-//! The half for GraphQL: answers are compared with a [`Schema`].
+//! The half for GraphQL: a program answers operations over its table, in process.
 //!
-//! [`Answers::check`] is where it begins. It makes a [`Table`], or says where the answers and the
-//! schema do not agree.
+//! ```
+//! use std::sync::Arc;
+//!
+//! use futures_util::FutureExt as _;
+//! use morandi_parser::graphql::Syntactic;
+//! use morandi_resolver::{
+//!   Answers, Failure, Resolver, arguments,
+//!   graphql::{Program, Schema},
+//!   object, pin, read, root,
+//! };
+//!
+//! struct Product {
+//!   id: String,
+//! }
+//! object!(Product = "Product");
+//!
+//! struct ById {
+//!   id: String,
+//! }
+//! arguments!(ById { id: "id" });
+//!
+//! struct Shop;
+//!
+//! impl Resolver for Shop {
+//!   type Context = ();
+//!   type Error = Failure;
+//! }
+//!
+//! impl Shop {
+//!   async fn product(&self, args: &ById) -> Result<Option<Product>, Failure> {
+//!     Ok((args.id != "none").then(|| Product { id: args.id.clone() }))
+//!   }
+//! }
+//!
+//! let answers: Answers<Shop> = [
+//!   object("Query", [("product", root(|shop: &Shop, args: &ById, _| pin(shop.product(args))))]),
+//!   object("Product", [("id", read(|product: &Product| product.id.clone()))]),
+//! ]
+//! .into_iter()
+//! .collect();
+//!
+//! let text = "type Query { product(id: ID!): Product } type Product { id: ID! }";
+//! let parsed = Syntactic::new().type_system_document(text, &mut ()).unwrap();
+//! let schema = Arc::new(Schema::build(parsed.document()).unwrap());
+//! let shop = Program::new(answers.check(&schema).unwrap(), Shop);
+//!
+//! // Once, where the program starts: the query is parsed and validated.
+//! let product = shop.prepare("query($id: ID!) { product(id: $id) { id } }").unwrap();
+//!
+//! // At each call its variables are values. An operation is a future, for any runtime. Nothing
+//! // waits here, so one poll is all it takes.
+//! let operation = product.call(()).with("id", "tea");
+//! let response = operation.now_or_never().unwrap();
+//! assert_eq!(response.as_str(), r#"{"data":{"product":{"id":"tea"}}}"#);
+//! ```
 
-use core::fmt;
+use core::{fmt, num::NonZeroU32, ops::Range};
 use std::{format, sync::Arc};
 
+use morandi_proto::cost::PreparedCost;
 use morandi_compiler::schema::{RootOperation, TypeId, is_reserved};
 
 use crate::{
-  Answers, Kind, Mismatches, Resolver, Shared,
+  Answers, Fields, Held, Holds, Kind, Mismatches, Object, Resolver, Root, Shared,
+  resolver::Everything,
   table::{Table as Rows, check::Served},
 };
 
-pub use morandi_compiler::schema::Schema;
+pub use document::{Document, PrepareError};
+pub use morandi_proto::{Limits, cost::CostPolicy, json};
+pub use operation::{Operation, Response};
+pub use morandi_compiler::{graphql::Budget, schema::Schema};
+pub use variables::Variable;
 
+mod caught;
+mod document;
+mod operation;
+mod rounds;
 mod served;
 #[cfg(test)]
 mod tests;
-#[cfg_attr(
-  not(test),
-  expect(dead_code, reason = "a program asks for them, once there is one")
-)]
 mod value;
-#[cfg_attr(
-  not(test),
-  expect(dead_code, reason = "a program asks for them, once there is one")
-)]
+mod variables;
 mod written;
 
 /// The answers of a program and the schema that they agree with, as one value.
@@ -86,7 +142,9 @@ impl<R: Resolver, K: Kind> Answers<R, K> {
   /// The table that these are for `schema`, or the disagreements between the two.
   ///
   /// What introspection reads needs no answer. A schema with a subscription is refused: no answer
-  /// gives a source of events yet.
+  /// gives a source of events yet. A variable of a custom scalar is checked by every type that
+  /// reads that scalar, whereas a literal is checked only by the one given it, so all readers of
+  /// one scalar should accept the same values.
   pub fn check(self, schema: &Arc<Schema>) -> Result<Table<R, K>, Mismatches> {
     if let Some(events) = schema.root(RootOperation::Subscription) {
       return Err(no_source(schema, events));
@@ -107,4 +165,123 @@ fn no_source(schema: &Schema, events: TypeId) -> Mismatches {
   let fields = fields.filter(|name| !is_reserved(name.as_bytes()));
   let line = |name| format!("`{of}.{name}` is a source of events, and no answer gives one");
   Mismatches(fields.map(line).collect())
+}
+
+/// A [`Table`], the resolver that answers what it asks, and what an operation may cost.
+///
+/// A clone is a count. In a [`Shared`] program it goes to every thread.
+pub struct Program<R: Resolver, K: Kind = Shared>(Arc<Parts<R, K>>);
+
+/// What a [`Program`] is made of.
+struct Parts<R: Resolver, K: Kind> {
+  table: Table<R, K>,
+  resolver: Held<R, K>,
+  budget: Budget,
+  limits: Limits,
+  cost: Arc<PreparedCost>,
+  /// The rows of the fields that a mutation begins with.
+  writes: Range<u32>,
+  /// What stands for the object of a root.
+  root: Object<K>,
+  /// What was written for a field that takes nothing.
+  none: Fields<K>,
+  everything: Arc<Everything>,
+}
+
+impl<R: Resolver, K: Holds<R> + Holds<Root>> Program<R, K> {
+  /// The program in which `resolver` answers what `table` asks.
+  pub fn new(table: Table<R, K>, resolver: R) -> Self {
+    let cost = PreparedCost::new(&table.schema, CostPolicy::new());
+    let writes = writes(&table.schema);
+    Self(Arc::new(Parts {
+      table,
+      resolver: Held::new(resolver),
+      budget: Budget::default(),
+      limits: Limits::new().with_max_in_flight(LEVEL),
+      cost: Arc::new(cost),
+      writes,
+      root: Object::named(Held::new(Root), "the root"),
+      none: Fields::from_iter([]),
+      everything: Arc::new(Everything),
+    }))
+  }
+}
+
+/// How many parents a call has at most, where a program says nothing.
+const LEVEL: NonZeroU32 = NonZeroU32::MIN.saturating_add(4_095);
+
+/// The rows of the fields of `schema`'s mutation root, which stand one behind the other.
+fn writes(schema: &Schema) -> Range<u32> {
+  let Some(root) = schema.root(RootOperation::Mutation) else {
+    return 0..0;
+  };
+  let mut rows = schema.field_rows(root).map(|(row, _)| row.get());
+  let fields = u32::try_from(rows.len()).unwrap_or(u32::MAX);
+  let first = rows.next().unwrap_or(0);
+  first..first.saturating_add(fields)
+}
+
+impl<R: Resolver, K: Kind> Program<R, K> {
+  /// The same with documents validated within `budget`.
+  #[must_use]
+  pub fn with_budget(self, budget: Budget) -> Self {
+    self.changed(|parts| parts.budget = budget)
+  }
+
+  /// The same with operations run within `limits`.
+  ///
+  /// [`Limits::max_in_flight`] is how many fields may wait at a time, and so how many parents a call
+  /// has at most. A program begins with 4,096 of them, and [`Limits::new`] has 256.
+  #[must_use]
+  pub fn with_limits(self, limits: Limits) -> Self {
+    self.changed(|parts| parts.limits = limits)
+  }
+
+  /// The same with operations admitted by `policy`.
+  #[must_use]
+  pub fn with_cost(self, policy: CostPolicy) -> Self {
+    let cost = PreparedCost::new(&self.0.table.schema, policy);
+    self.changed(|parts| parts.cost = Arc::new(cost))
+  }
+
+  /// The same after `change`. A clone that was made before has what it had.
+  fn changed(mut self, change: impl FnOnce(&mut Parts<R, K>)) -> Self {
+    change(Arc::make_mut(&mut self.0));
+    self
+  }
+
+  fn parts(&self) -> &Parts<R, K> {
+    &self.0
+  }
+}
+
+impl<R: Resolver, K: Kind> Clone for Program<R, K> {
+  fn clone(&self) -> Self {
+    Self(Arc::clone(&self.0))
+  }
+}
+
+impl<R: Resolver, K: Kind> Clone for Parts<R, K> {
+  fn clone(&self) -> Self {
+    Self {
+      table: self.table.clone(),
+      resolver: self.resolver.clone(),
+      budget: self.budget,
+      limits: self.limits,
+      cost: Arc::clone(&self.cost),
+      writes: self.writes.clone(),
+      root: self.root.clone(),
+      none: self.none.clone(),
+      everything: Arc::clone(&self.everything),
+    }
+  }
+}
+
+/// Prints the fields that it answers.
+impl<R: Resolver, K: Kind> fmt::Debug for Program<R, K> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("Program")
+      .field("table", &self.0.table)
+      .finish_non_exhaustive()
+  }
 }

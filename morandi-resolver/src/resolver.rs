@@ -57,15 +57,20 @@ pub trait Resolver: 'static {
   /// The context of a new view of the data, from the one that was authenticated.
   ///
   /// It is called once for a query, and once for each event of a subscription. For a mutation it is
-  /// called twice for each root field: for its resolver, and again for all that is selected below
-  /// it, which so sees what the resolver has written.
+  /// called for the resolver of each root field, and again for what is selected below that field,
+  /// which so sees what the resolver has written. It is called when the first field of a view is
+  /// asked for, and never for a view of which nothing is asked. A call of an older view that was
+  /// given up may still hold its context when this is called. So `begin` must not wait for one to
+  /// be let go, such as the only connection of a pool.
   fn begin(&self, context: &Self::Context) -> Self::Context {
     context.clone()
   }
 
   /// Is told what a client reads as "internal error": the field, as `Product.reviews`, and what was
   /// given to [`Failure::internal`]. Of one call it is told the first of these, however many of its
-  /// parents failed.
+  /// parents failed. For a variable of a scalar of the schema's own, which is read before any field
+  /// is asked for, it is told the scalar's name, and where an operation cannot go on by a defect of
+  /// this crate, `the operation`. A panic is not told: the panic hook has it.
   ///
   /// This body writes a line to standard error, until the application has a better place for it.
   fn report(&self, _context: &Self::Context, field: &str, error: &(dyn Error + 'static)) {
@@ -102,6 +107,9 @@ impl<'c, R: Resolver + ?Sized, W: Copy> Cx<'c, R, W> {
   }
 
   /// Which fields are selected below this one.
+  ///
+  /// Today everything is wanted, at every depth, so a caller that follows [`Want::below`] over a
+  /// type that contains itself must bound its own steps. A [`Want`] that ends comes later.
   pub const fn want(&self) -> W {
     self.want
   }
@@ -204,6 +212,9 @@ impl Want<'_> {
   }
 
   /// What is wanted below the field of this number.
+  ///
+  /// Today everything is wanted, at every depth, so a caller that follows `below` over a type that
+  /// contains itself must bound its own steps. A `Want` that ends comes later.
   pub fn below(self, field: u32) -> Option<Self> {
     self.0.below(field).map(Self)
   }

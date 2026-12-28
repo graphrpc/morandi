@@ -31,7 +31,7 @@ mod level;
 mod refusals;
 mod resolver;
 #[cfg_attr(
-  not(test),
+  not(any(test, feature = "graphql")),
   expect(dead_code, reason = "whoever serves a schema calls a table")
 )]
 mod table;
