@@ -14,8 +14,9 @@ use core::fmt;
 use std::{borrow::Cow, format, string::String, vec::Vec};
 
 use super::{
-  super::LitStr, StringValueError, decode_string_value, decode_string_value_to_string,
-  string_value_len, string_value_pieces, string_value_pieces_from_str,
+  super::{LitBlockStr, LitStr},
+  StringValueError, decode_string_value, decode_string_value_to_string, string_value_len,
+  string_value_pieces, string_value_pieces_from_str,
 };
 
 /// Decodes a spelling, or panics with the refusal.
@@ -132,9 +133,14 @@ fn a_block_string_is_block_string_value() {
     ("\"\"\"   \n\t\n  \"\"\"", ""),
     // A tab is one indentation character, as a space is.
     ("\"\"\"\n\tline1\n\t\tline2\n\"\"\"", "line1\n\tline2"),
-    // A blank line shorter than the common indent loses all of it; a longer one keeps the excess.
+    // A blank line shorter than the common indent loses all of it; a longer one keeps the excess;
+    // with zero common indent every space on a retained blank line is kept.
     ("\"\"\"\n    a\n  \n    b\n\"\"\"", "a\n\nb"),
     ("\"\"\"\n  a\n      \n  b\n\"\"\"", "a\n    \nb"),
+    ("\"\"\"a\n \n  b\"\"\"", "a\n\nb"),
+    ("\"\"\"a\n   \n  b\"\"\"", "a\n \nb"),
+    ("\"\"\"a\n \nb\"\"\"", "a\n \nb"),
+    ("\"\"\"\na\n \nb\n\"\"\"", "a\n \nb"),
     // Every terminator becomes one line feed.
     ("\"\"\"a\r\nb\rc\nd\"\"\"", "a\nb\nc\nd"),
     // `\"""` is a block string's only escape, and a backslash before anything else is a backslash.
@@ -154,6 +160,34 @@ fn a_block_string_is_block_string_value() {
       "`{spelling}`"
     );
   }
+}
+
+/// `required_capacity` is exact except for what retained blank lines lose to common indentation.
+#[test]
+fn required_capacity_tracks_common_indent_lost_on_blank_lines() {
+  for (spelling, value, common, capacity) in [
+    ("\"\"\"a\n \n  b\"\"\"", "a\n\nb", 2, 5),
+    ("\"\"\"a\n   \n  b\"\"\"", "a\n \nb", 2, 7),
+    ("\"\"\"\na\n \nb\n\"\"\"", "a\n \nb", 0, 5),
+  ] {
+    assert_eq!(decoded(spelling), value, "`{spelling}`");
+    let Ok(LitStr::Block(LitBlockStr::Complex(block))) = LitStr::try_from(spelling) else {
+      panic!("`{spelling}` must lex as a complex block string");
+    };
+    assert_eq!(block.common_indent(), common, "`{spelling}`");
+    assert_eq!(block.required_capacity(), capacity, "`{spelling}`");
+  }
+
+  let plain = "\"\"\"a\n \nb\"\"\"";
+  assert_eq!(decoded(plain), "a\n \nb");
+  assert!(
+    matches!(
+      LitStr::try_from(plain),
+      Ok(LitStr::Block(LitBlockStr::Plain(_)))
+    ),
+    "`{plain}` is already its own value"
+  );
+  assert_eq!(cooked(plain), Cow::Borrowed("a\n \nb"));
 }
 
 /// Every literal the lexer accepts decodes the way its `Cow` conversion cooks it.

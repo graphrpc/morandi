@@ -1,5 +1,3 @@
-use tokora::Lexer;
-
 use crate::limits::SyntacticLimits;
 
 use super::*;
@@ -10,6 +8,7 @@ use crate::{
     syntactic::SyntacticLexer,
     tests::{self, TestToken},
   },
+  steps::Steps,
 };
 
 use std::string::ToString;
@@ -169,7 +168,7 @@ fn test_bom_lexing() {
   let input = "\u{feff}";
 
   // The SIMD lexer skips the BOM as trivia and reaches EOF immediately.
-  let mut lexer = SyntacticLexer::<str>::new(input);
+  let mut lexer = Steps::<SyntacticLexer<'_>>::new(input);
 
   assert!(lexer.lex().is_none());
 }
@@ -180,7 +179,7 @@ fn test_recursion_limit() {
   let field = "a {".repeat(depth) + &"}".repeat(depth);
   let query = field.replace("{}", "{b}").to_string();
 
-  let mut lexer = SyntacticLexer::<str>::with_state(
+  let mut lexer = Steps::<SyntacticLexer<'_>>::with_state(
     query.as_str(),
     SyntacticLimits::with_max_nesting_depth(depth - 1),
   );
@@ -281,4 +280,74 @@ fn syntactic_token_kind_census() {
     InlineString => SyntacticToken::LitInlineStr(LitInlineStr::Plain(LitPlainInlineStr::new("\"s\""))),
     BlockString => SyntacticToken::LitBlockStr(LitBlockStr::Plain(LitPlainBlockStr::new("\"\"\"b\"\"\""))),
   }
+}
+
+#[test]
+fn delegated_graphql_number_bounds_frontier() {
+  use tokora::{Aside, ReadFrontier, Scan};
+
+  let scan_first = |src: &str| {
+    let mut state = Default::default();
+    let mut aside = Aside::Empty;
+    let mut scratch = ();
+    <SyntacticLexer<'_, str> as tokora::Lexer<'_>>::scan(
+      src,
+      0,
+      &mut state,
+      &mut aside,
+      &mut scratch,
+    )
+  };
+
+  let frontier_of = |src: &str| match scan_first(src) {
+    Scan::Error { end, read, .. } => (end, read),
+    other => panic!("expected error scan for {src:?}, got {other:?}"),
+  };
+
+  // Immediate EOF and immediate blank both settle via `ReadTo`.
+  assert_eq!(frontier_of("01"), (2, ReadFrontier::ReadTo(2)));
+  assert_eq!(frontier_of("01 "), (2, ReadFrontier::ReadTo(2)));
+
+  // 31 trailing number bytes + delimiter finds the delimiter inside the 32-byte window.
+  let run_31_blank = std::format!("01{} ", "+".repeat(31));
+  assert_eq!(frontier_of(&run_31_blank), (2, ReadFrontier::ReadTo(33)));
+
+  // BOM at the 32nd byte adds its remaining two bytes.
+  let run_31_bom = std::format!("01{}\u{feff}", "+".repeat(31));
+  assert_eq!(frontier_of(&run_31_bom), (2, ReadFrontier::ReadTo(35)));
+
+  // 32 trailing number bytes at EOF ends within the window; with more text it becomes Unbounded.
+  let run_32_eof = std::format!("01{}", "+".repeat(32));
+  assert_eq!(frontier_of(&run_32_eof), (2, ReadFrontier::ReadTo(34)));
+
+  let run_32_blank = std::format!("01{} ", "+".repeat(32));
+  assert_eq!(frontier_of(&run_32_blank), (2, ReadFrontier::Unbounded));
+
+  // 33 trailing number bytes exceeds the window whether at EOF or followed by a blank.
+  let run_33_eof = std::format!("01{}", "+".repeat(33));
+  assert_eq!(frontier_of(&run_33_eof), (2, ReadFrontier::Unbounded));
+
+  let run_33_blank = std::format!("01{} ", "+".repeat(33));
+  assert_eq!(frontier_of(&run_33_blank), (2, ReadFrontier::Unbounded));
+
+  // Byte-source refusal consuming a leading `0xEF` at `end - 1` still accounts for the two
+  // remaining BOM bytes behind it.
+  let mut state = Default::default();
+  let mut aside = Aside::Empty;
+  let mut scratch = ();
+  let bom_cut = <SyntacticLexer<'_, [u8]> as tokora::Lexer<'_>>::scan(
+    b"0e\xEF\xBB",
+    0,
+    &mut state,
+    &mut aside,
+    &mut scratch,
+  );
+  assert!(matches!(
+    bom_cut,
+    Scan::Error {
+      end: 3,
+      read: ReadFrontier::ReadTo(4),
+      ..
+    }
+  ));
 }
