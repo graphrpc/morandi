@@ -308,7 +308,7 @@ pub fn write<G: Generator + Sync + ?Sized>(
 }
 
 /// The directory cargo gives the build script for its files.
-fn out_dir() -> Result<PathBuf, Failed> {
+pub(crate) fn out_dir() -> Result<PathBuf, Failed> {
   out_dir_for("write")
 }
 
@@ -771,7 +771,7 @@ pub(crate) fn publish(built: Built, out: &mut dyn Write) -> Result<Vec<PathBuf>,
 }
 
 /// [`write_file`], its failure a [`Failed`] that names `path`.
-fn store(path: &Path, bytes: &[u8]) -> Result<(), Failed> {
+pub(crate) fn store(path: &Path, bytes: &[u8]) -> Result<(), Failed> {
   write_file(path, bytes).map_err(|error| {
     Failed::io(
       format!(
@@ -969,7 +969,7 @@ impl Failed {
   }
 
   /// A failure on `cause`, rendered as `rendered`, which names what failed and where.
-  fn io(rendered: String, cause: io::Error) -> Self {
+  pub(crate) fn io(rendered: String, cause: io::Error) -> Self {
     Self {
       rendered,
       cause: Some(cause),

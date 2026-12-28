@@ -36,6 +36,8 @@ pub enum DiagnosticKind {
   /// given twice, or given a value of another kind than its type takes; an `@rust` where its
   /// definition lists no location, or a second one at one place.
   RustMisuse,
+  /// An `@resolve` that says what no resolver can do.
+  ResolveMisuse,
   /// Two different records of one fact for one Rust type: two views, two literal constructors
   ///. Its help names a newtype for each scalar.
   FactConflict,
@@ -69,6 +71,7 @@ impl DiagnosticKind {
     Self::UnmappedType,
     Self::InvalidRustType,
     Self::RustMisuse,
+    Self::ResolveMisuse,
     Self::FactConflict,
     Self::NameCollision,
     Self::MethodDropped,
@@ -89,6 +92,7 @@ impl DiagnosticKind {
       Self::UnmappedType => Code::new("morandi::codegen::unmapped-type"),
       Self::InvalidRustType => Code::new("morandi::codegen::invalid-rust-type"),
       Self::RustMisuse => Code::new("morandi::codegen::rust-misuse"),
+      Self::ResolveMisuse => Code::new("morandi::codegen::resolve-misuse"),
       Self::FactConflict => Code::new("morandi::codegen::fact-conflict"),
       Self::NameCollision => Code::new("morandi::codegen::name-collision"),
       Self::MethodDropped => Code::new("morandi::codegen::method-dropped"),
@@ -112,6 +116,7 @@ impl DiagnosticKind {
       | Self::UnmappedType
       | Self::InvalidRustType
       | Self::RustMisuse
+      | Self::ResolveMisuse
       | Self::FactConflict
       | Self::NameCollision
       | Self::UnloweredValue

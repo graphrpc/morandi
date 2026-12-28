@@ -324,6 +324,8 @@
 
 pub mod build;
 pub mod fragment;
+#[cfg(feature = "resolver")]
+pub mod resolver;
 
 pub use code::DiagnosticKind;
 pub use cx::GenCx;

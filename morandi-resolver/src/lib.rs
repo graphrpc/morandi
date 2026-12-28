@@ -30,6 +30,7 @@ mod level;
 #[cfg(doctest)]
 mod refusals;
 mod resolver;
+mod schema;
 #[cfg_attr(
   not(any(test, feature = "graphql")),
   expect(dead_code, reason = "whoever serves a schema calls a table")

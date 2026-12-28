@@ -9,6 +9,11 @@ license.workspace = true
 description = "The shared Rust code generator for GraphQL and GraphQLx schemas"
 publish = false
 
+[features]
+# The traits of resolvers, and the lines that fill the table of `morandi-resolver`. It only writes paths,
+# so it brings no dependency.
+resolver = []
+
 [dependencies]
 morandi-compiler = { workspace = true, features = ["std", "graphql", "graphqlx"] }
 # The decoder of a string literal that morandi keeps as written.
@@ -33,3 +38,7 @@ unicode-normalization = "=0.1.26"
 
 [lints]
 workspace = true
+
+[[test]]
+name = "resolvers"
+required-features = ["resolver"]
