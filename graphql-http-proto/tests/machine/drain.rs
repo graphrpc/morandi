@@ -534,16 +534,17 @@ fn a_completed_mutation_runs_on() {
   assert!(harness.ws_frames().is_empty());
   assert_eq!(reasons(&harness), [EndReason::Complete]);
 
+  // Nobody reads it, so it is not written, and no limit is hit over it.
   let nineteen = NonZeroU32::new(19).unwrap();
   let mut harness = mutating(quiet().with_response_bytes_max(nineteen));
   harness.complete("m");
   answer(&mut harness);
   assert!(harness.ws_frames().is_empty());
-  assert_eq!(reasons(&harness), [EndReason::Failed]);
+  assert_eq!(reasons(&harness), [EndReason::Complete]);
   let hit = Event::LimitHit {
     limit: LimitKind::ResponseBytes,
   };
-  assert_eq!(harness.raised(hit), 1);
+  assert_eq!(harness.raised(hit), 0);
 }
 
 #[test]

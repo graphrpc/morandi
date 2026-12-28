@@ -32,11 +32,17 @@ fn under_way() -> Harness {
   harness
 }
 
-fn is_aborted(harness: &Harness) {
+/// The connection is cut. `told` is what was said of the exchange: nothing, unless the response was
+/// whole before the cut.
+fn is_cut(harness: &Harness, told: &[u16]) {
   assert_eq!(harness.transport(), TransportState::Abort);
   assert_eq!(harness.queued(), 0);
   assert_eq!(closes(harness), 1);
-  assert_eq!(statuses(harness), [200]);
+  assert_eq!(statuses(harness), told);
+}
+
+fn is_aborted(harness: &Harness) {
+  is_cut(harness, &[]);
 }
 
 #[test]
@@ -107,7 +113,7 @@ fn the_last_flush_can_be_cut_too() {
   assert_eq!(harness.transport(), TransportState::CloseAfterFlush);
   assert_eq!(harness.open_files(), 0);
   harness.advance(30_000);
-  is_aborted(&harness);
+  is_cut(&harness, &[200]);
 }
 
 /// The client has all of the file, and the connection ends as one that is well does.

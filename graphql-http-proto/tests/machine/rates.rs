@@ -191,7 +191,7 @@ fn a_sub_millisecond_rate_window_is_enforced() {
       unix: now.unix,
     });
   });
-  harness.sleep(1);
+  // Written at once: the window of the response is as short.
   harness.tick();
   assert_eq!(harness.raised(REQUEST_RATE), 1);
   assert_eq!(harness.transport(), TransportState::Lingering);

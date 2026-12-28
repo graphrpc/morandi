@@ -217,7 +217,7 @@ fn a_download_does_not() {
   harness.tick();
   assert_eq!(harness.transport(), TransportState::Closed);
   assert_eq!(downloads::closes(&harness), 1);
-  assert_eq!(statuses(&harness), [200]);
+  assert!(statuses(&harness).is_empty());
   assert_over(&harness, &[]);
 }
 

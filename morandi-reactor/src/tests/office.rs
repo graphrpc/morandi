@@ -734,8 +734,14 @@ impl AsyncHandler<TestApp> for Office {
         let poll_text = matches!(opens.source, OpensAs::OpenPollAndDropPanics)
           .then_some("a secret in open future poll");
         let representation = Representation::new("text/plain", opens.body).with_seekable(true);
+        // A poll that panics leaves the value in the future. If the value's drop panicked too, it
+        // would do so while the future's own panic unwinds, and Rust aborts the process there.
+        let held = match poll_text {
+          Some(_) => OpensAs::Never,
+          None => OpensAs::SourceDropPanics,
+        };
         let source = DownloadSource::Pull(Box::new(Pulls {
-          source: OpensAs::SourceDropPanics,
+          source: held,
           office: office.clone(),
           _guard: Guard {
             office,
