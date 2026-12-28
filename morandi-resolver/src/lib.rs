@@ -20,6 +20,8 @@
 )]
 
 mod failure;
+#[cfg(feature = "graphql")]
+pub mod graphql;
 #[allow(unsafe_code)]
 mod held;
 mod input;
@@ -46,6 +48,8 @@ pub use kind::{Boxed, Boxes, Kind, Local, Shared, pin};
 pub use level::{Each, Level};
 pub use packvec_0_2::Utf8Bytes;
 pub use resolver::{Cx, Resolver, Want};
+#[cfg(feature = "graphql")]
+pub use table::check::Mismatches;
 pub use table::{
   Answer, Answers, ObjectAnswers, Root, blocking, lend, lend_option, level, now, object, read,
   root, try_lend, try_read,

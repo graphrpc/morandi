@@ -12,11 +12,11 @@ use core::{
   sync::atomic::{AtomicUsize, Ordering},
   time::Duration,
 };
-use std::{collections::VecDeque, string::String, sync::Arc, vec::Vec};
+use std::{collections::VecDeque, sync::Arc, vec::Vec};
 
 use bytes_1::Bytes;
 use morandi_proto::{
-  Limits, Owned, RequestError, RequestErrorResult, StartError,
+  Limits, Owned, RequestErrorResult, RequestErrors,
   cost::{CostPolicy, PreparedCost},
   session::{
     FieldError, Flow, OpId, OpRequest, OpenRefusal, OperationKind, OperationKinds, Output,
@@ -25,11 +25,10 @@ use morandi_proto::{
 };
 use morandi_compiler::{
   graphql::{Budget, Diagnostic, Scratch, Sink, validate_executable},
-  schema::{Schema, diagnostic::Diagnose},
+  schema::Schema,
 };
 use morandi_parser::{
   graphql::{Syntactic, ast::ExecutableDocument},
-  layer::Report,
   lexer::tokora::utils::IntoComponents as _,
 };
 
@@ -567,12 +566,12 @@ fn parse<A: App>(
   let limits = &bound.bound.class.limits;
   let len = request.query.len();
   if u64::try_from(len).unwrap_or(u64::MAX) > u64::from(document_bytes_max) {
-    return Err(refusal(
+    return Err(RequestErrorResult::from_message(
       limits,
       format_args!("the document is {len} bytes long, over the limit of {document_bytes_max}"),
     ));
   }
-  let mut refusals = Refusals::new(limits);
+  let mut refusals = RequestErrors::new(limits);
   let answer = Syntactic::new().executable_document(&request.query, &mut refusals);
   let Ok(parsed) = answer else {
     return Err(refusals.finish("the document has a syntax error"));
@@ -616,7 +615,7 @@ fn validate<A: App>(
   let class = &bound.bound.class;
   let mut violations: Violations<'_, A::Value> = Violations {
     schema: &class.schema,
-    refusals: Refusals::new(&class.limits),
+    refusals: RequestErrors::new(&class.limits),
   };
   validate_executable(
     &class.schema,
@@ -628,7 +627,7 @@ fn validate<A: App>(
   .map_err(|_| violations.refusals.finish("the document is not valid"))?;
   let schema = Arc::clone(&class.schema);
   let Ok(holder) = Owned::new(schema, Arc::new(document), request.query.clone()) else {
-    return Err(refusal(
+    return Err(RequestErrorResult::from_message(
       &class.limits,
       format_args!("the document is not UTF-8"),
     ));
@@ -1081,60 +1080,10 @@ impl<A: App> Ops<A> {
   }
 }
 
-/// The request errors of one refused step, in the order they were found, as many as `limits` admit.
-struct Refusals<'a, V> {
-  limits: &'a Limits,
-  listed: Option<RequestErrorResult<V>>,
-}
-
-impl<'a, V> Refusals<'a, V> {
-  const fn new(limits: &'a Limits) -> Self {
-    Self {
-      limits,
-      listed: None,
-    }
-  }
-
-  /// Lists `diagnostic`, and asks for no more once the list is full.
-  fn list<D>(&mut self, diagnostic: &D) -> ControlFlow<()>
-  where
-    D: Diagnose + ?Sized,
-  {
-    let Some(error) = request_error(self.limits, diagnostic) else {
-      return ControlFlow::Continue(());
-    };
-    let Some(listed) = &mut self.listed else {
-      self.listed = RequestErrorResult::from_driver(self.limits, error).ok();
-      return ControlFlow::Continue(());
-    };
-    match listed.push(error) {
-      Ok(()) => ControlFlow::Continue(()),
-      Err(_) => ControlFlow::Break(()),
-    }
-  }
-
-  /// The errors listed, or one that says `otherwise` where none was.
-  fn finish(self, otherwise: &str) -> RequestErrorResult<V> {
-    match self.listed {
-      Some(listed) => listed,
-      None => refusal(self.limits, format_args!("{otherwise}")),
-    }
-  }
-}
-
-impl<E, V> Report<E> for Refusals<'_, V>
-where
-  E: Diagnose + ?Sized,
-{
-  fn error(&mut self, error: &E) -> ControlFlow<()> {
-    self.list(error)
-  }
-}
-
-/// [`Refusals`] over what the validator finds, which reads as text only beside its schema.
+/// [`RequestErrors`] over what the validator finds, which reads as text only beside its schema.
 struct Violations<'a, V> {
   schema: &'a Schema,
-  refusals: Refusals<'a, V>,
+  refusals: RequestErrors<'a, V>,
 }
 
 impl<S, V> Sink<S> for Violations<'_, V>
@@ -1144,63 +1093,6 @@ where
   fn diagnostic(&mut self, diagnostic: Diagnostic<S>) -> ControlFlow<()> {
     self.refusals.list(&diagnostic.display(self.schema))
   }
-}
-
-/// `diagnostic` as one request error under `limits`.
-///
-/// One that quotes a name too long for the limits, or points at more places than they admit, says
-/// as much as fits and points at its first place.
-fn request_error<V, D>(limits: &Limits, diagnostic: &D) -> Option<RequestError<V>>
-where
-  D: Diagnose + ?Sized,
-{
-  if let Ok(error) = RequestError::from_diagnose(limits, diagnostic) {
-    return Some(error);
-  }
-  let message = clip(limits, format_args!("{diagnostic}"));
-  RequestError::new(limits, &message, diagnostic.primary().span().as_slice()).ok()
-}
-
-/// One request error under `limits` that says `message`, or as much of it as they admit.
-fn refusal<V>(limits: &Limits, message: fmt::Arguments<'_>) -> RequestErrorResult<V> {
-  RequestError::new(limits, &clip(limits, message), &[])
-    .ok()
-    .and_then(|error| RequestErrorResult::from_driver(limits, error).ok())
-    // A clipped message with no location is over no limit, so this is not reached. It keeps the
-    // answer a refusal without a path that panics.
-    .unwrap_or_else(|| RequestErrorResult::new(limits, StartError::NoOperation))
-}
-
-/// As much of `message` as one request error may carry under `limits`, cut between two characters.
-fn clip(limits: &Limits, message: fmt::Arguments<'_>) -> String {
-  struct Clipped {
-    kept: String,
-    room: usize,
-  }
-
-  impl fmt::Write for Clipped {
-    fn write_str(&mut self, s: &str) -> fmt::Result {
-      let fits = s
-        .get(..s.floor_char_boundary(self.room))
-        .unwrap_or_default();
-      self.kept.push_str(fits);
-      self.room = self.room.saturating_sub(fits.len());
-      if fits.len() == s.len() {
-        Ok(())
-      } else {
-        Err(fmt::Error)
-      }
-    }
-  }
-
-  let room = limits.max_request_error_message_bytes().get();
-  let mut clipped = Clipped {
-    kept: String::new(),
-    room: usize::try_from(room).unwrap_or(usize::MAX),
-  };
-  // An error is the end of the room, which stops the rendering there.
-  let _ = fmt::write(&mut clipped, message);
-  clipped.kept
 }
 
 #[cfg(all(test, feature = "std"))]

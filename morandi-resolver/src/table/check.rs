@@ -76,7 +76,7 @@ impl fmt::Display for ServedType {
 /// object reader over a scalar of the schema's own is not checked for duplicate field names, and
 /// for a field answered twice only the later answer's type and arguments are compared.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Mismatches(Vec<String>);
+pub struct Mismatches(pub(crate) Vec<String>);
 
 impl Mismatches {
   /// Each of them, as a sentence.
@@ -293,7 +293,7 @@ type Fields<R, K> = BTreeMap<&'static str, (Field<R, K>, Parent)>;
 
 impl<R: Resolver, K: Kind> Answers<R, K> {
   /// The table that these are for `served`, or the disagreements found while comparing them.
-  pub(crate) fn check(self, served: &Served) -> Result<Table<R, K>, Mismatches> {
+  pub(crate) fn against(self, served: &Served) -> Result<Table<R, K>, Mismatches> {
     let schema = Schema::of(served);
     let mut wrong = Vec::new();
     let mut ours: BTreeMap<&'static str, Fields<R, K>> = BTreeMap::new();

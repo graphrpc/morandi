@@ -1,0 +1,199 @@
+//! The values of an operation: what a resolver answered, and what a client wrote.
+
+use core::fmt;
+use std::{format, vec::Vec};
+
+use morandi_proto::{
+  Leaf,
+  coerce::{Build, Input, Literal, Refusal},
+  json::{self, Json},
+  session,
+};
+use morandi_compiler::schema::Schema;
+
+use super::{
+  Table,
+  written::{self, writes},
+};
+use crate::{Fields, Held, Items, Kind, Resolver, Utf8Bytes, Value, Written};
+
+/// One value of an operation.
+#[derive(Clone, Debug)]
+pub(crate) enum Datum<K: Kind> {
+  /// What stands for the object of a root, which has no value. No resolver answers it, so a field
+  /// whose parent is this one is a root field of the operation.
+  Root,
+  /// What a resolver answered, or a part of it.
+  Answered(Value<K>),
+  /// What a client wrote, coerced by the schema.
+  Written(Written<K>),
+}
+
+impl<K: Kind> Datum<K> {
+  /// What a client wrote. Nothing else is given to a builder of what it wrote.
+  pub(super) fn into_written(self) -> Written<K> {
+    match self {
+      Self::Written(written) => written,
+      Self::Root | Self::Answered(_) => Written::Null,
+    }
+  }
+}
+
+/// Where the values of one operation live. It answers what execution asks about them.
+pub(crate) struct Space<R: Resolver, K: Kind> {
+  table: Table<R, K>,
+  resolver: Held<R, K>,
+  /// The context that the caller gave, for a report.
+  context: Held<R::Context, K>,
+}
+
+impl<R: Resolver, K: Kind> Space<R, K> {
+  pub(super) fn new(
+    table: Table<R, K>,
+    resolver: Held<R, K>,
+    context: Held<R::Context, K>,
+  ) -> Self {
+    Self {
+      table,
+      resolver,
+      context,
+    }
+  }
+
+  /// Refuses what a client wrote for the scalar `name` of the schema's own, where something that
+  /// is given one could not read it.
+  fn accepted(&self, name: &str, written: Written<K>) -> Result<Datum<K>, Refusal> {
+    match self.table.rows.accepts(name, &written) {
+      Ok(()) => Ok(Datum::Written(written)),
+      Err(failure) => {
+        if let Some(cause) = failure.cause() {
+          let (resolver, context) = (self.resolver.get(), self.context.get());
+          resolver.report(context, name, cause);
+        }
+        Err(Refusal::new(failure.message()))
+      }
+    }
+  }
+}
+
+/// Builds the values of variables, before anything runs.
+impl<R: Resolver, K: Kind> Build for Space<R, K> {
+  type Value = Datum<K>;
+
+  writes!();
+
+  fn custom_scalar(&mut self, name: &str, input: &impl Input) -> Result<Datum<K>, Refusal> {
+    self.accepted(name, written::of_input(input)?)
+  }
+
+  fn custom_scalar_literal(
+    &mut self,
+    name: &str,
+    literal: &impl Literal,
+  ) -> Result<Datum<K>, Refusal> {
+    // It is the default of a variable, and no variable stands in one.
+    self.accepted(name, written::of_literal(literal, &|_| None)?)
+  }
+}
+
+impl<R: Resolver, K: Kind> session::Space for Space<R, K> {
+  fn is_null(&self, value: &Datum<K>) -> bool {
+    matches!(
+      value,
+      Datum::Answered(Value::Null) | Datum::Written(Written::Null)
+    )
+  }
+
+  fn as_bool(&self, value: &Datum<K>) -> Option<bool> {
+    match value {
+      Datum::Written(Written::Bool(value)) => Some(*value),
+      _ => None,
+    }
+  }
+
+  fn as_str<'a>(&'a self, value: &'a Datum<K>) -> Option<&'a str> {
+    match value {
+      Datum::Written(Written::Text(text)) => Some(text),
+      _ => None,
+    }
+  }
+
+  fn list_len(&self, value: &Datum<K>) -> Option<usize> {
+    match value {
+      Datum::Answered(Value::List(list)) => Some(list.len()),
+      _ => None,
+    }
+  }
+
+  fn list_item(&mut self, value: &Datum<K>, index: usize) -> Datum<K> {
+    let item = match value {
+      Datum::Answered(Value::List(list)) => list.item(index),
+      _ => None,
+    };
+    Datum::Answered(item.unwrap_or(Value::Null))
+  }
+
+  fn type_name<'a>(&'a self, value: &'a Datum<K>) -> Option<&'a str> {
+    match value {
+      Datum::Answered(Value::Object(object)) => Some(object.name()),
+      _ => None,
+    }
+  }
+
+  fn coerce_leaf(&mut self, value: Datum<K>, leaf: Leaf<'_>) -> Option<Datum<K>> {
+    match value {
+      Datum::Answered(value) => leaf_of(&self.table.schema, value, leaf).map(Datum::Answered),
+      Datum::Root | Datum::Written(_) => None,
+    }
+  }
+}
+
+/// `value` as the response has it where the schema says `leaf`, or `None` where it may not stand
+/// there.
+pub(super) fn leaf_of<K: Kind>(
+  schema: &Schema,
+  value: Value<K>,
+  leaf: Leaf<'_>,
+) -> Option<Value<K>> {
+  let is_one = match (leaf, &value) {
+    (Leaf::Int, Value::Int(value)) => i32::try_from(*value).is_ok(),
+    (Leaf::Float | Leaf::Scalar(_), Value::Float(value)) => value.is_finite(),
+    (Leaf::String | Leaf::Id | Leaf::Scalar(_), Value::Text(_)) => true,
+    (Leaf::Boolean | Leaf::Scalar(_), Value::Bool(_)) => true,
+    (Leaf::Enum(of), Value::Enum(name)) => is_value_of(schema, of, name),
+    (Leaf::Scalar(_), Value::Int(_) | Value::Enum(_)) => true,
+    // The two that a schema lets stand for another, and a response writes as that. An `Int` that
+    // a `Float` does not hold exactly is none of them: it would be written as another number.
+    (Leaf::Float, Value::Int(value)) if value.unsigned_abs() <= 1 << f64::MANTISSA_DIGITS => {
+      return Some(Value::Float(*value as f64));
+    }
+    (Leaf::Id, Value::Int(value)) => return Some(Value::Text(format!("{value}").into())),
+    _ => false,
+  };
+  is_one.then_some(value)
+}
+
+/// Whether the enum `of` of `schema` has the value `name`.
+fn is_value_of(schema: &Schema, of: &str, name: &str) -> bool {
+  let of = schema
+    .sym(of.as_bytes())
+    .and_then(|of| schema.type_of_sym(of));
+  let value = schema.sym(name.as_bytes());
+  of.zip(value)
+    .is_some_and(|(of, value)| schema.has_enum_value(of, value))
+}
+
+/// Writes a leaf that [`leaf_of`] let stand, or a part of an error's `extensions`.
+pub(crate) fn write_leaf<K: Kind, W: fmt::Write>(
+  value: &Datum<K>,
+  json: &mut Json<W>,
+) -> Result<(), json::Error> {
+  match value {
+    Datum::Answered(Value::Bool(value)) => json.bool(*value),
+    Datum::Answered(Value::Int(value)) => json.int_leaf(*value),
+    Datum::Answered(Value::Float(value)) => json.double(*value),
+    Datum::Answered(Value::Text(text)) => json.string(text),
+    Datum::Answered(Value::Enum(name)) => json.string(name),
+    _ => json.null(),
+  }
+}

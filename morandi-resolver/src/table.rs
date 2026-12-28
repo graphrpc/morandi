@@ -362,10 +362,16 @@ pub struct Call<R: Resolver, K: Kind> {
 }
 
 /// `Product.reviews`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct Name {
   of: &'static str,
   field: &'static str,
+}
+
+impl fmt::Debug for Name {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    write!(f, "{}.{}", self.of, self.field)
+  }
 }
 
 impl<R: Resolver, K: Kind> Call<R, K> {
@@ -419,10 +425,10 @@ impl<R: Resolver, K: Kind> Call<R, K> {
 pub(crate) fn report<R: Resolver>(
   resolver: &R,
   context: &R::Context,
-  Name { of, field }: Name,
+  field: Name,
   cause: &(dyn core::error::Error + 'static),
 ) {
-  resolver.report(context, &format!("{of}.{field}"), cause);
+  resolver.report(context, &format!("{field:?}"), cause);
 }
 
 pub(crate) trait Levels<R: Resolver, K: Kind>: Send + Sync {

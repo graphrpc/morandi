@@ -514,7 +514,7 @@ pub use request::{
   Argument, ArgumentSource, FieldRequest, NamedVariable, ReqId, SourceField,
   error::{
     RefusedEntry, RequestError, RequestErrorCeiling, RequestErrorEntry, RequestErrorResult,
-    TooLarge,
+    RequestErrors, TooLarge,
   },
 };
 #[cfg(all(any(feature = "std", feature = "alloc"), target_has_atomic = "ptr"))]
