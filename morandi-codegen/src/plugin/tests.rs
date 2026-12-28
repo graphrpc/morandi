@@ -1141,3 +1141,103 @@ fn a_missing_struct_says_why() {
   assert_eq!(answers, ["false", "false", "false"]);
   told(&reports, &why);
 }
+
+/// Writes down each field that the plan leaves out: its name and its type.
+struct LeftOut {
+  needs: bool,
+  seen: Mutex<Vec<String>>,
+}
+
+impl Plugin for LeftOut {
+  fn name(&self) -> &str {
+    "left-out"
+  }
+
+  fn needs_left_out(&self) -> bool {
+    self.needs
+  }
+
+  fn items(&self, cx: &mut PluginCx<'_, '_>, def: Def<'_>) -> Items {
+    let mut seen = self.seen.lock().expect("no hook panicked");
+    for &field in cx.left_out(def.id()) {
+      let (name, ty) = (cx.left_out_name(field), cx.left_out_type(field));
+      let ty = ty.map(|ty| ty.ty().to_token_stream().to_string().replace(' ', ""));
+      seen.push(format!("{} {}", name.expect("a name"), ty.expect("a type")));
+    }
+    for field in cx.members(def.id()) {
+      assert!(cx.left_out_type(*field).is_none(), "the item has it");
+    }
+    Items::new()
+  }
+}
+
+#[test]
+fn a_field_that_the_plan_leaves_out_keeps_its_type() {
+  let analysis = one(
+    "interface Edge<T> { node: T! }\ntype User { id: ID!  best: User! }\n\
+     type UserEdge implements Edge<User> { node: User! }\n\
+     type Both<T> { first: T!  maybe: T }\n\
+     type Query { a: Int  allEdges: [Edge<User>!]!  type: Both<User> }\n",
+  );
+  let model = analysis.model();
+  let ask = |needs: bool| {
+    let plugin = LeftOut {
+      needs,
+      seen: Mutex::new(Vec::new()),
+    };
+    let mut plan = Plan::new(&analysis);
+    for of in ["User", "Query"] {
+      for field in model.def(def(model, of)).fields() {
+        if !["a", "id"].contains(&model.member(field).name()) {
+          plan.leave_out(field);
+        }
+      }
+    }
+    let output = run_with(&Owner::new(), plan, &[&plugin], &analysis);
+    let file = output.file().expect("a file").to_owned();
+    (plugin.seen.into_inner().expect("no hook panicked"), file)
+  };
+  let (seen, file) = ask(true);
+  assert_eq!(
+    seen,
+    [
+      // In no box: no struct holds itself by it.
+      "best super::app::User",
+      "all_edges ::std::vec::Vec<super::app::EdgeUserValue>",
+      "r#type ::core::option::Option<super::app::Both<::core::option::Option<super::app::User>>>",
+    ]
+  );
+  // Nothing else names `Both<User>`, which asks this of its argument.
+  assert!(file.contains("impl ::vitrina::Nullness<"), "{file}");
+  let (seen, file) = ask(false);
+  assert!(seen.is_empty(), "{seen:?}");
+  assert!(!file.contains("impl ::vitrina::Nullness<"), "{file}");
+}
+
+#[test]
+fn a_field_that_a_plugin_answers_has_the_ceiling_of_every_other() {
+  let analysis = one(
+    "type F<T, A = T, B = T> { v: T }\n\
+     type Query { a: Int  v: F<F<F<F<F<F<F<F<Int>>>>>>>> }\n",
+  );
+  let ask = |needs: bool| {
+    let plugin = LeftOut {
+      needs,
+      seen: Mutex::new(Vec::new()),
+    };
+    let (model, mut plan) = (analysis.model(), Plan::new(&analysis));
+    let mut fields = model.def(def(model, "Query")).fields().into_iter();
+    let field = fields.find(|&field| model.member(field).name() == "v");
+    plan.leave_out(field.expect("the field"));
+    run_with(&Owner::new(), plan, &[&plugin], &analysis)
+  };
+  // Whom nobody asks is written nowhere.
+  assert!(ask(false).file().is_some());
+  let refused = ask(true);
+  let told = refused.diagnostics().iter().next().expect("a report");
+  assert_eq!(told.code(), DiagnosticKind::Unsupported.code());
+  assert!(
+    told.to_string().contains("more than 1024 Rust types"),
+    "{told}"
+  );
+}
