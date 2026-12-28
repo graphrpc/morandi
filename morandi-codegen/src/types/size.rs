@@ -144,6 +144,7 @@ pub(crate) fn positions_fit(cx: &mut Cx<'_>, outline: &Outline, sizes: &Sizes) -
     let arguments = arguments.flat_map(|&field| outline.arguments_of(field));
     let members = members
       .iter()
+      .chain(outline.left_out(id))
       .chain(arguments)
       .map(|&member| model.member(member))
       .filter(|&member| position_repr(model, member).is_none())

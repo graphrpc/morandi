@@ -283,7 +283,7 @@ pub(crate) fn named(
     for at in defaults {
       finder.position(at, true);
     }
-    for &member in outline.members(id) {
+    for &member in outline.members(id).iter().chain(outline.left_out(id)) {
       let member = model.member(member);
       if position_repr(model, member).is_none()
         && let Some(at) = member.ty()

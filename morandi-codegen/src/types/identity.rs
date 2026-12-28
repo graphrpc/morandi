@@ -130,7 +130,8 @@ impl Identity {
         }
       }
 
-      for &member_id in outline.members(def_id) {
+      let asked = outline.left_out(def_id);
+      for &member_id in outline.members(def_id).iter().chain(asked) {
         #[cfg(test)]
         crate::steps::tick();
         if let Some(rt) = field_types.get(&member_id) {

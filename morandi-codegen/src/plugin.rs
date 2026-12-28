@@ -119,6 +119,12 @@ pub trait Plugin: Sync {
   fn needs_arguments(&self) -> bool {
     false
   }
+
+  /// Whether it answers the fields that the run's plan leaves out of an object's item. The run then
+  /// gives each of them a name and a Rust type, as if the item had it: [`PluginCx::left_out`].
+  fn needs_left_out(&self) -> bool {
+    false
+  }
 }
 
 /// What a plugin's hook is handed: the schema, the run's tables, and the items the file holds.
@@ -214,6 +220,31 @@ impl<'w, 'a> PluginCx<'w, 'a> {
   /// writes, read [`item`](Self::item): it is what the file holds.
   pub fn members(&self, def: DefId) -> &'w [MemberId] {
     self.tables.outline().item_members(def)
+  }
+
+  /// The fields that the run's plan leaves out of the item of the object `def`, in the schema's order.
+  /// None unless a plugin of the run answers [`needs_left_out`](Plugin::needs_left_out), and none of
+  /// an item that this run does not write.
+  pub fn left_out(&self, def: DefId) -> &'w [MemberId] {
+    self.tables.outline().left_out(def)
+  }
+
+  /// The name that `field`, one of [`left_out`](Self::left_out), would have in the item.
+  pub fn left_out_name(&self, field: MemberId) -> Option<&'w Ident> {
+    self.of_left_out(field)?;
+    self.tables.member_name(field)
+  }
+
+  /// The Rust type that `field`, one of [`left_out`](Self::left_out), would have in the item, spelled
+  /// from its object's module. It is never in a box against recursion, since no item holds it.
+  pub fn left_out_type(&self, field: MemberId) -> Option<&'w RustType> {
+    self.of_left_out(field)?;
+    self.tables.field_type(field)
+  }
+
+  fn of_left_out(&self, field: MemberId) -> Option<MemberId> {
+    let owner = self.model().member(field).owner();
+    self.left_out(owner).contains(&field).then_some(field)
   }
 
   /// Where `def`'s item is.

@@ -1206,7 +1206,8 @@ impl<G: Generator + ?Sized> Visitor for Driver<'_, G> {
           param_defaults.insert((id, param.index()), rust_type);
         }
       }
-      for &member_id in tables.outline().members(id) {
+      let asked = tables.outline().left_out(id);
+      for &member_id in tables.outline().members(id).iter().chain(asked) {
         let member = model.member(member_id);
         let mut gen_cx = GenCx::new(cx, &tables, self.options, Some(def.module()), &self.reports);
         let at = Position::Member(member);

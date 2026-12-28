@@ -120,6 +120,9 @@ pub(crate) struct Outline {
   arguments: BTreeMap<DefId, Vec<MemberId>>,
   /// The arguments of each of those fields.
   arguments_of: BTreeMap<MemberId, Vec<MemberId>>,
+  /// The fields that the plan leaves out of each object that this run writes, where a plugin answers
+  /// them.
+  left_out: BTreeMap<DefId, Vec<MemberId>>,
 }
 
 impl Outline {
@@ -218,6 +221,16 @@ impl Outline {
       }
     }
 
+    let mut left_out = BTreeMap::<DefId, Vec<MemberId>>::new();
+    if plugins.iter().any(|plugin| plugin.needs_left_out()) {
+      for &field in plan.into_iter().flat_map(Plan::left_out) {
+        let owner = model.member(field).owner();
+        if run[owner.get() as usize] == Disposition::Emit(Kind::Object) {
+          left_out.entry(owner).or_default().push(field);
+        }
+      }
+    }
+
     let argument_options = argument_options(options, plugins);
     let (mut arguments, mut arguments_of) = (BTreeMap::new(), BTreeMap::new());
     if argument_options.is_some() {
@@ -253,6 +266,7 @@ impl Outline {
       argument_options,
       arguments,
       arguments_of,
+      left_out,
     };
     for (&id, held) in plan.into_iter().flat_map(Plan::held) {
       let def = model.def(id);
@@ -423,6 +437,11 @@ impl Outline {
   /// leaves out too. None when the run writes no such struct, and none for an item that is not here.
   pub(crate) fn arguments(&self, def: DefId) -> &[MemberId] {
     self.arguments.get(&def).map_or(&[], Vec::as_slice)
+  }
+
+  /// The fields of the object `def` that the plan leaves out and a plugin answers, in the schema's order.
+  pub(crate) fn left_out(&self, def: DefId) -> &[MemberId] {
+    self.left_out.get(&def).map_or(&[], Vec::as_slice)
   }
 
   /// The arguments of `field`, one of those, in order.

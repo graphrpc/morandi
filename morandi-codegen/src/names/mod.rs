@@ -343,6 +343,16 @@ impl Names {
             def.type_params().next().is_some(),
             &mut members,
           );
+          // A plugin names these beside the item, and not in it.
+          name_fields(
+            cx,
+            model,
+            rust_attrs,
+            outline.left_out(id),
+            "field",
+            false,
+            &mut members,
+          );
         }
         Kind::Interface => {
           name_fields(
