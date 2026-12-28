@@ -106,15 +106,13 @@ use apollo_compiler::{
 };
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use morandi::{
-  lexer::tokora::{Parse as _, Parser as MorandiParser},
   parser::graphql::{
-    GraphQL, Lossless,
+    Lossless,
     ast::ExecutableDocument as MorandiExecutable,
-    error::GraphqlErrors,
     lossless::{
       Parse as LosslessParse, parse_executable_document, project_executable_document_recovered,
     },
-    syntactic::{GraphqlLexer, executable_document},
+    syntactic::{self, executable_document},
   },
   validator::{Budget, First, Schema, Scratch, validate_executable},
 };
@@ -145,15 +143,7 @@ const WORKLOADS: &[Workload] = &[
 ];
 
 fn morandi_parse(query: &str) -> MorandiExecutable<&str> {
-  MorandiParser::with_parser::<
-    GraphqlLexer<'_, str>,
-    MorandiExecutable<&str>,
-    GraphqlErrors<&str>,
-    _,
-    GraphQL,
-  >(executable_document)
-  .parse_str(query)
-  .expect("the benchmark query parses")
+  syntactic::parse(executable_document, query).expect("the benchmark query parses")
 }
 
 /// Why the lossless roads to a validated document do not describe this workload the way the

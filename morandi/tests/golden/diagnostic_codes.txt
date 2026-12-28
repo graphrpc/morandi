@@ -203,6 +203,7 @@ SyntaxErrorKind::LeadingPathSeparator = morandi::syntax::leading-path-separator
 SyntaxErrorKind::LeadingZero = morandi::syntax::leading-zero
 SyntaxErrorKind::LineTerminatorInString = morandi::syntax::line-terminator-in-string
 SyntaxErrorKind::NestingLimit = morandi::syntax::nesting-limit
+SyntaxErrorKind::OutOfMemory = morandi::syntax::out-of-memory
 SyntaxErrorKind::ReservedPrefix = morandi::syntax::reserved-prefix
 SyntaxErrorKind::ResourceLimit = morandi::syntax::resource-limit
 SyntaxErrorKind::TokenBudget = morandi::syntax::token-budget

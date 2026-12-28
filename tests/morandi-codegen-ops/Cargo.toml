@@ -10,8 +10,8 @@ description = "Holds a generated tree whose items the trees of `morandi-codegen-
 publish = false
 
 [dependencies]
-vitrina = { version = "0.1.3", default-features = false, features = ["std"] }
-packvec = "0.1"
+vitrina = { version = "0.1.6", default-features = false, features = ["std"] }
+packvec = "0.2"
 
 [build-dependencies]
 morandi-codegen = { path = "../../morandi-codegen" }

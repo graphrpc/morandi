@@ -272,21 +272,23 @@ fn a_joint_pair_the_text_separates_falls_back() {
 
 #[test]
 fn what_rustc_refuses_is_no_source() {
-  // Cases, each emitted as tokens proc-macro2 lexes and `Display` writes back, and each
-  // refused by rustc's lexer: Rust 2024's reserved `##`; a raw tab and a raw line feed in a
-  // character and a byte literal; an exponent with no digits; and proc-macro2's synthetic error
-  // literal, which rustc reads as an empty group.
+  // Cases proc-macro2 lexes and `Display` writes back, each refused by rustc's lexer: Rust 2024's
+  // reserved `##`, an exponent with no digits, and proc-macro2's synthetic error literal (which
+  // rustc reads as an empty group).
   for text in [
     "m!(##);",
-    "m!('\t');",
-    "m!('\n');",
-    "m!(b'\t');",
-    "m!(b'\n');",
     "const S: &str = stringify!(1e);",
     "m!((/*ERROR*/));",
   ] {
     let one = parsed(text);
     assert_eq!(published(&one, 0), None, "{text:?}");
+  }
+  // A raw tab or raw line feed in a character or byte literal is refused by proc-macro2 1.0.112+
+  // itself, and by `published` under earlier proc-macro2 releases.
+  for text in ["m!('\t');", "m!('\n');", "m!(b'\t');", "m!(b'\n');"] {
+    if let Ok(one) = syn::parse_str::<Item>(text) {
+      assert_eq!(published(&one, 0), None, "{text:?}");
+    }
   }
   // proc-macro2 reads the synthetic error literal as a literal.
   let error = lexed("(/*ERROR*/)").into_iter().next().expect("a token");

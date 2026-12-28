@@ -1618,8 +1618,10 @@ pub mod app {
             &mut self,
         ) -> ::std::vec::Vec<T::NonNull>
         where
-            ::std::vec::Vec<T::NonNull> : ::core::default::Default {
-            ::core::mem::take(&mut self.items)
+            ::std::vec::Vec<T::NonNull> : ::vitrina::__private::TakeDefault {
+            < ::std::vec::Vec<T::NonNull> as ::vitrina::__private::TakeDefault> ::take_default(
+                &mut self.items
+            )
         }
         /// Returns the number of items in `items`.
         pub fn items_len(&self,) -> ::core::primitive::usize {

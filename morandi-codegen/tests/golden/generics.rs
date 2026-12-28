@@ -277,8 +277,10 @@ pub mod app {
         /// Takes `items` out, leaving its default value.
         pub fn take_items(
             &mut self,
-        ) -> ::std::vec::Vec<T> where ::std::vec::Vec<T> : ::core::default::Default {
-            ::core::mem::take(&mut self.items)
+        ) -> ::std::vec::Vec<T> where ::std::vec::Vec<T> : ::vitrina::__private::TakeDefault {
+            < ::std::vec::Vec<T> as ::vitrina::__private::TakeDefault> ::take_default(
+                &mut self.items
+            )
         }
         /// Returns the number of items in `items`.
         pub fn items_len(&self,) -> ::core::primitive::usize {
@@ -947,8 +949,10 @@ pub mod app {
             &mut self,
         ) -> ::std::vec::Vec<super::app::Tree<T> >
         where
-            ::std::vec::Vec<super::app::Tree<T> > : ::core::default::Default {
-            ::core::mem::take(&mut self.children)
+            ::std::vec::Vec<super::app::Tree<T> > : ::vitrina::__private::TakeDefault {
+            < ::std::vec::Vec<super::app::Tree<T> > as ::vitrina::__private::TakeDefault> ::take_default(
+                &mut self.children
+            )
         }
         /// Returns the number of items in `children`.
         pub fn children_len(&self,) -> ::core::primitive::usize {
