@@ -312,3 +312,66 @@ fn a_set_calls_each_rule_in_field_order_and_keeps_what_each_reports() {
     .collect::<Vec<Code>>();
   assert_eq!(codes, [FIRST, SECOND]);
 }
+
+/// A walk with all five position-reading rules constructs the table once, and a walk where no rule
+/// asks constructs none.
+#[cfg(feature = "std")]
+#[test]
+fn positions_table_is_built_once_for_all_five_rules_and_not_when_unrequested() {
+  use crate::graphqlx::{DiagnosticKind, SourceFile, code::schema, positions};
+
+  let source = "\
+type Obj { x: Int }
+input In { x: Int }
+type Box<T> { v: T }
+input Dep<T> { a: T @deprecated }
+input Choice<T> @oneOf { a: T }
+input Hold<T> { r: T }
+union Either<T> = Obj | T
+type Query {
+  out: Box<In>
+  either: Either<Obj!>
+  f(a: Dep<Int!>, b: Choice<Int!>, c: Hold<TypeRef>): Int
+}
+";
+  let root = Package::new("app", Layout::Flat, Tier::Std)
+    .with_files([SourceFile::new("schema.graphqlx", source)]);
+
+  let before = positions::constructions();
+  let analysis = analyze(&root, &[], &Limits::new(), &Options::new());
+  assert_eq!(positions::constructions() - before, 1);
+  assert!(analysis.model().unions().any_generic());
+
+  let reported: Vec<Code> = analysis
+    .diagnostics()
+    .iter()
+    .map(|diagnostic: &Diagnostic| diagnostic.code())
+    .collect();
+  for expected in [
+    schema::FIELD_TYPE_NOT_OUTPUT_TYPE,
+    schema::DEPRECATED_REQUIRED_INPUT_FIELD,
+    schema::ONE_OF_FIELD_NOT_NULLABLE,
+    DiagnosticKind::TypeRefMisuse.code(),
+    DiagnosticKind::UnionMemberNonNull.code(),
+  ] {
+    assert!(
+      reported.contains(&expected),
+      "expected diagnostic {expected:?}, got {reported:?}"
+    );
+  }
+
+  // Walking with all five rules through `visit` also builds `Positions` exactly once.
+  let before = positions::constructions();
+  let _ = visit(
+    &analysis,
+    Packages::Supplied,
+    &mut Rules::of(&Options::new()),
+  );
+  assert_eq!(positions::constructions() - before, 1);
+
+  // Walking with visitors that never ask for `Positions` builds none.
+  let before = positions::constructions();
+  let _ = visit(&analysis, Packages::Supplied, &mut Pair::default());
+  let _ = visit(&analysis, Packages::Supplied, &mut ());
+  assert_eq!(positions::constructions() - before, 0);
+}
