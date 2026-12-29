@@ -3,14 +3,17 @@
 use core::num::NonZeroU32;
 
 use graphql_http_proto::{Event, Options, StaleKind};
+use morandi_proto::{Extensions, Limits};
 
 use super::{
   TWO,
   office::{Auth, Told},
   post, post_with,
+  rig::Rig,
   schema::TestValue,
   site::{Client, Site, pass},
 };
+use crate::FieldError;
 
 fn done() -> TestValue {
   TestValue::Text("done".to_owned())
@@ -231,17 +234,172 @@ async fn a_source_gives_one_item_for_each_demand() {
   }
 }
 
+/// An immediate source opening error produces the exact same bytes (including extensions, under
+/// both default and tight limits) as a deferred opening error over SSE and WebSocket.
 #[tokio::test(start_paused = true)]
 async fn a_source_that_does_not_open() {
-  for name in ["shut", "late"] {
-    let site = Site::with(Options::new());
-    let client = site.enter();
-    client.send(&streams(&format!("subscription {{ {name} }}")));
-    pass(5).await;
-    let text = client.text();
-    assert!(text.contains(&format!(r#""message":"{name}""#)), "{text}");
-    assert!(text.contains(r#""extensions":{"code":7}"#), "{text}");
+  let strip_date = |raw: &[u8]| -> Vec<u8> {
+    let text = core::str::from_utf8(raw).expect("valid utf-8 HTTP response");
+    text
+      .split_inclusive('\n')
+      .filter(|line| !line.starts_with("Date:"))
+      .collect::<String>()
+      .into_bytes()
+  };
+
+  for tight in [false, true] {
+    let auth = if tight {
+      "Authorization: tight\r\n"
+    } else {
+      ""
+    };
+    let message = if tight { "ééé" } else { "shut" };
+
+    // SSE: compare full HTTP response bytes (minus the `Date:` header line).
+    let mut sse_answers = Vec::new();
+    for later in [false, true] {
+      let site = Site::with(Options::new());
+      {
+        let mut book = site.office.book();
+        book.later = later;
+        book.source_error = Some(message);
+      }
+      let client = site.enter();
+      client.send(&post_with(
+        "subscription { shut }",
+        &format!("Accept: text/event-stream\r\n{auth}"),
+      ));
+      pass(5).await;
+      let bytes = strip_date(&client.pipe().received);
+      let text = String::from_utf8(bytes.clone()).expect("valid utf-8");
+      if tight {
+        assert!(text.contains(r#""message":"éé""#), "{text}");
+        assert!(!text.contains(r#""extensions""#), "{text}");
+      } else {
+        assert!(text.contains(r#""message":"shut""#), "{text}");
+        assert!(text.contains(r#""extensions":{"code":7}"#), "{text}");
+      }
+      sse_answers.push(bytes);
+    }
+    assert_eq!(sse_answers[0], sse_answers[1]);
+
+    // WebSocket: compare the exact wire frames after `connection_ack`.
+    let mut ws_answers = Vec::new();
+    for later in [false, true] {
+      let site = Site::with(Options::new());
+      {
+        let mut book = site.office.book();
+        book.later = later;
+        book.source_error = Some(message);
+      }
+      let client = socket_with(&site, auth).await;
+      client.pipe().received.clear();
+      client
+        .pipe()
+        .send_octets(&subscribe("1", "subscription { shut }"));
+      pass(5).await;
+      let bytes = client.pipe().received.clone();
+      let text = String::from_utf8_lossy(&bytes);
+      if tight {
+        assert!(text.contains(r#""message":"éé""#), "{text}");
+        assert!(!text.contains(r#""extensions""#), "{text}");
+      } else {
+        assert!(text.contains(r#""message":"shut""#), "{text}");
+        assert!(text.contains(r#""extensions":{"code":7}"#), "{text}");
+      }
+      ws_answers.push(bytes);
+    }
+    assert_eq!(ws_answers[0], ws_answers[1]);
   }
+}
+
+/// Failing to open a subscription source—whether returned immediately via `Resolution::Error` or
+/// delivered late—produces identical wire bytes (including extensions) and asks for zero source
+/// demands.
+#[tokio::test(start_paused = true)]
+async fn a_source_that_fails_to_open_asks_no_demand() {
+  let make_error = || {
+    let mut extensions = Extensions::new(&Limits::new());
+    extensions.insert("code", TestValue::Int(7)).unwrap();
+    FieldError::new("shut").with_extensions(extensions)
+  };
+  let strip_date = |raw: &[u8]| -> Vec<u8> {
+    let text = core::str::from_utf8(raw).expect("valid utf-8 HTTP response");
+    text
+      .split_inclusive('\n')
+      .filter(|line| !line.starts_with("Date:"))
+      .collect::<String>()
+      .into_bytes()
+  };
+
+  // SSE: immediate vs deferred failure, both with zero `Action::SourceDemand`.
+  let mut sse_answers = Vec::new();
+  for immediate in [true, false] {
+    let mut rig = Rig::new(Options::new());
+    if immediate {
+      rig.desk().source_error = Some(make_error());
+    }
+    rig.pipe().send(&streams("subscription { shut }"));
+    assert!(!rig.run(5).await);
+    assert_eq!(rig.desk().demands, 0);
+    if !immediate {
+      rig.desk().fail_source(make_error());
+      assert!(!rig.run(5).await);
+      assert_eq!(rig.desk().demands, 0);
+    }
+    let bytes = strip_date(&rig.pipe().received);
+    let text = String::from_utf8(bytes.clone()).expect("valid utf-8");
+    assert!(text.contains(r#""message":"shut""#), "{text}");
+    assert!(text.contains(r#""extensions":{"code":7}"#), "{text}");
+    sse_answers.push(bytes);
+  }
+  assert_eq!(sse_answers[0], sse_answers[1]);
+
+  // WebSocket: immediate vs deferred failure, both with zero `Action::SourceDemand`.
+  let mut ws_answers = Vec::new();
+  for immediate in [true, false] {
+    let mut rig = Rig::new(Options::new());
+    if immediate {
+      rig.desk().source_error = Some(make_error());
+    }
+    rig.pipe().send(
+      "GET /graphql HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+       Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\
+       Sec-WebSocket-Protocol: graphql-transport-ws\r\n\r\n",
+    );
+    assert!(!rig.run(5).await);
+    rig
+      .pipe()
+      .send_octets(&message(r#"{"type":"connection_init"}"#));
+    assert!(!rig.run(5).await);
+    assert!(String::from_utf8_lossy(&rig.pipe().received).contains("connection_ack"));
+    rig.pipe().received.clear();
+    rig
+      .pipe()
+      .send_octets(&subscribe("1", "subscription { shut }"));
+    assert!(!rig.run(5).await);
+    assert_eq!(rig.desk().demands, 0);
+    if !immediate {
+      rig.desk().fail_source(make_error());
+      assert!(!rig.run(5).await);
+      assert_eq!(rig.desk().demands, 0);
+    }
+    let bytes = rig.pipe().received.clone();
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains(r#""message":"shut""#), "{text}");
+    assert!(text.contains(r#""extensions":{"code":7}"#), "{text}");
+    ws_answers.push(bytes);
+  }
+  assert_eq!(ws_answers[0], ws_answers[1]);
+
+  // Contrast: opening a source asks for one initial demand.
+  let mut rig = Rig::new(Options::new());
+  rig.pipe().send(&streams("subscription { ticks }"));
+  assert!(!rig.run(5).await);
+  assert_eq!(rig.desk().demands, 0);
+  rig.desk().open_source();
+  assert!(!rig.run(5).await);
+  assert_eq!(rig.desk().demands, 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -277,7 +435,7 @@ async fn a_source_that_fails_on_a_socket() {
   assert!(!text.contains(r#""type":"complete""#), "{text}");
 }
 
-/// The channel wakes the task for what the adapter answers by itself.
+/// An immediate source failure is delivered even while another operation waits.
 #[tokio::test(start_paused = true)]
 async fn a_source_that_fails_at_once_is_told_at_once() {
   let site = Site::with(Options::new());
@@ -297,12 +455,17 @@ async fn a_source_that_fails_at_once_is_told_at_once() {
 
 /// A client whose WebSocket is acknowledged.
 async fn socket(site: &Site) -> Client {
+  socket_with(site, "").await
+}
+
+/// A client whose WebSocket is acknowledged after upgrading with extra `headers`.
+async fn socket_with(site: &Site, headers: &str) -> Client {
   let client = site.enter();
-  client.send(
+  client.send(&format!(
     "GET /graphql HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
      Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\
-     Sec-WebSocket-Protocol: graphql-transport-ws\r\n\r\n",
-  );
+     Sec-WebSocket-Protocol: graphql-transport-ws\r\n{headers}\r\n"
+  ));
   pass(5).await;
   client
     .pipe()

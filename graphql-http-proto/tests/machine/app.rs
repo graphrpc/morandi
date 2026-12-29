@@ -16,7 +16,7 @@ use morandi_proto::{
   coerce::{Build, Input, InputKind, Literal, Refusal},
   cost::CostPolicy,
   json::{Error, Json},
-  session::{FieldCx, FieldError, OpId, Resolution, Resolve, ResolveToken, Space},
+  session::{FieldCx, FieldError, OpId, Resolution, Resolve, ResolveToken, SourceCx, Space},
 };
 use morandi_compiler::schema::Schema;
 use morandi_parser::graphql::{Syntactic, ast::InputValue};
@@ -423,9 +423,9 @@ impl Resolve<'static, Bytes, TestSpace, RequestContext<TestApp>, Owned<Bytes>> f
 
   fn source(
     &mut self,
-    cx: &mut Cx<'_>,
+    cx: &mut SourceCx<'_, Bytes, TestSpace, RequestContext<TestApp>>,
     field: &SourceField<'_, 'static, Bytes, TestValue, Owned<Bytes>>,
-  ) -> Resolution<()> {
+  ) -> Resolution<(), TestValue> {
     self.ran(cx.op());
     self.sourced += 1;
     let mut sources = self.sources.iter_mut();

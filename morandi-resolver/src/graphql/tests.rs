@@ -7,7 +7,7 @@ use morandi_proto::{
   json::{self, DEFAULT_MAX_DEPTH, Json},
   session::{
     self, FieldCx, FieldError, OpRequest, OpenRefusal, OperationKinds, Resolution, Resolve,
-    Session, SessionLimits,
+    Session, SessionLimits, SourceCx,
   },
 };
 use morandi_compiler::schema::Schema;
@@ -204,9 +204,9 @@ where
 
   fn source(
     &mut self,
-    _: &mut FieldCx<'_, Utf8Bytes, Sp<K>, ()>,
+    _: &mut SourceCx<'_, Utf8Bytes, Sp<K>, ()>,
     _: &SourceField<'_, 'static, Utf8Bytes, Datum<K>, Owned<Utf8Bytes>>,
-  ) -> Resolution<()> {
+  ) -> Resolution<(), Datum<K>> {
     Resolution::Error(FieldError::new("there is none"))
   }
 }

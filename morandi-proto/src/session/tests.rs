@@ -18,7 +18,7 @@ use morandi_parser::graphql::syntactic::{self, executable_document, type_system_
 use super::{
   FieldCx, FieldError, Flow, OpId, OpRequest, OpSpace, OpState, OpenRefusal, OperationKind,
   OperationKinds, Output, ReserveRefusal, Resolution, Resolve, ResolveToken, Session,
-  SessionAction, SessionLimits, SlotState, SourceEnd, Space,
+  SessionAction, SessionLimits, SlotState, SourceCx, SourceEnd, Space,
 };
 use crate::{
   ArgumentSourceRef, Extensions, FieldRequest, Leaf, Limits, Owned, SourceField, Values,
@@ -225,9 +225,9 @@ fn the_kind_check_comes_before_any_resolver() {
 
     fn source(
       &mut self,
-      _: &mut FieldCx<'_, &'static str, TestSpace, ()>,
+      _: &mut SourceCx<'_, &'static str, TestSpace, ()>,
       _: &SourceField<'_, 'static, &'static str, Val, Owned<&'static str>>,
-    ) -> Resolution<()> {
+    ) -> Resolution<(), Val> {
       self.calls += 1;
       Resolution::Value(())
     }
@@ -720,7 +720,10 @@ fn encode_failed(failed: &super::Failed<'_, TestSpace>) -> String {
   out
 }
 
-fn drain_actions<S: 'static, C>(session: &mut Session<S, TestSpace, C>) -> Vec<SessionAction> {
+fn drain_actions<S: 'static, Sp: Space, C>(session: &mut Session<S, Sp, C>) -> Vec<SessionAction>
+where
+  Sp::Value: Clone,
+{
   let mut out = Vec::new();
   while let Some(action) = session.poll_action() {
     out.push(action);
@@ -787,9 +790,9 @@ fn the_visitor_always_encodes_what_it_is_handed() {
 
     fn source(
       &mut self,
-      _: &mut FieldCx<'_, &'static str, TestSpace, ()>,
+      _: &mut SourceCx<'_, &'static str, TestSpace, ()>,
       _: &SourceField<'_, 'static, &'static str, Val, Owned<&'static str>>,
-    ) -> Resolution<()> {
+    ) -> Resolution<(), Val> {
       Resolution::Value(())
     }
   }
@@ -895,9 +898,9 @@ fn answer_order_does_not_change_an_ops_bytes() {
 
       fn source(
         &mut self,
-        _: &mut FieldCx<'_, &'static str, TestSpace, ()>,
+        _: &mut SourceCx<'_, &'static str, TestSpace, ()>,
         _: &SourceField<'_, 'static, &'static str, Val, Owned<&'static str>>,
-      ) -> Resolution<()> {
+      ) -> Resolution<(), Val> {
         Resolution::Pending
       }
     }
@@ -961,9 +964,9 @@ fn a_stale_token_is_ignored() {
 
     fn source(
       &mut self,
-      _: &mut FieldCx<'_, &'static str, TestSpace, ()>,
+      _: &mut SourceCx<'_, &'static str, TestSpace, ()>,
       _: &SourceField<'_, 'static, &'static str, Val, Owned<&'static str>>,
-    ) -> Resolution<()> {
+    ) -> Resolution<(), Val> {
       Resolution::Pending
     }
   }
@@ -1088,9 +1091,9 @@ fn round_robin_shares_the_budget() {
 
     fn source(
       &mut self,
-      _: &mut FieldCx<'_, &'static str, TestSpace, ()>,
+      _: &mut SourceCx<'_, &'static str, TestSpace, ()>,
       _: &SourceField<'_, 'static, &'static str, Val, Owned<&'static str>>,
-    ) -> Resolution<()> {
+    ) -> Resolution<(), Val> {
       Resolution::Value(())
     }
   }
@@ -1178,11 +1181,10 @@ fn a_subscription_runs_its_life() {
 
     fn source(
       &mut self,
-      cx: &mut FieldCx<'_, &'static str, TestSpace, ()>,
+      cx: &mut SourceCx<'_, &'static str, TestSpace, ()>,
       field: &SourceField<'_, 'static, &'static str, Val, Owned<&'static str>>,
-    ) -> Resolution<()> {
+    ) -> Resolution<(), Val> {
       assert_eq!(field.name(), "ticks");
-      assert_eq!(cx.try_token(), None);
       assert_eq!(
         cx.variables().get("ch"),
         Some(&Val::Str("main".to_string()))
@@ -1322,9 +1324,9 @@ fn abandoned_fields_become_actions() {
 
     fn source(
       &mut self,
-      _: &mut FieldCx<'_, &'static str, TestSpace, ()>,
+      _: &mut SourceCx<'_, &'static str, TestSpace, ()>,
       _: &SourceField<'_, 'static, &'static str, Val, Owned<&'static str>>,
-    ) -> Resolution<()> {
+    ) -> Resolution<(), Val> {
       Resolution::Pending
     }
   }
@@ -1398,9 +1400,9 @@ fn subscription_source_end_and_failures() {
 
       fn source(
         &mut self,
-        _: &mut FieldCx<'_, &'static str, TestSpace, ()>,
+        _: &mut SourceCx<'_, &'static str, TestSpace, ()>,
         _: &SourceField<'_, 'static, &'static str, Val, Owned<&'static str>>,
-      ) -> Resolution<()> {
+      ) -> Resolution<(), Val> {
         Resolution::Error(FieldError::new("denied"))
       }
     }
@@ -1461,9 +1463,9 @@ fn subscription_source_end_and_failures() {
 
       fn source(
         &mut self,
-        _: &mut FieldCx<'_, &'static str, TestSpace, ()>,
+        _: &mut SourceCx<'_, &'static str, TestSpace, ()>,
         _: &SourceField<'_, 'static, &'static str, Val, Owned<&'static str>>,
-      ) -> Resolution<()> {
+      ) -> Resolution<(), Val> {
         Resolution::Pending
       }
     }
@@ -1528,9 +1530,9 @@ fn subscription_source_end_and_failures() {
 
       fn source(
         &mut self,
-        _: &mut FieldCx<'_, &'static str, TestSpace, ()>,
+        _: &mut SourceCx<'_, &'static str, TestSpace, ()>,
         _: &SourceField<'_, 'static, &'static str, Val, Owned<&'static str>>,
-      ) -> Resolution<()> {
+      ) -> Resolution<(), Val> {
         Resolution::Value(())
       }
     }
@@ -1598,9 +1600,9 @@ fn subscription_source_end_and_failures() {
 
       fn source(
         &mut self,
-        _: &mut FieldCx<'_, &'static str, TestSpace, ()>,
+        _: &mut SourceCx<'_, &'static str, TestSpace, ()>,
         _: &SourceField<'_, 'static, &'static str, Val, Owned<&'static str>>,
-      ) -> Resolution<()> {
+      ) -> Resolution<(), Val> {
         Resolution::Value(())
       }
     }
@@ -1684,9 +1686,9 @@ fn a_source_that_fails_before_its_first_demand_is_polled_had_opened() {
 
     fn source(
       &mut self,
-      _: &mut FieldCx<'_, &'static str, TestSpace, ()>,
+      _: &mut SourceCx<'_, &'static str, TestSpace, ()>,
       _: &SourceField<'_, 'static, &'static str, Val, Owned<&'static str>>,
-    ) -> Resolution<()> {
+    ) -> Resolution<(), Val> {
       Resolution::Value(())
     }
   }
@@ -1729,9 +1731,9 @@ impl Resolve<'static, &'static str, TestSpace, (), Owned<&'static str>> for Keep
 
   fn source(
     &mut self,
-    _: &mut FieldCx<'_, &'static str, TestSpace, ()>,
+    _: &mut SourceCx<'_, &'static str, TestSpace, ()>,
     _: &SourceField<'_, 'static, &'static str, Val, Owned<&'static str>>,
-  ) -> Resolution<()> {
+  ) -> Resolution<(), Val> {
     panic!("no subscription in this fixture")
   }
 }
@@ -1974,9 +1976,9 @@ fn field_error_extensions_and_context_reach_output() {
 
     fn source(
       &mut self,
-      _: &mut FieldCx<'_, &'static str, TestSpace, &'static str>,
+      _: &mut SourceCx<'_, &'static str, TestSpace, &'static str>,
       _: &SourceField<'_, 'static, &'static str, Val, Owned<&'static str>>,
-    ) -> Resolution<()> {
+    ) -> Resolution<(), Val> {
       Resolution::Value(())
     }
   }
@@ -2095,9 +2097,9 @@ fn foreign_session_token_panics() {
 
     fn source(
       &mut self,
-      _: &mut FieldCx<'_, &'static str, TestSpace, ()>,
+      _: &mut SourceCx<'_, &'static str, TestSpace, ()>,
       _: &SourceField<'_, 'static, &'static str, Val, Owned<&'static str>>,
-    ) -> Resolution<()> {
+    ) -> Resolution<(), Val> {
       Resolution::Pending
     }
   }
@@ -2107,11 +2109,10 @@ fn foreign_session_token_panics() {
 }
 
 #[test]
-#[should_panic(expected = "FieldCx::token() is only available in Resolve::field")]
-fn calling_token_in_source_resolver_panics() {
+fn source_context_carries_operation_and_request_state() {
   let schema = build_schema("type Query { a: String } type Subscription { s: Int }");
   let vars = read_json("{}", DEFAULT_MAX_DEPTH).expect("valid JSON");
-  let mut session: Session<&'static str, TestSpace, ()> = Session::new(SessionLimits::new(2));
+  let mut session: Session<&'static str, TestSpace, usize> = Session::new(SessionLimits::new(2));
   let op = session.reserve(None).expect("room");
   session
     .open(
@@ -2122,7 +2123,7 @@ fn calling_token_in_source_resolver_panics() {
         &vars.root(),
         TestSpace::default(),
         Val::Obj(Vec::new()),
-        (),
+        73,
         OperationKinds::SUBSCRIPTION,
         None,
         Limits::default(),
@@ -2130,11 +2131,11 @@ fn calling_token_in_source_resolver_panics() {
     )
     .expect("opens");
 
-  struct BadSource;
-  impl Resolve<'static, &'static str, TestSpace, (), Owned<&'static str>> for BadSource {
+  struct SourceContext(OpId, bool);
+  impl Resolve<'static, &'static str, TestSpace, usize, Owned<&'static str>> for SourceContext {
     fn field(
       &mut self,
-      _: &mut FieldCx<'_, &'static str, TestSpace, ()>,
+      _: &mut FieldCx<'_, &'static str, TestSpace, usize>,
       _: &FieldRequest<'_, 'static, &'static str, Val, Owned<&'static str>>,
     ) -> Resolution<Val> {
       Resolution::Pending
@@ -2142,14 +2143,20 @@ fn calling_token_in_source_resolver_panics() {
 
     fn source(
       &mut self,
-      cx: &mut FieldCx<'_, &'static str, TestSpace, ()>,
+      cx: &mut SourceCx<'_, &'static str, TestSpace, usize>,
       _: &SourceField<'_, 'static, &'static str, Val, Owned<&'static str>>,
-    ) -> Resolution<()> {
-      let _ = cx.token();
+    ) -> Resolution<(), Val> {
+      assert_eq!(cx.op(), self.0);
+      assert_eq!(*cx.context(), 73);
+      let _ = cx.variables();
+      cx.space().build_calls += 1;
+      self.1 = true;
       Resolution::Pending
     }
   }
-  let _ = session.poll_resolve(&mut BadSource, 4);
+  let mut resolver = SourceContext(op, false);
+  assert_eq!(session.poll_resolve(&mut resolver, 4), 1);
+  assert!(resolver.1);
 }
 
 #[test]
@@ -2174,9 +2181,9 @@ fn queued_source_demand_is_invalidated_by_cancel_end_and_event() {
 
     fn source(
       &mut self,
-      _: &mut FieldCx<'_, &'static str, TestSpace, ()>,
+      _: &mut SourceCx<'_, &'static str, TestSpace, ()>,
       _: &SourceField<'_, 'static, &'static str, Val, Owned<&'static str>>,
-    ) -> Resolution<()> {
+    ) -> Resolution<(), Val> {
       Resolution::Value(())
     }
   }
@@ -2266,9 +2273,9 @@ fn queued_source_demand_is_invalidated_by_cancel_end_and_event() {
       }
       fn source(
         &mut self,
-        _: &mut FieldCx<'_, &'static str, TestSpace, ()>,
+        _: &mut SourceCx<'_, &'static str, TestSpace, ()>,
         _: &SourceField<'_, 'static, &'static str, Val, Owned<&'static str>>,
-      ) -> Resolution<()> {
+      ) -> Resolution<(), Val> {
         Resolution::Pending
       }
     }
@@ -2488,80 +2495,122 @@ fn failed_output_lends_space_for_handle_backed_extensions() {
   let vars = read_json("{}", DEFAULT_MAX_DEPTH).expect("valid JSON");
   let vars_root = vars.root();
 
-  // Case 1: Async source open failure with handle-backed extension value interned in op's Space.
-  {
-    let mut session: Session<&'static str, ArenaSpace, ()> = Session::new(SessionLimits::new(2));
-    let op = session.reserve(None).expect("room");
-    let mut space = ArenaSpace::default();
-    let root = space.intern("root");
-    session
-      .open(
-        op,
-        OpRequest::new(
-          build_holder(&schema, "subscription { ticks }"),
-          None,
-          &vars_root,
-          space,
-          root,
-          (),
-          OperationKinds::SUBSCRIPTION,
-          None,
-          Limits::default(),
-        ),
-      )
-      .expect("opens");
+  // Both opening paths lend the space containing the extension value to the failed output.
+  for tight in [false, true] {
+    let mut opening_outputs = Vec::new();
+    for immediate in [true, false] {
+      let mut session: Session<&'static str, ArenaSpace, ()> = Session::new(SessionLimits::new(2));
+      let op = session.reserve(Some(b"source")).expect("room");
+      let mut space = ArenaSpace::default();
+      let root = space.intern("root");
+      let limits = if tight {
+        Limits::default()
+          .with_max_request_error_message_bytes(NonZeroU32::new(5).expect("nonzero"))
+          .with_max_extension_key_bytes(NonZeroU32::new(1).expect("nonzero"))
+      } else {
+        Limits::default()
+      };
+      session
+        .open(
+          op,
+          OpRequest::new(
+            build_holder(&schema, "subscription { ticks }"),
+            None,
+            &vars_root,
+            space,
+            root,
+            (),
+            OperationKinds::SUBSCRIPTION,
+            None,
+            limits,
+          ),
+        )
+        .expect("opens");
 
-    struct OpenCapture {
-      code_handle: Option<Handle>,
-    }
-    impl Resolve<'static, &'static str, ArenaSpace, (), Owned<&'static str>> for OpenCapture {
-      fn field(
-        &mut self,
-        _: &mut FieldCx<'_, &'static str, ArenaSpace, ()>,
-        field: &FieldRequest<'_, 'static, &'static str, Handle, Owned<&'static str>>,
-      ) -> Resolution<Handle> {
-        Resolution::Value(*field.parent_value())
+      struct OpenCapture {
+        code_handle: Option<Handle>,
+        immediate: bool,
+        tight: bool,
       }
-      fn source(
-        &mut self,
-        cx: &mut FieldCx<'_, &'static str, ArenaSpace, ()>,
-        _: &SourceField<'_, 'static, &'static str, Handle, Owned<&'static str>>,
-      ) -> Resolution<()> {
-        self.code_handle = Some(cx.space().intern("CODE_OPEN_ERR"));
-        Resolution::Pending
+      impl Resolve<'static, &'static str, ArenaSpace, (), Owned<&'static str>> for OpenCapture {
+        fn field(
+          &mut self,
+          _: &mut FieldCx<'_, &'static str, ArenaSpace, ()>,
+          field: &FieldRequest<'_, 'static, &'static str, Handle, Owned<&'static str>>,
+        ) -> Resolution<Handle> {
+          Resolution::Value(*field.parent_value())
+        }
+        fn source(
+          &mut self,
+          cx: &mut SourceCx<'_, &'static str, ArenaSpace, ()>,
+          _: &SourceField<'_, 'static, &'static str, Handle, Owned<&'static str>>,
+        ) -> Resolution<(), Handle> {
+          let code = cx.space().intern("CODE_OPEN_ERR");
+          if self.immediate {
+            let mut ext = Extensions::new(&Limits::default());
+            ext.insert("code", code).expect("fits");
+            let message = if self.tight { "ééé" } else { "open failed" };
+            Resolution::Error(FieldError::new(message).with_extensions(ext))
+          } else {
+            self.code_handle = Some(code);
+            Resolution::Pending
+          }
+        }
       }
+
+      let mut resolver = OpenCapture {
+        code_handle: None,
+        immediate,
+        tight,
+      };
+      assert_eq!(session.poll_resolve(&mut resolver, 4), 1);
+      assert_eq!(drain_actions(&mut session), []);
+      if !immediate {
+        let mut ext = Extensions::new(&Limits::default());
+        ext
+          .insert("code", resolver.code_handle.expect("handle interned"))
+          .expect("fits");
+        let message = if tight { "ééé" } else { "open failed" };
+        session.handle_source_opened(op, Err(FieldError::new(message).with_extensions(ext)));
+      }
+      assert_eq!(drain_actions(&mut session), []);
+
+      let mut encoded = None;
+      assert_eq!(
+        session.poll_output(&mut |got, out| {
+          assert_eq!(got, op);
+          let Output::Failed(failed) = out else {
+            panic!("expected Failed, got {out:?}");
+          };
+          assert!(!failed.source_opened());
+          let mut out_str = String::new();
+          write_request_error_result_with(&mut out_str, failed.errors(), "", |h, j| {
+            failed.space().write_leaf(h, j)
+          })
+          .expect("encoding succeeds using failed.space()");
+          encoded = Some(out_str);
+          Flow::Continue
+        }),
+        1
+      );
+      let expected = if tight {
+        r#"{"errors":[{"message":"éé"}]}"#
+      } else {
+        r#"{"errors":[{"message":"open failed","extensions":{"code":"CODE_OPEN_ERR"}}]}"#
+      };
+      assert_eq!(encoded.as_deref(), Some(expected));
+      opening_outputs.push(encoded.expect("failed output"));
+      assert_eq!(session.live(), 0);
+      assert_eq!(drain_actions(&mut session), [SessionAction::Ended(op)]);
+      assert_eq!(session.poll_output(&mut |_, _| panic!("extra output")), 0);
+      let reused = session.reserve(Some(b"source")).expect("key was released");
+      session.handle_source_opened(op, Ok(()));
+      session.handle_source_opened(op, Err(FieldError::new("stale")));
+      assert_eq!(session.poll_output(&mut |_, _| panic!("stale output")), 0);
+      assert_eq!(drain_actions(&mut session), []);
+      session.cancel(reused);
     }
-
-    let mut resolver = OpenCapture { code_handle: None };
-    assert_eq!(session.poll_resolve(&mut resolver, 4), 1);
-    let mut ext = Extensions::new(&Limits::default());
-    ext
-      .insert("code", resolver.code_handle.expect("handle interned"))
-      .expect("fits");
-    session.handle_source_opened(op, Err(FieldError::new("open failed").with_extensions(ext)));
-
-    let mut encoded = None;
-    assert_eq!(
-      session.poll_output(&mut |got, out| {
-        assert_eq!(got, op);
-        let Output::Failed(failed) = out else {
-          panic!("expected Failed, got {out:?}");
-        };
-        let mut out_str = String::new();
-        write_request_error_result_with(&mut out_str, failed.errors(), "", |h, j| {
-          failed.space().write_leaf(h, j)
-        })
-        .expect("encoding succeeds using failed.space()");
-        encoded = Some(out_str);
-        Flow::Continue
-      }),
-      1
-    );
-    assert_eq!(
-      encoded.as_deref(),
-      Some(r#"{"errors":[{"message":"open failed","extensions":{"code":"CODE_OPEN_ERR"}}]}"#)
-    );
-    assert_eq!(session.live(), 0);
+    assert_eq!(opening_outputs[0], opening_outputs[1]);
   }
 
   // Case 2: Streaming SourceEnd::Error with handle-backed extension value interned in op's Space.
@@ -2600,9 +2649,9 @@ fn failed_output_lends_space_for_handle_backed_extensions() {
       }
       fn source(
         &mut self,
-        _: &mut FieldCx<'_, &'static str, ArenaSpace, ()>,
+        _: &mut SourceCx<'_, &'static str, ArenaSpace, ()>,
         _: &SourceField<'_, 'static, &'static str, Handle, Owned<&'static str>>,
-      ) -> Resolution<()> {
+      ) -> Resolution<(), Handle> {
         Resolution::Value(())
       }
     }
@@ -2712,9 +2761,9 @@ fn undelivered_abandonments_count_against_max_in_flight() {
       }
       fn source(
         &mut self,
-        _: &mut FieldCx<'_, &'static str, TestSpace, ()>,
+        _: &mut SourceCx<'_, &'static str, TestSpace, ()>,
         _: &SourceField<'_, 'static, &'static str, Val, Owned<&'static str>>,
-      ) -> Resolution<()> {
+      ) -> Resolution<(), Val> {
         unreachable!("query has no source")
       }
     }
@@ -2833,9 +2882,9 @@ fn undelivered_abandonments_count_against_max_in_flight() {
       }
       fn source(
         &mut self,
-        _: &mut FieldCx<'_, &'static str, TestSpace, ()>,
+        _: &mut SourceCx<'_, &'static str, TestSpace, ()>,
         _: &SourceField<'_, 'static, &'static str, Val, Owned<&'static str>>,
-      ) -> Resolution<()> {
+      ) -> Resolution<(), Val> {
         unreachable!("query has no source")
       }
     }
@@ -2908,9 +2957,9 @@ fn subscription_source_creation_failures_surface_as_failed_output() {
     }
     fn source(
       &mut self,
-      _: &mut FieldCx<'_, &'static str, TestSpace, ()>,
+      _: &mut SourceCx<'_, &'static str, TestSpace, ()>,
       _: &SourceField<'_, 'static, &'static str, Val, Owned<&'static str>>,
-    ) -> Resolution<()> {
+    ) -> Resolution<(), Val> {
       panic!("source resolver must not be called when source creation failed")
     }
   }
@@ -3271,9 +3320,9 @@ fn delivered_outputs_release_values_and_extensions_immediately() {
       }
       fn source(
         &mut self,
-        _: &mut FieldCx<'_, &'static str, LeaseSpace, ()>,
+        _: &mut SourceCx<'_, &'static str, LeaseSpace, ()>,
         _: &SourceField<'_, 'static, &'static str, LeaseVal, Owned<&'static str>>,
-      ) -> Resolution<()> {
+      ) -> Resolution<(), LeaseVal> {
         Resolution::Value(())
       }
     }
@@ -3443,9 +3492,9 @@ fn delivered_outputs_release_values_and_extensions_immediately() {
       }
       fn source(
         &mut self,
-        _: &mut FieldCx<'_, &'static str, LeaseSpace, ()>,
+        _: &mut SourceCx<'_, &'static str, LeaseSpace, ()>,
         _: &SourceField<'_, 'static, &'static str, LeaseVal, Owned<&'static str>>,
-      ) -> Resolution<()> {
+      ) -> Resolution<(), LeaseVal> {
         unreachable!("query has no source")
       }
     }
@@ -3710,9 +3759,9 @@ fn pending_source_open_and_terminal_states_release_leases_immediately() {
       }
       fn source(
         &mut self,
-        _: &mut FieldCx<'_, &'static str, VarLeaseSpace, ()>,
+        _: &mut SourceCx<'_, &'static str, VarLeaseSpace, ()>,
         source: &SourceField<'_, 'static, &'static str, VarLeaseVal, Owned<&'static str>>,
-      ) -> Resolution<()> {
+      ) -> Resolution<(), VarLeaseVal> {
         assert_eq!(self.root_live.get(), 1);
         assert_eq!(self.var_live.get(), 2);
         if let VarLeaseVal::Obj(Some(lease)) = source.parent_value() {
@@ -3839,9 +3888,9 @@ fn pending_source_open_and_terminal_states_release_leases_immediately() {
       }
       fn source(
         &mut self,
-        _: &mut FieldCx<'_, &'static str, VarLeaseSpace, ()>,
+        _: &mut SourceCx<'_, &'static str, VarLeaseSpace, ()>,
         _: &SourceField<'_, 'static, &'static str, VarLeaseVal, Owned<&'static str>>,
-      ) -> Resolution<()> {
+      ) -> Resolution<(), VarLeaseVal> {
         Resolution::Pending
       }
     }
@@ -3908,9 +3957,9 @@ fn pending_source_open_and_terminal_states_release_leases_immediately() {
       }
       fn source(
         &mut self,
-        _: &mut FieldCx<'_, &'static str, VarLeaseSpace, ()>,
+        _: &mut SourceCx<'_, &'static str, VarLeaseSpace, ()>,
         _: &SourceField<'_, 'static, &'static str, VarLeaseVal, Owned<&'static str>>,
-      ) -> Resolution<()> {
+      ) -> Resolution<(), VarLeaseVal> {
         unreachable!()
       }
     }
@@ -4008,9 +4057,9 @@ fn pending_source_open_and_terminal_states_release_leases_immediately() {
       }
       fn source(
         &mut self,
-        _: &mut FieldCx<'_, &'static str, VarLeaseSpace, ()>,
+        _: &mut SourceCx<'_, &'static str, VarLeaseSpace, ()>,
         _: &SourceField<'_, 'static, &'static str, VarLeaseVal, Owned<&'static str>>,
-      ) -> Resolution<()> {
+      ) -> Resolution<(), VarLeaseVal> {
         Resolution::Error(FieldError::new("sync source error"))
       }
     }
@@ -4060,9 +4109,9 @@ fn pending_source_open_and_terminal_states_release_leases_immediately() {
       }
       fn source(
         &mut self,
-        _: &mut FieldCx<'_, &'static str, VarLeaseSpace, ()>,
+        _: &mut SourceCx<'_, &'static str, VarLeaseSpace, ()>,
         _: &SourceField<'_, 'static, &'static str, VarLeaseVal, Owned<&'static str>>,
-      ) -> Resolution<()> {
+      ) -> Resolution<(), VarLeaseVal> {
         Resolution::Value(())
       }
     }
@@ -4118,9 +4167,9 @@ fn pending_source_open_and_terminal_states_release_leases_immediately() {
       }
       fn source(
         &mut self,
-        _: &mut FieldCx<'_, &'static str, VarLeaseSpace, ()>,
+        _: &mut SourceCx<'_, &'static str, VarLeaseSpace, ()>,
         _: &SourceField<'_, 'static, &'static str, VarLeaseVal, Owned<&'static str>>,
-      ) -> Resolution<()> {
+      ) -> Resolution<(), VarLeaseVal> {
         Resolution::Value(())
       }
     }
@@ -4223,9 +4272,9 @@ impl Resolve<'static, &'static str, TestSpace, usize, Owned<&'static str>> for G
 
   fn source(
     &mut self,
-    _: &mut FieldCx<'_, &'static str, TestSpace, usize>,
+    _: &mut SourceCx<'_, &'static str, TestSpace, usize>,
     _: &SourceField<'_, 'static, &'static str, Val, Owned<&'static str>>,
-  ) -> Resolution<()> {
+  ) -> Resolution<(), Val> {
     Resolution::Value(())
   }
 }
@@ -4632,9 +4681,9 @@ impl Resolve<'static, &'static str, TestSpace, usize, Owned<&'static str>> for W
 
   fn source(
     &mut self,
-    _: &mut FieldCx<'_, &'static str, TestSpace, usize>,
+    _: &mut SourceCx<'_, &'static str, TestSpace, usize>,
     _: &SourceField<'_, 'static, &'static str, Val, Owned<&'static str>>,
-  ) -> Resolution<()> {
+  ) -> Resolution<(), Val> {
     Resolution::Value(())
   }
 }
@@ -5026,9 +5075,9 @@ fn cancel_after_poll_resolve_unwind_emits_ended_and_frees_slot_and_key() {
 
     fn source(
       &mut self,
-      _: &mut FieldCx<'_, &'static str, DropSpace, ()>,
+      _: &mut SourceCx<'_, &'static str, DropSpace, ()>,
       _: &SourceField<'_, 'static, &'static str, DropVal, Owned<&'static str>>,
-    ) -> Resolution<()> {
+    ) -> Resolution<(), DropVal> {
       unreachable!("query operation has no subscription source")
     }
   }
@@ -5263,9 +5312,9 @@ fn poll_output_visitor_panic_cancels_and_releases_operation_once() {
 
       fn source(
         &mut self,
-        _: &mut FieldCx<'_, &'static str, TestSpace, ()>,
+        _: &mut SourceCx<'_, &'static str, TestSpace, ()>,
         _: &SourceField<'_, 'static, &'static str, Val, Owned<&'static str>>,
-      ) -> Resolution<()> {
+      ) -> Resolution<(), Val> {
         Resolution::Value(())
       }
     }
@@ -5325,9 +5374,9 @@ fn poll_output_visitor_panic_cancels_and_releases_operation_once() {
 
       fn source(
         &mut self,
-        _: &mut FieldCx<'_, &'static str, TestSpace, ()>,
+        _: &mut SourceCx<'_, &'static str, TestSpace, ()>,
         _: &SourceField<'_, 'static, &'static str, Val, Owned<&'static str>>,
-      ) -> Resolution<()> {
+      ) -> Resolution<(), Val> {
         Resolution::Error(FieldError::new("denied"))
       }
     }
@@ -5522,9 +5571,9 @@ fn failed_subscription_lends_document_source_for_locations() {
 
       fn source(
         &mut self,
-        _: &mut FieldCx<'_, &'static str, TestSpace, ()>,
+        _: &mut SourceCx<'_, &'static str, TestSpace, ()>,
         _: &SourceField<'_, 'static, &'static str, Val, Owned<&'static str>>,
-      ) -> Resolution<()> {
+      ) -> Resolution<(), Val> {
         Resolution::Value(())
       }
     }

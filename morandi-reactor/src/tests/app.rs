@@ -12,7 +12,7 @@ use graphql_http_proto::{
 };
 use morandi_proto::{
   Owned, SourceField,
-  session::{FieldCx, OpId, Resolution, Resolve, ResolveToken, SourceEnd},
+  session::{FieldCx, FieldError, OpId, Resolution, Resolve, ResolveToken, SourceCx, SourceEnd},
 };
 
 use super::schema::{Field, Member, TestApp, TestSpace, TestValue, user};
@@ -30,6 +30,10 @@ pub(crate) struct Desk {
   waiting: Vec<(String, ResolveToken)>,
   /// The operation whose source waits to be opened, or was.
   source: Option<OpId>,
+  /// Immediate error returned from `Resolve::source` on the next subscription, if set.
+  pub(crate) source_error: Option<FieldError<TestValue>>,
+  /// How many `Action::SourceDemand` actions the host received.
+  pub(crate) demands: usize,
   /// The exchange that asked for a file.
   pub(crate) download: Option<ExchangeId>,
   /// What a splice gives instead of octets.
@@ -82,6 +86,15 @@ impl Desk {
     self.push(Done::SourceOpened { op, answer: Ok(()) });
   }
 
+  /// The source that was asked for last fails to open with `error`.
+  pub(crate) fn fail_source(&mut self, error: FieldError<TestValue>) {
+    let op = self.source.expect("a source was asked for");
+    self.push(Done::SourceOpened {
+      op,
+      answer: Err(error),
+    });
+  }
+
   /// It gives an event with this number.
   pub(crate) fn give(&mut self, number: i32) {
     let op = self.source.expect("a source was asked for");
@@ -126,6 +139,8 @@ impl Script {
       fields: 0,
       waiting: Vec::new(),
       source: None,
+      source_error: None,
+      demands: 0,
       download: None,
       splice: SpliceError::Unsupported,
       ended: Vec::new(),
@@ -146,6 +161,7 @@ impl Script {
 }
 
 type Cx<'c> = FieldCx<'c, Bytes, TestSpace, RequestContext<TestApp>>;
+type SourceContext<'c> = SourceCx<'c, Bytes, TestSpace, RequestContext<TestApp>>;
 
 impl Resolve<'static, Bytes, TestSpace, RequestContext<TestApp>, Owned<Bytes>> for Script {
   fn field(&mut self, cx: &mut Cx<'_>, field: &Field<'_>) -> Resolution<TestValue> {
@@ -164,10 +180,14 @@ impl Resolve<'static, Bytes, TestSpace, RequestContext<TestApp>, Owned<Bytes>> f
 
   fn source(
     &mut self,
-    cx: &mut Cx<'_>,
+    cx: &mut SourceContext<'_>,
     _: &SourceField<'_, 'static, Bytes, TestValue, Owned<Bytes>>,
-  ) -> Resolution<()> {
-    self.desk().source = Some(cx.op());
+  ) -> Resolution<(), TestValue> {
+    let mut desk = self.desk();
+    if let Some(error) = desk.source_error.take() {
+      return Resolution::Error(error);
+    }
+    desk.source = Some(cx.op());
     Resolution::Pending
   }
 }
@@ -188,6 +208,7 @@ impl Host<TestApp> for Script {
           desk.admit();
         }
       }
+      Action::SourceDemand { .. } => desk.demands += 1,
       Action::OpEnded { reason, .. } => desk.ended.push(reason),
       Action::OpenDownload { exchange, .. } => desk.download = Some(exchange),
       _ => {}

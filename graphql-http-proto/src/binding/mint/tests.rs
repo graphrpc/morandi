@@ -17,7 +17,7 @@ use morandi_proto::{
   json::{DEFAULT_MAX_DEPTH, Error as JsonError, Json, read},
   session::{
     FieldCx, FieldError, Flow, OpId, OpenRefusal, OperationKind, ReserveRefusal, Resolution,
-    Resolve, ResolveToken, SessionAction, SessionLimits, SourceEnd, Space,
+    Resolve, ResolveToken, SessionAction, SessionLimits, SourceCx, SourceEnd, Space,
   },
 };
 use morandi_compiler::schema::Schema;
@@ -197,7 +197,7 @@ struct TestHandler {
   tags: Vec<Vec<u8>>,
   uploads: Vec<UploadTable>,
   resolved: Vec<(OpId, &'static str)>,
-  /// Whether a field and a source are answered later, through the tokens kept here.
+  /// Whether a field and a source are answered later.
   defers: bool,
   deferred: Vec<ResolveToken>,
 }
@@ -218,9 +218,9 @@ impl Resolve<'static, Bytes, TestSpace, RequestContext<TestApp>, Owned<Bytes>> f
 
   fn source(
     &mut self,
-    _: &mut FieldCx<'_, Bytes, TestSpace, RequestContext<TestApp>>,
+    _: &mut SourceCx<'_, Bytes, TestSpace, RequestContext<TestApp>>,
     _: &SourceField<'_, 'static, Bytes, Val, Owned<Bytes>>,
-  ) -> Resolution<()> {
+  ) -> Resolution<(), Val> {
     if self.defers {
       Resolution::Pending
     } else {

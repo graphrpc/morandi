@@ -80,6 +80,7 @@ impl App for TestApp {
 struct Classes {
   set: Arc<SchemaSet>,
   member: SchemaClass,
+  tight: SchemaClass,
 }
 
 fn classes() -> &'static Classes {
@@ -91,11 +92,16 @@ fn classes() -> &'static Classes {
       .with_max_response_slots(MANY)
       .with_max_response_metadata(MANY)
       .with_max_selection_visits(MANY);
+    let tight_limits = Limits::new()
+      .with_max_request_error_message_bytes(NonZeroU32::new(5).unwrap())
+      .with_max_extension_key_bytes(NonZeroU32::new(1).unwrap());
     let mut set = SchemaSet::new();
-    let member = set.insert(ClassConfig::new(schema).with_limits(limits));
+    let member = set.insert(ClassConfig::new(Arc::clone(&schema)).with_limits(limits));
+    let tight = set.insert(ClassConfig::new(schema).with_limits(tight_limits));
     Classes {
       set: Arc::new(set),
       member,
+      tight,
     }
   })
 }
@@ -123,7 +129,11 @@ impl Member {
 
 impl Principal for Member {
   fn class(&self) -> SchemaClass {
-    classes().member
+    if self.name == "tight" {
+      classes().tight
+    } else {
+      classes().member
+    }
   }
 
   fn share_key(&self) -> &[u8] {

@@ -9,7 +9,7 @@ use morandi_proto::{
   json::{DEFAULT_MAX_DEPTH, Error as JsonError, Json, Value, read},
   session::{
     FieldCx, OpId, OpRequest, OperationKinds, Resolution, Resolve, ResolveToken, Session,
-    SessionLimits, Space,
+    SessionLimits, SourceCx, Space,
   },
 };
 use morandi_compiler::schema::Schema;
@@ -133,9 +133,9 @@ impl Resolve<'static, &'static str, TestSpace, (), Owned<&'static str>> for Capt
 
   fn source(
     &mut self,
-    _: &mut FieldCx<'_, &'static str, TestSpace, ()>,
+    _: &mut SourceCx<'_, &'static str, TestSpace, ()>,
     _: &morandi_proto::SourceField<'_, 'static, &'static str, (), Owned<&'static str>>,
-  ) -> Resolution<()> {
+  ) -> Resolution<(), ()> {
     Resolution::Pending
   }
 }

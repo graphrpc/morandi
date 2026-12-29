@@ -21,7 +21,7 @@ use super::{
     Answer, AsyncHandler, AuthInput, AuthRequest, Authorized, Body, BoxFuture, Bytes, ConnectionId,
     Denial, Download, DownloadError, DownloadRequest, DownloadSource, Event, FieldCx, FieldError,
     Owned, PullSource, Representation, RequestContext, ResponseHeaderError, ResponseHeaders,
-    Revoker, ServerEvent, SourceAnswer, SourceField, Ticket, UploadError, UploadHandle,
+    Revoker, ServerEvent, SourceAnswer, SourceCx, SourceField, Ticket, UploadError, UploadHandle,
     UploadReader, Uploads,
     morandi_proto::{Extensions, Limits},
   },
@@ -66,8 +66,10 @@ pub(crate) enum Told {
 
 #[derive(Default)]
 pub(crate) struct Book {
-  /// `hello` is answered later.
+  /// `hello` and `shut` are answered later.
   pub(crate) later: bool,
+  /// Message returned by `shut` when set, instead of `"shut"`.
+  pub(crate) source_error: Option<&'static str>,
   pub(crate) auth: Auth,
   /// What the next principal holds.
   pub(crate) holds: Option<Arc<dyn Any + Send + Sync>>,
@@ -517,6 +519,7 @@ fn error(message: &str) -> FieldError<TestValue> {
 }
 
 type Cx<'c> = FieldCx<'c, Bytes, TestSpace, RequestContext<TestApp>>;
+type SourceContext<'c> = SourceCx<'c, Bytes, TestSpace, RequestContext<TestApp>>;
 
 impl AsyncHandler<TestApp> for Office {
   fn begin(&self, _: &RequestContext<TestApp>, uploads: &Uploads) -> (TestSpace, TestValue) {
@@ -587,11 +590,21 @@ impl AsyncHandler<TestApp> for Office {
 
   fn source(
     &self,
-    _: &mut Cx<'_>,
+    _: &mut SourceContext<'_>,
     field: &SourceField<'_, 'static, Bytes, TestValue, Owned<Bytes>>,
   ) -> SourceAnswer<TestValue> {
     match field.name() {
-      "shut" => SourceAnswer::Now(Err(error("shut"))),
+      "shut" => {
+        let (later, message) = {
+          let book = self.book();
+          (book.later, book.source_error.unwrap_or("shut"))
+        };
+        if later {
+          SourceAnswer::Later(Box::pin(async move { Err(error(message)) }))
+        } else {
+          SourceAnswer::Now(Err(error(message)))
+        }
+      }
       "late" => SourceAnswer::Later(Box::pin(async { Err(error("late")) })),
       "bursts" => panic!("a source that panics in the call"),
       "drop_panics" => {

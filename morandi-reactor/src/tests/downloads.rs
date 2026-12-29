@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
   Answer, AsyncHandler, AuthRequest, Authorized, BoxFuture, Bytes, Denial, FieldCx, Owned,
-  SourceAnswer, SourceField, Uploads,
+  SourceAnswer, SourceCx, SourceField, Uploads,
 };
 
 fn options() -> Options {
@@ -310,6 +310,7 @@ async fn a_cut_resets_where_the_end_is_the_connections() {
 struct Plain(Office);
 
 type Cx<'c> = FieldCx<'c, Bytes, TestSpace, RequestContext<TestApp>>;
+type SourceContext<'c> = SourceCx<'c, Bytes, TestSpace, RequestContext<TestApp>>;
 
 impl AsyncHandler<TestApp> for Plain {
   fn begin(&self, cx: &RequestContext<TestApp>, uploads: &Uploads) -> (TestSpace, TestValue) {
@@ -322,7 +323,7 @@ impl AsyncHandler<TestApp> for Plain {
 
   fn source(
     &self,
-    cx: &mut Cx<'_>,
+    cx: &mut SourceContext<'_>,
     field: &SourceField<'_, 'static, Bytes, TestValue, Owned<Bytes>>,
   ) -> SourceAnswer<TestValue> {
     self.0.source(cx, field)
@@ -426,7 +427,7 @@ fn shutdown_waits_for_queued_splice_read() {
 
     fn source(
       &self,
-      cx: &mut Cx<'_>,
+      cx: &mut SourceContext<'_>,
       field: &SourceField<'_, 'static, Bytes, TestValue, Owned<Bytes>>,
     ) -> SourceAnswer<TestValue> {
       self.office.source(cx, field)

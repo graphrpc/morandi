@@ -13,7 +13,7 @@ use graphql_http_proto::{
 };
 use morandi_proto::{
   Owned, SourceField,
-  session::{FieldCx, Resolution, Resolve},
+  session::{FieldCx, Resolution, Resolve, SourceCx},
 };
 
 use super::schema::{Field, Member, TestApp, TestSpace, TestValue, schemas};
@@ -58,6 +58,7 @@ pub(crate) fn octets(seed: usize, len: usize) -> Vec<u8> {
 struct Takes(Option<UploadTable>);
 
 type Cx<'c> = FieldCx<'c, Bytes, TestSpace, RequestContext<TestApp>>;
+type SourceContext<'c> = SourceCx<'c, Bytes, TestSpace, RequestContext<TestApp>>;
 
 impl Resolve<'static, Bytes, TestSpace, RequestContext<TestApp>, Owned<Bytes>> for Takes {
   fn field(&mut self, _: &mut Cx<'_>, _: &Field<'_>) -> Resolution<TestValue> {
@@ -66,9 +67,9 @@ impl Resolve<'static, Bytes, TestSpace, RequestContext<TestApp>, Owned<Bytes>> f
 
   fn source(
     &mut self,
-    _: &mut Cx<'_>,
+    _: &mut SourceContext<'_>,
     _: &SourceField<'_, 'static, Bytes, TestValue, Owned<Bytes>>,
-  ) -> Resolution<()> {
+  ) -> Resolution<(), TestValue> {
     Resolution::Pending
   }
 }

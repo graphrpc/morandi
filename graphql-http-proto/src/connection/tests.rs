@@ -122,7 +122,7 @@ fn ws_discarded_and_silent_outputs_do_not_retain_oversized_scratch() {
     FieldRequest, Leaf, Owned, SourceField,
     coerce::{Build, Input, Literal, Refusal},
     json::{Error as JsonError, Json},
-    session::{FieldCx, Resolution, Resolve, ResolveToken, Space},
+    session::{FieldCx, Resolution, Resolve, ResolveToken, SourceCx, Space},
   };
   use morandi_compiler::schema::Schema;
   use morandi_parser::graphql::Syntactic;
@@ -266,9 +266,9 @@ fn ws_discarded_and_silent_outputs_do_not_retain_oversized_scratch() {
 
     fn source(
       &mut self,
-      _: &mut FieldCx<'_, Bytes, WsSpace, RequestContext<WsApp>>,
+      _: &mut SourceCx<'_, Bytes, WsSpace, RequestContext<WsApp>>,
       _: &SourceField<'_, 'static, Bytes, Val, Owned<Bytes>>,
-    ) -> Resolution<()> {
+    ) -> Resolution<(), Val> {
       Resolution::Pending
     }
   }
@@ -467,7 +467,7 @@ fn batch_ws_complete_forward_and_outlive_avoid_quadratic_scans() {
     FieldRequest, Leaf, Owned, SourceField,
     coerce::{Build, Input, Literal, Refusal},
     json::{Error as JsonError, Json},
-    session::{FieldCx, Resolution, Resolve, Space},
+    session::{FieldCx, Resolution, Resolve, SourceCx, Space},
   };
   use morandi_compiler::schema::Schema;
   use morandi_parser::graphql::Syntactic;
@@ -554,9 +554,9 @@ fn batch_ws_complete_forward_and_outlive_avoid_quadratic_scans() {
 
     fn source(
       &mut self,
-      _: &mut FieldCx<'_, Bytes, BatchSpace, RequestContext<BatchApp>>,
+      _: &mut SourceCx<'_, Bytes, BatchSpace, RequestContext<BatchApp>>,
       _: &SourceField<'_, 'static, Bytes, (), Owned<Bytes>>,
-    ) -> Resolution<()> {
+    ) -> Resolution<(), ()> {
       Resolution::Pending
     }
   }
@@ -830,7 +830,7 @@ fn sse_unwritable_fallback_over_limit_emits_response_bytes_limit_hit() {
     FieldRequest, Leaf, Owned, SourceField,
     coerce::{Build, Input, Literal, Refusal},
     json::{Error as JsonError, Json},
-    session::{FieldCx, Resolution, Resolve, Space},
+    session::{FieldCx, Resolution, Resolve, SourceCx, Space},
   };
   use morandi_compiler::schema::Schema;
   use morandi_parser::graphql::Syntactic;
@@ -912,9 +912,9 @@ fn sse_unwritable_fallback_over_limit_emits_response_bytes_limit_hit() {
     }
     fn source(
       &mut self,
-      _: &mut FieldCx<'_, Bytes, NanSpace, RequestContext<NanApp>>,
+      _: &mut SourceCx<'_, Bytes, NanSpace, RequestContext<NanApp>>,
       _: &SourceField<'_, 'static, Bytes, (), Owned<Bytes>>,
-    ) -> Resolution<()> {
+    ) -> Resolution<(), ()> {
       Resolution::Pending
     }
   }
@@ -981,7 +981,7 @@ fn complete_in_later_read_under_backpressure_cancels_before_source_opens() {
     FieldRequest, Leaf, Owned, SourceField,
     coerce::{Build, Input, Literal, Refusal},
     json::{Error as JsonError, Json},
-    session::{FieldCx, Resolution, Resolve, Space},
+    session::{FieldCx, Resolution, Resolve, SourceCx, Space},
   };
   use morandi_compiler::schema::Schema;
   use morandi_parser::graphql::Syntactic;
@@ -1065,9 +1065,9 @@ fn complete_in_later_read_under_backpressure_cancels_before_source_opens() {
     }
     fn source(
       &mut self,
-      _: &mut FieldCx<'_, Bytes, SubSpace, RequestContext<SubApp>>,
+      _: &mut SourceCx<'_, Bytes, SubSpace, RequestContext<SubApp>>,
       _: &SourceField<'_, 'static, Bytes, (), Owned<Bytes>>,
-    ) -> Resolution<()> {
+    ) -> Resolution<(), ()> {
       self.sources.fetch_add(1, Ordering::Relaxed);
       Resolution::Pending
     }

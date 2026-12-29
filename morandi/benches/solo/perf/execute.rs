@@ -84,7 +84,7 @@ use morandi::{
     json::{DEFAULT_MAX_DEPTH, read as read_json},
     session::{
       FieldCx, Flow, OpRequest, OperationKinds, Output, Resolution, Resolve, Session,
-      SessionLimits, Space as SessionSpace,
+      SessionLimits, SourceCx, Space as SessionSpace,
     },
   },
 };
@@ -2667,9 +2667,9 @@ mod owned {
 
     fn source(
       &mut self,
-      _: &mut FieldCx<'_, S, Space, ()>,
+      _: &mut SourceCx<'_, S, Space, ()>,
       _: &SourceField<'_, 'static, S, Value, Owned<S>>,
-    ) -> Resolution<()> {
+    ) -> Resolution<(), Value> {
       Resolution::Value(())
     }
   }

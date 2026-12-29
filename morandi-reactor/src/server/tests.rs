@@ -54,7 +54,10 @@ async fn spool_unlink_failure_holds_quota_and_retries_on_shutdown() {
   use futures_channel::oneshot;
   use futures_util::future::ready;
   use graphql_http_proto::RequestContext;
-  use morandi_proto::{FieldRequest, Owned, SourceField, session::FieldCx};
+  use morandi_proto::{
+    FieldRequest, Owned, SourceField,
+    session::{FieldCx, SourceCx},
+  };
   use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     net::{TcpListener, TcpStream},
@@ -98,7 +101,7 @@ async fn spool_unlink_failure_holds_quota_and_retries_on_shutdown() {
 
     fn source(
       &self,
-      _: &mut FieldCx<'_, Bytes, TestSpace, RequestContext<TestApp>>,
+      _: &mut SourceCx<'_, Bytes, TestSpace, RequestContext<TestApp>>,
       _: &SourceField<'_, 'static, Bytes, TestValue, Owned<Bytes>>,
     ) -> SourceAnswer<TestValue> {
       SourceAnswer::Now(Err(crate::FieldError::new("unused")))
