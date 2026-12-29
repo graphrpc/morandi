@@ -5,8 +5,39 @@ import { auditServer } from 'graphql-http';
 
 import { finish, report, serverUrl } from './cases.mjs';
 
+// GraphQL-over-HTTP draft (commit c64a8063c9e33219c94b99893d98270e677d63b3), "Status Codes":
+const DRAFT_NOT_WELL_FORMED =
+  'draft c64a8063: "If the request is not a well-formed GraphQL-over-HTTP request, status code `422` SHOULD be used."';
+const DRAFT_PARSE =
+  'draft c64a8063: "If the GraphQL document in the request cannot be parsed, status code `400` SHOULD be used."';
+const DRAFT_VARIABLES =
+  'draft c64a8063: "If the variable values cannot be coerced to match the operation\'s variable definitions, status code `422` SHOULD be used."';
+
 /** The audits of level SHOULD or MAY that the server does not pass: the audit's id, and why. */
-const ALLOWED = new Map([]);
+const ALLOWED = new Map([
+  ['423L', DRAFT_NOT_WELL_FORMED],
+  ['LKJ0', DRAFT_NOT_WELL_FORMED],
+  ['LKJ1', DRAFT_NOT_WELL_FORMED],
+  ['LKJ2', DRAFT_NOT_WELL_FORMED],
+  ['LKJ3', DRAFT_NOT_WELL_FORMED],
+  ['6C00', DRAFT_NOT_WELL_FORMED],
+  ['6C01', DRAFT_NOT_WELL_FORMED],
+  ['6C02', DRAFT_NOT_WELL_FORMED],
+  ['6C03', DRAFT_NOT_WELL_FORMED],
+  ['4760', DRAFT_NOT_WELL_FORMED],
+  ['4761', DRAFT_NOT_WELL_FORMED],
+  ['4762', DRAFT_NOT_WELL_FORMED],
+  ['4763', DRAFT_NOT_WELL_FORMED],
+  ['58B0', DRAFT_NOT_WELL_FORMED],
+  ['58B1', DRAFT_NOT_WELL_FORMED],
+  ['58B2', DRAFT_NOT_WELL_FORMED],
+  ['58B3', DRAFT_NOT_WELL_FORMED],
+  ['3E3A', DRAFT_NOT_WELL_FORMED],
+  ['572B', DRAFT_PARSE],
+  ['FDE2', DRAFT_PARSE],
+  ['7B9B', DRAFT_VARIABLES],
+  ['86EE', DRAFT_VARIABLES],
+]);
 
 const url = serverUrl();
 const results = await auditServer({

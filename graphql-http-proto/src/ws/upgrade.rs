@@ -147,17 +147,25 @@ impl<A: App> Connection<A> {
       }
     };
     let credential = head.header("Authorization").map(Box::from);
+    let eof_at = self.eof.then_some(self.clock.mono());
+    let pre_ack_input = self.input.len();
     self.phase = Phase::WebSocket(Socket::new(
       self.protos.ws(upgraded.negotiated(), self.clock.mono()),
       self.protos.ws_assembler(),
       Arc::clone(&head),
       credential,
+      eof_at,
+      pre_ack_input,
     ));
     let answer = out.get(..upgraded.written()).unwrap_or(&[]);
     self.queue(|connection| {
       connection.tx.push_run(answer);
       Ok(())
     });
+    let upgraded_at = self.tx.queued();
+    if let Some(socket) = self.phase.socket_mut() {
+      socket.upgraded_at = upgraded_at;
+    }
     self.events.push_back(Event::ExchangeDone {
       exchange: id,
       status: Status::SWITCHING_PROTOCOLS.code(),

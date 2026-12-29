@@ -52,12 +52,16 @@ const answered = (name, parts, data) => [
   },
 ];
 
-/** A case whose request is refused with 400 and a reason. */
-const refused = (name, body, { departs, headers } = {}) => [
+/**
+ * A case whose request is refused with `expectedStatus` (default 422 per GraphQL-over-HTTP draft
+ * c64a8063, Status Codes: "If the request is not a well-formed GraphQL-over-HTTP request, status
+ * code `422` SHOULD be used.", or 400 when JSON or multipart framing does not parse) and a reason.
+ */
+const refused = (name, body, { departs, headers, status: expectedStatus = 422 } = {}) => [
   departs ? `${name} [departs: ${departs}]` : name,
   async () => {
     const { status, result } = await post(body(), headers);
-    assert.equal(status, 400, JSON.stringify(result));
+    assert.equal(status, expectedStatus, JSON.stringify(result));
     // A refusal of the head alone states no reason, and would not say that the form was read.
     assert.ok(result?.errors?.length > 0, `no reason: ${JSON.stringify(result)}`);
   },
@@ -77,13 +81,16 @@ const badPaths = (name, variables, map, options) =>
   );
 
 /** A request with one file, whose `operations` and `map` are these texts. */
-const texts = (name, ops, map) =>
-  refused(name, () =>
-    form([
-      ['operations', ops],
-      ['map', map],
-      ['1', file('a', 'a.txt')],
-    ]),
+const texts = (name, ops, map, options) =>
+  refused(
+    name,
+    () =>
+      form([
+        ['operations', ops],
+        ['map', map],
+        ['1', file('a', 'a.txt')],
+      ]),
+    options,
   );
 
 await runCases([
@@ -172,7 +179,10 @@ await runCases([
           ['map', mapOfOne],
         ]),
       );
-      assert.equal(status, 200, JSON.stringify(result));
+      // GraphQL-over-HTTP draft (c64a8063), Status Codes:
+      // "If the GraphQL result contains both the {data} entry (even if it is null) and the
+      // {errors} entry, then the server SHOULD reply with a 294 status code."
+      assert.equal(status, 294, JSON.stringify(result));
       assert.deepEqual(result.data, { one: null }, JSON.stringify(result));
       assert.equal(result.errors?.length, 1, JSON.stringify(result));
       assert.deepEqual(result.errors[0].path, ['one']);
@@ -217,10 +227,12 @@ await runCases([
   ),
   refused('`map` is missing', () => form([['operations', oneFile()]])),
   refused('`operations` and `map` are missing', () => form([])),
-  ...['{ x }', 'null', 'true', '""'].map((text) =>
+  texts('`operations` = { x }', '{ x }', mapOfOne, { status: 400 }),
+  ...['null', 'true', '""'].map((text) =>
     texts(`\`operations\` = ${text}`, text, mapOfOne),
   ),
-  ...['{ x }', 'null', '[]', 'true', '""', '{"1":null}', '{"1":[null]}'].map((text) =>
+  texts('`map` = { x }', oneFile(), '{ x }', { status: 400 }),
+  ...['null', '[]', 'true', '""', '{"1":null}', '{"1":[null]}'].map((text) =>
     texts(`\`map\` = ${text}`, oneFile(), text),
   ),
   badPaths('a path to nothing', { file: null }, { 1: ['variables.missing'] }),
@@ -265,6 +277,7 @@ await runCases([
   ].map(([name, body]) =>
     refused(name, () => body, {
       headers: { 'content-type': 'multipart/form-data; boundary=abcde' },
+      status: 400,
     }),
   ),
 ]);
