@@ -34,8 +34,7 @@
 //!
 //! What still differs from graphql-js 17.1.0's introspection of the same schema, recorded for the
 //! parity work that compares the two: `__Schema.types` lists the document's types in document
-//! order, then these, where graphql-js walks the types reachable from the roots; a built-in scalar
-//! nothing references is still injected, where graphql-js leaves it out of the type map;
+//! order, then these, where graphql-js walks the types reachable from the roots;
 //! `__DirectiveLocation` has the draft's twenty values, without the `FRAGMENT_VARIABLE_DEFINITION`
 //! graphql-js 17 adds for fragment variables; and `VARIABLE_DEFINITION` keeps graphql-js 16's
 //! description, where 17 says "an operation variable definition" to tell it from that location.

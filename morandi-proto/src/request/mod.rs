@@ -62,7 +62,7 @@ use morandi_parser::graphql::ast::{Field, InputValue, SelectionSet};
 use super::hold::{Owned, OwnedRef, Ptr, Raw, StoredPtr, TOKEN};
 use super::{
   hold::{Borrowed, Hold, Ref, Store, Token},
-  response::{FlatRun, Path, Slot},
+  response::{FlatRun, Path, PathNode, Slot},
 };
 
 /// The error types for the request.
@@ -848,7 +848,13 @@ where
   /// own tracing and to any error it reports back.
   #[inline]
   pub fn path(&self) -> Path<'r, V> {
-    Path::new(self.slots, self.names, self.name_spans, self.slot)
+    Path::new(
+      self.slots,
+      &[],
+      self.names,
+      self.name_spans,
+      PathNode::Live(self.slot),
+    )
   }
 }
 

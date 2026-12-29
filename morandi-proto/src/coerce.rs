@@ -1414,17 +1414,15 @@ fn coerce_input_scalar<I: Input, B: Build>(
           .budget
           .charge_source_bytes(spelling.len())
           .map_err(str::to_string)?;
-        let Some(digits) = parse_id_int(spelling) else {
+        let Some(digits) =
+          coerce_json_id_number(spelling, &mut state.budget).map_err(str::to_string)?
+        else {
           return Err(format!(
             "ID cannot represent value: {}.",
             Truncated(spelling)
           ));
         };
-        state
-          .budget
-          .commit_retained_bytes(spelling.len(), digits.len())
-          .map_err(str::to_string)?;
-        Ok((state.build.string(digits), None))
+        Ok((state.build.string(&digits), None))
       }
       _ => Err("ID cannot represent value; expected string or integer.".to_string()),
     },
@@ -2416,11 +2414,11 @@ where
   Ok(state.build.object(out_fields))
 }
 
-/// Validates an arbitrary-size GraphQL/JSON integer spelling for `ID` coercion and returns its
+/// Validates an arbitrary-size GraphQL integer literal spelling for `ID` coercion and returns its
 /// canonical decimal digits (normalizing `"-0"` to `"0"`).
 ///
 /// Draft §3.5.5 accepts any integer input value for `ID` without `Int`'s 32-bit range bound,
-/// while refusing numbers written as floats (such as `4.0` or `1e2`).
+/// while refusing GraphQL float literals (such as `4.0` or `1e2`).
 fn parse_id_int(spelling: &str) -> Option<&str> {
   let bytes = spelling.as_bytes();
   let rest = bytes.strip_prefix(b"-").unwrap_or(bytes);
@@ -2429,6 +2427,120 @@ fn parse_id_int(spelling: &str) -> Option<&str> {
     [b'1'..=b'9', tail @ ..] if tail.iter().all(u8::is_ascii_digit) => Some(spelling),
     _ => None,
   }
+}
+
+/// Coerces an RFC 8259 JSON number spelling for `ID` variable coercion when it denotes an exact
+/// integer, returning its canonical base-10 string without imposing `Int`'s 32-bit range bound.
+///
+/// Draft §3.5 classifies JSON numbers with an empty fractional part (such as `4.0`, `4e0`,
+/// `1.5e1`, `-0.0`, or `1e20`) as integer inputs, and §3.5.5 coerces any integer input to its
+/// base-10 string representation. Output length is checked against `budget` before allocating so
+/// large exponents (such as `1e999999999`) fail with a budget error instead of allocating.
+fn coerce_json_id_number<'a>(
+  spelling: &'a str,
+  budget: &mut CoercionBudget,
+) -> Result<Option<Cow<'a, str>>, &'static str> {
+  if let Some(digits) = parse_id_int(spelling) {
+    budget.commit_retained_bytes(spelling.len(), digits.len())?;
+    return Ok(Some(Cow::Borrowed(digits)));
+  }
+
+  const EXP_BOUND: i64 = 1 << 40;
+  let Some(JsonNumberParts {
+    negative,
+    int_digits,
+    frac_digits,
+    exp_bytes,
+  }) = split_json_number(spelling)
+  else {
+    return Ok(None);
+  };
+  let exp: i64 = match exp_bytes {
+    None => 0,
+    Some(eb) => {
+      let (exp_neg, digits) = match eb.split_first() {
+        Some((b'-', d)) => (true, d),
+        Some((b'+', d)) => (false, d),
+        _ => (false, eb),
+      };
+      let mut mag: i64 = 0;
+      for &d in digits {
+        mag = (mag * 10 + i64::from(d - b'0')).min(EXP_BOUND);
+      }
+      if exp_neg { -mag } else { mag }
+    }
+  };
+
+  let int_count = int_digits.len();
+  let int_len = int_count as i64;
+  let mut first: Option<(i64, usize)> = None;
+  let mut last: (i64, usize) = (0, 0);
+
+  for (idx, &d) in int_digits.iter().enumerate() {
+    if d != b'0' {
+      let pos = int_len - 1 - idx as i64;
+      if first.is_none() {
+        first = Some((pos, idx));
+      }
+      last = (pos, idx);
+    }
+  }
+  for (idx, &d) in frac_digits.iter().enumerate() {
+    if d != b'0' {
+      let pos = -(idx as i64) - 1;
+      let combined_idx = int_count + idx;
+      if first.is_none() {
+        first = Some((pos, combined_idx));
+      }
+      last = (pos, combined_idx);
+    }
+  }
+
+  let Some((first_pos, first_idx)) = first else {
+    budget.commit_retained_bytes(spelling.len(), 1)?;
+    return Ok(Some(Cow::Borrowed("0")));
+  };
+  let (last_pos, last_idx) = last;
+
+  let final_last = last_pos.saturating_add(exp);
+  if final_last < 0 {
+    return Ok(None);
+  }
+  let final_first = first_pos.saturating_add(exp);
+  let out_len = usize::try_from(
+    final_first
+      .saturating_add(1)
+      .saturating_add(i64::from(negative)),
+  )
+  .unwrap_or(usize::MAX);
+
+  budget.commit_retained_bytes(spelling.len(), out_len)?;
+  if out_len > budget.max_alloc_bytes {
+    budget.exhausted = true;
+    return Err("Input coercion exceeded allocation limit.");
+  }
+
+  let mut bytes = Vec::new();
+  bytes.try_reserve_exact(out_len).map_err(|_| {
+    budget.exhausted = true;
+    "Input coercion failed to allocate memory."
+  })?;
+  if negative {
+    bytes.push(b'-');
+  }
+  if first_idx < int_count {
+    let int_end = (last_idx + 1).min(int_count);
+    bytes.extend_from_slice(&int_digits[first_idx..int_end]);
+  }
+  if last_idx >= int_count {
+    let frac_start = first_idx.saturating_sub(int_count);
+    let frac_end = last_idx + 1 - int_count;
+    bytes.extend_from_slice(&frac_digits[frac_start..frac_end]);
+  }
+  bytes.resize(bytes.len() + final_last as usize, b'0');
+  debug_assert_eq!(bytes.len(), out_len);
+  let canonical = String::from_utf8(bytes).expect("ASCII decimal digits are valid UTF-8");
+  Ok(Some(Cow::Owned(canonical)))
 }
 
 /// Parses a GraphQL `IntValue` spelling into an `i32`.

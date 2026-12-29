@@ -173,9 +173,12 @@
 //! non-null null, a failed leaf coercion, an unresolvable abstract type, a ceiling — and every one
 //! of them is recorded in that event's own [`Response`](crate::Response) and propagated by §6.4.4.
 //! There is no path from an event to a value that is not an execution result, so the arm has
-//! nothing to fire on and there is no variant for it. A driver whose *own* code fails mid-event
-//! ends the stream through [`handle_source_error`](crate::Executor::handle_source_error), which is
-//! the same completion by the same name.
+//! nothing to fire on and there is no variant for it. A driver whose source stream fails reports
+//! that through [`handle_source_error`](crate::Executor::handle_source_error), which sequences the
+//! stream failure behind any already-accepted event's result. If a driver's own code fails
+//! mid-event and cannot finish the outstanding event, it must either settle every outstanding field
+//! and drain that event's response, or call [`unsubscribe`](crate::Executor::unsubscribe) and
+//! cancel the source stream.
 
 use core::fmt;
 
@@ -377,28 +380,36 @@ impl fmt::Display for ResponseStream {
 /// Both variants are repairable from what the caller already holds, which is the other half of the
 /// obligation. [`Outstanding`](SourceEventError::Outstanding) says *drain this event's response
 /// first* — the driver has the poll loop that does it and can push the same value again.
-/// [`NotStreaming`](SourceEventError::NotStreaming) says *no further event will be accepted* —
-/// [`response_stream`](crate::Executor::response_stream) says where the stream is, so the driver
-/// can tell "§6.2.3.1 is not finished" from "the stream has ended" without guessing.
+/// [`NotStreaming`](SourceEventError::NotStreaming) says *the executor is not currently accepting
+/// source events* — [`response_stream`](crate::Executor::response_stream) distinguishes the
+/// temporary refusal during [`Creating`](ResponseStream::Creating) (before
+/// [`handle_source_stream`](crate::Executor::handle_source_stream), after which retrying the
+/// returned event succeeds) from permanent refusal when no subscription is running or the source
+/// has ended or been cancelled.
 #[derive(Debug, Clone, PartialEq, Eq, IsVariant, Unwrap, TryUnwrap)]
 #[unwrap(ref, ref_mut)]
 #[try_unwrap(ref, ref_mut)]
 #[non_exhaustive]
 pub enum SourceEventError<V> {
-  /// No further source event will be accepted.
+  /// The executor is not currently accepting source events.
   ///
-  /// Either the executor is not running a subscription at all, or draft §6.2.3.1 has not finished
-  /// — [`handle_source_stream`](crate::Executor::handle_source_stream) has not been called — or the
-  /// stream has already completed, failed or been cancelled.
+  /// Check [`response_stream`](crate::Executor::response_stream) to distinguish the temporary and
+  /// permanent cases:
   ///
-  /// **One case answers this while [`response_stream`](crate::Executor::response_stream) still
-  /// reads [`Streaming`](ResponseStream::Streaming)**, and the two are not in disagreement. A
-  /// source stream that ended while an event was running has its §6.2.3.2 ending *recorded*: the
-  /// response stream is open because it still owes that event's execution result, and no event will
-  /// ever be taken again because the source has already ended. This variant is the second half, and
-  /// it is the actionable one — the driver's remedy is to take the last result, not to retry the
-  /// event, which is why it is not
-  /// [`Outstanding`](SourceEventError::Outstanding).
+  /// - **Temporary (`Some(ResponseStream::Creating)`):** draft §6.2.3.1 has not finished —
+  ///   [`handle_source_stream`](crate::Executor::handle_source_stream) has not been called yet.
+  ///   Retrying the returned event after calling `handle_source_stream` succeeds.
+  /// - **Permanent:** the executor is not running a subscription (`None`), or the stream has
+  ///   already completed, failed, or been cancelled — no further event will be accepted.
+  ///
+  /// **One permanent case answers this while
+  /// [`response_stream`](crate::Executor::response_stream) still reads
+  /// [`Streaming`](ResponseStream::Streaming)**, and the two are not in disagreement. A source
+  /// stream that ended while an event was running has its §6.2.3.2 ending *recorded*: the response
+  /// stream is open because it still owes that event's execution result, and no event will ever be
+  /// taken again because the source has already ended. This variant is the second half, and it is
+  /// the actionable one — the driver's remedy is to take the last result, not to retry the event,
+  /// which is why it is not [`Outstanding`](SourceEventError::Outstanding).
   NotStreaming(V),
   /// The previous event's draft §7.1.1 execution result has not been taken yet.
   ///

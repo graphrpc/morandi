@@ -1284,7 +1284,7 @@ let _ = item.unlink();
 Generic callers constrained by `Nestable` cannot call the crate-private release operations either:
 
 ```compile_fail,E0061
-use morandi_parser::value::Nestable;
+use morandi_parser::graphqlx::ast::Nestable;
 
 fn detach<N: Nestable>(node: &mut N) -> Option<N::Children> {
   node.unlink()
@@ -1308,10 +1308,26 @@ pub trait Nestable: Sized + Sealed + WalkNode<WalkChildren = Self::Children> {
 /// Sealed, with all walk operations crate-private and capability-gated so callers cannot drive or
 /// mutate the release state externally.
 #[cfg_attr(
-  any(feature = "std", feature = "alloc"),
+  all(any(feature = "std", feature = "alloc"), feature = "graphql"),
   doc = r##"
 ```compile_fail,E0061
-use morandi_parser::value::Children;
+use morandi_parser::graphql::ast::Children;
+
+fn descend<C: Children>(children: &mut C) -> Option<C> {
+  children.below()
+}
+```
+"##
+)]
+#[cfg_attr(
+  all(
+    any(feature = "std", feature = "alloc"),
+    not(feature = "graphql"),
+    feature = "graphqlx"
+  ),
+  doc = r##"
+```compile_fail,E0061
+use morandi_parser::graphqlx::ast::Children;
 
 fn descend<C: Children>(children: &mut C) -> Option<C> {
   children.below()

@@ -98,7 +98,9 @@ use super::{
     RuntimeTypeBudget,
   },
   request::name_bytes,
-  response::{Entity, FlatRun, Key, NONE, PendingObject, Slot, State, node},
+  response::{
+    DetachedSlot, Entity, FlatRun, Key, NONE, PathNode, PendingObject, Slot, State, node,
+  },
 };
 
 mod introspect;
@@ -872,13 +874,14 @@ impl Limits {
     self.max_response_slots
   }
 
-  /// How many merged field selections the executor will record across the whole response.
+  /// How many response metadata entries the executor will record across the whole response.
   ///
   /// Draft §6.3 collects every selection sharing a response key into one field, and the group has
   /// to survive until that field's value comes back so draft §6.4's `MergeSelectionSets` can read
-  /// it. One position therefore costs one entry *per selection in its group*, not one entry — and
-  /// that count is the document's, while the number of positions is the driver's. This ceiling is
-  /// on their product, for the reason the type's own documentation gives at length.
+  /// it. Each collected selection occurrence records **two** entries — one in `merged` and one
+  /// location span in `locations` — and per-error argument or selection spans draw from the same
+  /// combined allowance (see the ceiling table on [`Limits`]). A query with `N` merged selection
+  /// occurrences therefore requires at least `2 * N` metadata entries.
   ///
   /// Reaching it is the same field error as reaching the position ceiling
   /// ([`Kind::ExecutorBudget`](super::Kind::ExecutorBudget)) and for the same reasons: it is raised
@@ -890,9 +893,9 @@ impl Limits {
   /// leak on every near-miss, which under a client that retries is the same denial of service
   /// wearing a slower coat.
   ///
-  /// The default is four times the position ceiling rather than equal to it: a group of one is the
-  /// ordinary case, so this is only reached by a document that merges heavily, and a response of
-  /// legitimately merged selections should not be refused for being tidy.
+  /// The default is four times the position ceiling rather than equal to it: a group of one costs
+  /// two entries, so this leaves headroom for documents that merge selections heavily without
+  /// refusing ordinary responses.
   #[inline]
   pub const fn max_response_metadata(&self) -> NonZeroU32 {
     self.max_response_metadata
@@ -1192,7 +1195,8 @@ impl Limits {
   }
 
   /// The same limits with `max` as their
-  /// [`max_response_metadata`](Self::max_response_metadata) ceiling.
+  /// [`max_response_metadata`](Self::max_response_metadata) ceiling, counted in combined metadata
+  /// entries (two per merged selection occurrence, plus per-error spans).
   #[inline]
   #[must_use]
   pub const fn with_max_response_metadata(mut self, max: NonZeroU32) -> Self {
@@ -1288,22 +1292,18 @@ impl Limits {
 #[derive(Debug, Clone, Copy)]
 struct Mark {
   slots: usize,
+  detached_slots: usize,
   meta: usize,
   merged: usize,
   locations: usize,
   interner: InternerMark,
-  /// Error rows, because a row names the slot it happened at.
+  /// Error rows recorded before this branch began.
   ///
-  /// Not present until a restore could reach a path that had already failed. `expand`'s two restore
-  /// sites record nothing between mark and restore, so for them this is a no-op — but the list arm
-  /// can: with a nullable element type an element's own field error is recorded and the list keeps
-  /// going, so a later element's refusal restores over a slot an error row still points at.
-  /// `Error::path` reads `slots[row.slot]`, and the damage is not the out-of-bounds it looks
-  /// like: the next sibling to expand takes the index the truncated element gave up, so the stale
-  /// row silently re-points at *that* position. Measured, the leaf error from `bad`'s element came
-  /// back reading `other.ok` — a real field, the wrong one, and nothing crashes. Keeping the slot
-  /// to preserve the row is the leak; keeping the row is a lie. Both go, together: a refused branch
-  /// is one that did not happen, errors included.
+  /// When a list rollback reclaims slots that already raised execution errors (for example, inside
+  /// a nested list or object expansion whose earlier element failed before a later element hit
+  /// budget), `restore` preserves every error recorded since `mark.errors`, detaching only the
+  /// ancestor path nodes it is about to truncate so `Error::path` stays exact without holding live
+  /// response slots.
   errors: usize,
   /// Draft §7.1.6's per-error maps, because a row names the map it carries — the same reason
   /// `errors` is here, one index over.
@@ -1458,8 +1458,9 @@ enum Exhausted {
 enum Coercion {
   /// Draft §6.4.1 produced `coercedValues`, and `scratch_args` holds it.
   Coerced,
-  /// One of §6.4.1's own field errors was raised, and the field is already nulled.
-  FieldError,
+  /// One of §6.4.1's own field errors was raised at the given document span, and the field is
+  /// already nulled.
+  FieldError(SimpleSpan),
   /// The [`max_selection_visits`](Limits::max_selection_visits) ceiling, as it stood when it
   /// refused before the coercion finished. The field is already nulled, and the ceiling is read
   /// here rather than at the caller because a `reset` on the way out builds a new ledger and the
@@ -1628,12 +1629,11 @@ pub enum StartError {
   /// `hasValue` is false for a variable [`Values::variable`](super::Values::variable) does not
   /// supply, and which variables a request supplies is not a property draft §5 can see.
   ///
-  /// Which argument, and which of §6.4.1's three failures, is not carried — see
-  /// [`SourceSelectionRefused`](Self::SourceSelectionRefused) for why, and note that upstream does
-  /// carry it. This is an unmet "should" of §7.1.6's `locations`, recorded as one.
-  #[unwrap(ignore)]
-  #[try_unwrap(ignore)]
-  SourceFieldArguments,
+  /// Carries the offending argument's (or field's, when a required argument is missing) document
+  /// span so [`RequestErrorEntry::locations`](super::RequestErrorEntry::locations) and JSON
+  /// serialization satisfy draft §7.1.6's `locations` recommendation without retaining the
+  /// executor's response tree.
+  SourceFieldArguments(SimpleSpan),
   /// The [`max_selection_visits`](Limits::max_selection_visits) ceiling that refused: coercing the
   /// source field's arguments took the operation past it.
   ///
@@ -1712,7 +1712,7 @@ impl fmt::Display for StartError {
       Self::SourceSelectionRefused => {
         f.write_str("collecting the subscription's root selection set raised an error")
       }
-      Self::SourceFieldArguments => {
+      Self::SourceFieldArguments(_) => {
         f.write_str("the subscription's source field has an argument the request does not satisfy")
       }
       Self::SourceFieldArgumentBudget(limit) => write!(
@@ -1732,6 +1732,18 @@ impl fmt::Display for StartError {
 }
 
 impl core::error::Error for StartError {}
+
+impl StartError {
+  /// Returns the document span associated with this refusal, when it names a point in the
+  /// requested document.
+  #[inline]
+  pub const fn location(&self) -> Option<SimpleSpan> {
+    match *self {
+      Self::SourceFieldArguments(span) => Some(span),
+      _ => None,
+    }
+  }
+}
 
 /// Why [`Executor::set_extensions`] refused, carrying the map back.
 ///
@@ -3113,8 +3125,16 @@ where
   /// identical: §6.2.3.2's two source-stream endings are sequenced after the events the stream
   /// already emitted, and an event this machine accepted is one of those. A source that fails
   /// immediately after pushing its last value is the ordinary shape of that, not an exotic one. So
-  /// the ending is recorded, `poll_response` still emits the event's execution result, and the
-  /// response stream reads [`Failed`](ResponseStream::Failed) once it has.
+  /// the ending is recorded while [`response_stream`](Executor::response_stream) remains
+  /// [`Streaming`](ResponseStream::Streaming), `poll_response` still emits the event's execution
+  /// result, and the response stream transitions to [`Failed`](ResponseStream::Failed) once that
+  /// result is taken.
+  ///
+  /// Consequently, calling `handle_source_error` cannot abort an unfinished event whose fields are
+  /// still outstanding. A driver whose own failure prevents completing the current event must
+  /// either settle every outstanding field (for example through
+  /// [`handle_field_error`](Executor::handle_field_error)) and drain the event's response, or call
+  /// [`unsubscribe`](Executor::unsubscribe) and cancel its source stream.
   pub fn handle_source_error(&mut self) -> bool {
     let (_, state) = self.split();
     state.on_entry();
@@ -3560,9 +3580,9 @@ where
     // out of budget is not one with a bad argument.
     match self.coerce_arguments(holder, ctx, source) {
       Coercion::Coerced => {}
-      Coercion::FieldError => {
+      Coercion::FieldError(span) => {
         self.reset();
-        return Err(StartError::SourceFieldArguments);
+        return Err(StartError::SourceFieldArguments(span));
       }
       Coercion::Refused(limit) => {
         self.reset();
@@ -3711,6 +3731,12 @@ where
         return;
       };
       if self.refuse_if_rollback_exhausted(slot) {
+        return;
+      }
+      let remaining =
+        u64::from(self.limits.max_response_slots.get()).saturating_sub(self.slots.len() as u64);
+      if u64::try_from(len).unwrap_or(u64::MAX) > remaining {
+        self.fail_response_budget(slot);
         return;
       }
       // Only lists whose elements can themselves enter a list or expand an object can trigger
@@ -4739,7 +4765,7 @@ where
         if !non_null {
           continue;
         }
-        match variable {
+        let location = match variable {
           Some((name_out, _)) => {
             let location = value_out
               .map(|val| *val.as_span())
@@ -4770,18 +4796,23 @@ where
               }),
               location,
             );
+            location
           }
-          None => self.fail_at(
-            slot,
-            Raw::ArgumentMissing(ArgumentRef {
-              field: field_row,
-              argument: arg_sym,
-              ty,
-            }),
-            *node_out.span(),
-          ),
-        }
-        return Coercion::FieldError;
+          None => {
+            let location = *node_out.span();
+            self.fail_at(
+              slot,
+              Raw::ArgumentMissing(ArgumentRef {
+                field: field_row,
+                argument: arg_sym,
+                ty,
+              }),
+              location,
+            );
+            location
+          }
+        };
+        return Coercion::FieldError(location);
       }
 
       // Step 5.i.i.
@@ -4798,7 +4829,7 @@ where
           }),
           location,
         );
-        return Coercion::FieldError;
+        return Coercion::FieldError(location);
       }
 
       let source = match (variable, value_out) {
@@ -4926,7 +4957,7 @@ where
   fn record(&mut self, slot: u32, raw: Raw, locations: FlatRun, extensions: u32) {
     self.errors.push(Row {
       raw,
-      slot,
+      path: PathNode::Live(slot),
       locations,
       extensions,
     });
@@ -4953,7 +4984,7 @@ where
       cursor = parent;
     }
     self.discard(cursor);
-    self.abandon_under(cursor);
+    self.abandon_under();
     // [`Limits::max_in_flight`] promises that abandoned entries **narrow** the ceiling and never
     // close it, and this is the only place in the executor that can move an entry into that count.
     // So the promise is one predicate at one site, and this is the site.
@@ -5062,48 +5093,29 @@ where
     None
   }
 
-  /// Marks every outstanding request under `root` abandoned.
+  /// Marks every outstanding request whose slot has been discarded as abandoned.
   ///
-  /// Walks *up* from each request rather than down from `root`, even though
-  /// [`discard`](Self::discard) has just walked down: a slot does not know which entry of the
-  /// in-flight table points at it, so folding this into that pass would mean carrying a
-  /// back-pointer on every slot to save a walk that is already the product of two bounded numbers
-  /// — the table is bounded by [`Limits::max_in_flight`] and a parent chain by the document's
-  /// depth.
-  fn abandon_under(&mut self, root: u32) {
-    for index in 0..self.inflight.len() {
-      if self.inflight[index].state != Slotted::Live {
-        continue;
-      }
-      let mut cursor = self.inflight[index].slot;
-      let under = loop {
-        if cursor == root {
-          break true;
-        }
-        if cursor == NONE {
-          break false;
-        }
-        cursor = self.slots[cursor as usize].parent;
-      };
-      if under {
-        self.inflight[index].state = Slotted::Abandoned;
+  /// [`discard`](Self::discard) always runs immediately before this and sets
+  /// [`Slot::discarded`](super::response::Slot::discarded) on the whole nulled subtree (and no
+  /// child is ever added under a discarded slot), so checking the slot's flag directly avoids
+  /// climbing the parent chain for each in-flight entry.
+  fn abandon_under(&mut self) {
+    for entry in &mut self.inflight {
+      if entry.state == Slotted::Live && self.slots[entry.slot as usize].discarded {
+        entry.state = Slotted::Abandoned;
         self.live -= 1;
         self.abandoned += 1;
       }
     }
   }
 
-  /// Returns whether the slot, or any ancestor, has been discarded.
+  /// Returns whether `slot` (or any ancestor) has been discarded.
+  ///
+  /// [`discard`](Self::discard) marks every descendant when it nulls a subtree and nothing is
+  /// appended under a discarded slot afterwards, so the slot's own flag is exact in O(1).
   #[inline]
   fn discarded(&self, slot: u32) -> bool {
-    let mut cursor = slot;
-    while cursor != NONE {
-      if self.slots[cursor as usize].discarded {
-        return true;
-      }
-      cursor = self.slots[cursor as usize].parent;
-    }
-    false
+    self.slots[slot as usize].discarded
   }
 
   // ---------------------------------------------------------------------------------------
@@ -5152,6 +5164,7 @@ where
   #[inline]
   fn reset(&mut self) {
     self.slots.clear();
+    self.detached_slots.clear();
     // A fact about the population above, so it dies with it. A subscription event that inherited
     // the previous event's deepest chain would have the next serialiser reserve for a response that
     // is no longer in the tree, which is this rule's own "nothing kept may make a second operation
@@ -5411,6 +5424,7 @@ where
   fn mark(&self, slot: u32) -> Mark {
     Mark {
       slots: self.slots.len(),
+      detached_slots: self.detached_slots.len(),
       meta: self.meta.len(),
       merged: self.merged.len(),
       locations: self.locations.len(),
@@ -5424,38 +5438,72 @@ where
     }
   }
 
-  /// Puts every budgeted table back to `mark`.
+  /// Puts every budgeted table back to `mark`, preserving any execution errors already raised
+  /// inside the rolled-back subtree by detaching only their ancestor path nodes.
   ///
-  /// Truncation is sound because one `expand` call appends a *contiguous suffix* to each of them:
-  /// it runs start to finish without another position being created in between, so there is no
-  /// interleaving to make a hole. That is a property of this call site and not of the executor —
-  /// `discard` cannot reclaim the same way, because a discarded subtree's positions are scattered
-  /// among positions created after them.
+  /// Truncation is sound because one `expand` or list completion appends a *contiguous suffix* to
+  /// each table: it runs start to finish without another position being created in between, so
+  /// there is no interleaving to make a hole.
   ///
   /// The ready chain is a linked list rather than a vector, so it is restored by pointer: every
   /// slot this expansion enqueued lies above `mark.slots` and disappears with the truncation, and
   /// the tail that preceded them is below it and survives to be re-terminated.
   fn restore(&mut self, slot: u32, mark: Mark) {
-    // Nothing outside the truncated region may point into it. Two things could: an error row,
-    // which the mark now covers, and the deferral cell — which is always settled at the entry
-    // point before any of this runs, so it is empty rather than merely unlikely.
+    // The deferral cell is always settled at the entry point before any of this runs, so it is
+    // empty rather than merely unlikely.
     debug_assert_eq!(
       self.deferred, NONE,
       "a restore ran with an object value parked for release; the parked slot may be inside the \
        region about to be truncated"
     );
-    // A third thing could point in, and the argument that it cannot is about creation order while a
-    // restore is about indices — so it is asserted rather than left as prose. Draft §6.2.2's cursor
-    // names a top-level field, every one of which the root's own expansion created, and that is the
-    // first expansion of the operation; the cursor is still `NONE` while that expansion runs, and
-    // every later mark is taken above those slots.
+    // Draft §6.2.2's cursor names a top-level field, every one of which the root's own expansion
+    // created, and that is the first expansion of the operation; the cursor is still `NONE` while
+    // that expansion runs, and every later mark is taken above those slots.
     debug_assert!(
       self.serial_next == NONE || (self.serial_next as usize) < mark.slots,
       "a restore would truncate over the withheld top-level field at slot {}",
       self.serial_next
     );
-    self.errors.truncate(mark.errors);
-    self.error_extensions.truncate(mark.error_extensions);
+    debug_assert_eq!(
+      self.error_extensions.len(),
+      mark.error_extensions,
+      "restore runs synchronously during expand/complete, where driver error extensions are never \
+       pushed"
+    );
+    let has_errors = self.errors.len() > mark.errors;
+    if has_errors {
+      // Reuse the soon-to-be-truncated suffix's `next_ready` field as a temporary remap index from
+      // live slot index to `detached_slots` index so each ancestor node is detached at most once.
+      for entry in &mut self.slots[mark.slots..] {
+        entry.next_ready = NONE;
+      }
+      // Every detached node created before `mark` has its live ancestor strictly below
+      // `mark.slots`, because no live slot `>= mark.slots` existed when `mark` was taken. Only
+      // nodes detached since `mark` can still anchor into `mark.slots..`.
+      let existing_detached = self.detached_slots.len();
+      for detached_idx in mark.detached_slots..existing_detached {
+        if let PathNode::Live(parent) = self.detached_slots[detached_idx].parent
+          && parent != NONE
+          && (parent as usize) >= mark.slots
+        {
+          let next = detach_live_chain(
+            &mut self.slots,
+            &mut self.detached_slots,
+            mark.slots,
+            parent,
+          );
+          self.detached_slots[detached_idx].parent = next;
+        }
+      }
+      for row in &mut self.errors[mark.errors..] {
+        if let PathNode::Live(live) = row.path
+          && live != NONE
+          && (live as usize) >= mark.slots
+        {
+          row.path = detach_live_chain(&mut self.slots, &mut self.detached_slots, mark.slots, live);
+        }
+      }
+    }
     let truncated = self.slots.len().saturating_sub(mark.slots);
     self.given_back = self
       .given_back
@@ -5463,8 +5511,91 @@ where
     self.slots.truncate(mark.slots);
     self.meta.truncate(mark.meta);
     self.merged.truncate(mark.merged);
-    self.locations.truncate(mark.locations);
-    self.interner.restore(mark.interner);
+    if has_errors {
+      // Compact only the post-mark location ranges referenced by surviving error rows so
+      // discarded sibling spans are reclaimed while preserving shared ranges.
+      let mut post_locations: std::vec::Vec<(u32, u32, usize)> = std::vec::Vec::new();
+      for (offset, row) in self.errors[mark.errors..].iter_mut().enumerate() {
+        if row.locations.len == 0 {
+          row.locations.start = 0;
+        } else if (row.locations.start as usize) >= mark.locations {
+          post_locations.push((row.locations.start, row.locations.len, mark.errors + offset));
+        }
+      }
+      if post_locations.is_empty() {
+        self.locations.truncate(mark.locations);
+      } else {
+        post_locations.sort_unstable_by_key(|&(start, len, _)| (start, len));
+        let mut write_pos = mark.locations;
+        let mut prev: Option<(u32, u32, u32)> = None;
+        for (old_start, old_len, row_idx) in post_locations {
+          let new_start = match prev {
+            Some((ps, pl, mapped)) if ps == old_start && pl == old_len => mapped,
+            _ => {
+              let mapped = write_pos as u32;
+              let src_start = old_start as usize;
+              let src_end = src_start + old_len as usize;
+              debug_assert!(write_pos <= src_start);
+              if write_pos != src_start {
+                self.locations.copy_within(src_start..src_end, write_pos);
+              }
+              write_pos += old_len as usize;
+              prev = Some((old_start, old_len, mapped));
+              mapped
+            }
+          };
+          self.errors[row_idx].locations.start = new_start;
+        }
+        self.locations.truncate(write_pos);
+      }
+
+      // Reclaim unrelated post-mark interned names while keeping and remapping only ids
+      // referenced by surviving error payloads or detached field path nodes.
+      let mark_spans = mark.interner.spans;
+      let mut keep_ids: std::vec::Vec<u32> = std::vec::Vec::new();
+      for row in &mut self.errors[mark.errors..] {
+        row.raw.for_each_name_id_mut(|id| {
+          if (*id as usize) >= mark_spans {
+            keep_ids.push(*id);
+          }
+        });
+      }
+      for node in &self.detached_slots[mark.detached_slots..] {
+        if let Key::Field(id) = node.key
+          && (id as usize) >= mark_spans
+        {
+          keep_ids.push(id);
+        }
+      }
+      keep_ids.sort_unstable();
+      keep_ids.dedup();
+      self.interner.restore_keeping(mark.interner, &keep_ids);
+      if !keep_ids.is_empty() {
+        for row in &mut self.errors[mark.errors..] {
+          row.raw.for_each_name_id_mut(|id| {
+            if (*id as usize) >= mark_spans {
+              let pos = keep_ids
+                .binary_search(id)
+                .expect("post-mark error name id was collected before compacting");
+              *id = (mark_spans + pos) as u32;
+            }
+          });
+        }
+        for node in &mut self.detached_slots[mark.detached_slots..] {
+          if let Key::Field(ref mut id) = node.key
+            && (*id as usize) >= mark_spans
+          {
+            let pos = keep_ids
+              .binary_search(id)
+              .expect("post-mark detached path name id was collected before compacting");
+            *id = (mark_spans + pos) as u32;
+          }
+        }
+      }
+    } else {
+      self.locations.truncate(mark.locations);
+      self.interner.restore(mark.interner);
+    }
     self.slots[slot as usize].first_child = mark.first_child;
     self.slots[slot as usize].last_child = mark.last_child;
     if mark.ready_tail == NONE {
@@ -5835,6 +5966,7 @@ where
     Some(Response {
       schema: H::get(holder.schema(TOKEN), TOKEN),
       slots: &self.slots,
+      detached_slots: &self.detached_slots,
       depth: self.max_depth,
       names: self.interner.names(),
       name_spans: self.interner.spans(),
@@ -5969,6 +6101,7 @@ where
 pub struct Response<'r, V> {
   schema: &'r Schema,
   slots: &'r [Slot<V>],
+  detached_slots: &'r [DetachedSlot],
   depth: u32,
   names: &'r str,
   name_spans: &'r [FlatRun],
@@ -6060,6 +6193,7 @@ impl<'r, V> Response<'r, V> {
     self.errors.iter().map(move |row| Error {
       schema: self.schema,
       slots: self.slots,
+      detached_slots: self.detached_slots,
       names: self.names,
       name_spans: self.name_spans,
       locations: self.locations,
@@ -6104,4 +6238,49 @@ impl<V> fmt::Debug for Response<'_, V> {
       .field("extensions", &self.extensions)
       .finish()
   }
+}
+
+/// Detaches every live slot in `mark_slots..` along the ancestor chain starting at `start_live`,
+/// reusing each truncated slot's `next_ready` field as its remap index (initialized to [`NONE`]
+/// across `mark_slots..` before detaching).
+fn detach_live_chain<V>(
+  slots: &mut [Slot<V>],
+  detached_slots: &mut std::vec::Vec<DetachedSlot>,
+  mark_slots: usize,
+  start_live: u32,
+) -> PathNode {
+  if start_live == NONE || (start_live as usize) < mark_slots {
+    return PathNode::Live(start_live);
+  }
+  let old_len = detached_slots.len();
+  let mut cursor = start_live;
+  while cursor != NONE && (cursor as usize) >= mark_slots {
+    let existing = slots[cursor as usize].next_ready;
+    if existing != NONE {
+      break;
+    }
+    let idx = u32::try_from(detached_slots.len())
+      .ok()
+      .filter(|&n| n != NONE)
+      .expect("detached error path nodes cannot reach u32::MAX");
+    let parent = slots[cursor as usize].parent;
+    let depth = slots[cursor as usize].depth;
+    let key = slots[cursor as usize].key;
+    detached_slots.push(DetachedSlot {
+      parent: PathNode::Live(parent),
+      depth,
+      key,
+    });
+    slots[cursor as usize].next_ready = idx;
+    cursor = parent;
+  }
+  for node in &mut detached_slots[old_len..] {
+    if let PathNode::Live(parent) = node.parent
+      && parent != NONE
+      && (parent as usize) >= mark_slots
+    {
+      node.parent = PathNode::Detached(slots[parent as usize].next_ready);
+    }
+  }
+  PathNode::Detached(slots[start_live as usize].next_ready)
 }

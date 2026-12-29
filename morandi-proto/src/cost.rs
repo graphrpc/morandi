@@ -354,7 +354,11 @@ pub struct IntrospectionSizes {
 impl IntrospectionSizes {
   /// Computes the type count, directive count, and introspection list maxima for `schema`.
   pub fn of(schema: &Schema) -> Self {
-    let types = schema.types().len() as u64;
+    let types = schema
+      .types()
+      .iter()
+      .filter(|def| def.is_introspected())
+      .count() as u64;
     let directives = schema.directives().len() as u64;
     let mut max_locations = 0u64;
     let mut max_fields = 0u64;
@@ -575,7 +579,8 @@ impl Shape {
   }
 
   /// Returns the total estimated complexity of the operation (ordinary selections plus root-level
-  /// introspection, saturating at `u64::MAX`).
+  /// introspection). Saturated totals are refused alongside saturated subtotals, so an accepted
+  /// value is always strictly below `u64::MAX`.
   #[inline]
   pub const fn complexity(&self) -> u64 {
     self.complexity
@@ -593,11 +598,13 @@ impl Shape {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, IsVariant)]
 #[non_exhaustive]
 pub enum CostRefusal {
-  /// Estimated complexity of ordinary selections exceeded [`CostPolicy::max_complexity`] or
-  /// saturated at `u64::MAX`.
+  /// Estimated complexity of ordinary selections exceeded [`CostPolicy::max_complexity`], or
+  /// either the ordinary complexity or the combined ordinary-plus-introspection total saturated
+  /// at `u64::MAX`.
   #[non_exhaustive]
   Complexity {
-    /// The estimated ordinary complexity (saturated at `u64::MAX`).
+    /// The estimated ordinary complexity, or `u64::MAX` when either the ordinary subtotal or the
+    /// combined ordinary-plus-introspection total saturated.
     estimated: u64,
     /// The policy's ordinary complexity ceiling.
     max: u64,
@@ -1705,7 +1712,8 @@ fn prepare_interface_fields(
 ///   reachable selection requests `__schema` or `__type`.
 /// - [`CostRefusal::Depth`] when the operation's depth exceeds `prepared.policy().max_depth()`.
 /// - [`CostRefusal::Complexity`] when the estimated ordinary complexity exceeds
-///   `prepared.policy().max_complexity()` or saturates at `u64::MAX`.
+///   `prepared.policy().max_complexity()`, or when either the ordinary complexity or the combined
+///   ordinary-plus-introspection total saturates at `u64::MAX`.
 /// - [`CostRefusal::IntrospectionComplexity`] when the estimated root-level introspection
 ///   complexity exceeds `prepared.max_introspection_complexity()` or saturates at `u64::MAX`.
 pub fn measure<S, V>(
@@ -1897,12 +1905,19 @@ where
       max: max_introspection,
     });
   }
+  let total = root_result
+    .regular
+    .saturating_add(root_result.introspection);
+  if total == u64::MAX {
+    return Err(CostRefusal::Complexity {
+      estimated: u64::MAX,
+      max: max_regular,
+    });
+  }
 
   Ok(Shape {
     depth: root_result.depth,
-    complexity: root_result
-      .regular
-      .saturating_add(root_result.introspection),
+    complexity: total,
     introspection_complexity: root_result.introspection,
   })
 }

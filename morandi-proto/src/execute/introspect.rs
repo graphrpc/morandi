@@ -294,9 +294,11 @@ where
         },
         b"types" => {
           return self.list(slot, pending, 0..schema.types().len() as u32, |index| {
-            Some(Element::Object(Entity::Type(TypeRef::named(TypeId::new(
-              index,
-            )))))
+            let id = TypeId::new(index);
+            schema
+              .type_def(id)
+              .is_introspected()
+              .then_some(Element::Object(Entity::Type(TypeRef::named(id))))
           });
         }
         b"queryType" => root(schema, RootOperation::Query),
@@ -816,9 +818,12 @@ where
         _ => Read::Invalid,
       },
       Some(ArgumentSource::Variable(v)) => match ctx.as_str(v.value_ref()) {
-        Some(name) if self.visits.take_bytes(name.len()) => {
-          Read::Named(schema.type_by_name(name.as_bytes()).map(|(id, _)| id))
-        }
+        Some(name) if self.visits.take_bytes(name.len()) => Read::Named(
+          schema
+            .type_by_name(name.as_bytes())
+            .filter(|(_, def)| def.is_introspected())
+            .map(|(id, _)| id),
+        ),
         Some(_) => Read::Refused,
         None => Read::Invalid,
       },
@@ -962,7 +967,10 @@ fn literal_type(schema: &Schema, spelling: &[u8], visits: &mut Visits) -> Read {
     pieces += 1;
     len += piece.len();
     if pieces == 1 {
-      found = schema.type_by_name(piece.as_bytes()).map(|(id, _)| id);
+      found = schema
+        .type_by_name(piece.as_bytes())
+        .filter(|(_, def)| def.is_introspected())
+        .map(|(id, _)| id);
     }
     Ok(())
   });
@@ -983,7 +991,12 @@ fn literal_type(schema: &Schema, spelling: &[u8], visits: &mut Visits) -> Read {
     Ok(())
   });
   match copied {
-    Ok(()) => Read::Named(schema.type_by_name(value.as_bytes()).map(|(id, _)| id)),
+    Ok(()) => Read::Named(
+      schema
+        .type_by_name(value.as_bytes())
+        .filter(|(_, def)| def.is_introspected())
+        .map(|(id, _)| id),
+    ),
     // Unreachable: the walk above read the same spelling and accepted it.
     Err(_) => Read::Invalid,
   }

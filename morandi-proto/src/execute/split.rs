@@ -17,7 +17,7 @@ use crate::{
   collect::{Fragments, Interner, Scratch, Visits},
   error::Row,
   hold::{Borrowed, Hold, Store, TOKEN},
-  response::{NONE, Slot},
+  response::{DetachedSlot, NONE, Slot},
 };
 
 use super::{Entry, Meta, Phase};
@@ -156,6 +156,8 @@ where
   pub(super) query_root: Option<TypeId>,
 
   pub(super) slots: Vec<Slot<V::Value>>,
+  /// Minimal path nodes detached when a rolled-back subtree had already raised field errors.
+  pub(super) detached_slots: Vec<DetachedSlot>,
   /// The greatest [`Slot::depth`] any position in `slots` carries.
   ///
   /// A high-water mark and not a scan, for the reason [`Slot::depth`] is a field and not a walk:
@@ -386,6 +388,7 @@ where
         type_field,
         query_root,
         slots: Vec::new(),
+        detached_slots: Vec::new(),
         max_depth: 0,
         given_back: 0,
         meta: Vec::new(),

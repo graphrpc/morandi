@@ -76,7 +76,7 @@
 //! |---|---|---|---|
 //! | `message` | must | its `Display`, rendered rather than stored, for the reason `error.rs` gives about the execution-result side | the driver's text, owned, within [`Limits::max_request_error_message_bytes`] |
 //! | `path` | must, **if** the error "can be associated to a particular field in the GraphQL result" | never: a request error result has no result to hold a field | never, for the same reason |
-//! | `locations` | should, **if** associable to "a particular point in the requested GraphQL document" | not carried — see below | the driver's spans, within [`Limits::max_request_error_locations`]; `morandi::json` resolves them against the document exactly as it resolves a field error's |
+//! | `locations` | should, **if** associable to "a particular point in the requested GraphQL document" | carried on [`SourceFieldArguments`](StartError::SourceFieldArguments); empty on the others — see below | the driver's spans, within [`Limits::max_request_error_locations`]; `morandi::json` resolves them against the document exactly as it resolves a field error's |
 //! | `extensions` | may | not carried: a §6.1 refusal is raised before the driver has answered anything, so there is no driver input to attach | the driver's map: the same budgeted [`Extensions`] a field error carries when the driver reports it through [`Executor::handle_field_error_with`](crate::Executor::handle_field_error_with) |
 //!
 //! A driver's `locations` are spans rather than lines and columns, for the reason
@@ -598,11 +598,12 @@ impl<V> core::error::Error for RefusedEntry<V> {}
 ///
 /// Two kinds, because two parties raise request errors — `request/error/mod.rs`'s module header
 /// has which raises which. A serialiser need not tell them apart: [`Display`](fmt::Display) is
-/// §7.1.6's `message` for both, and for the executor's refusal
-/// [`locations`](RequestErrorEntry::locations) is empty and
-/// [`extensions`](RequestErrorEntry::extensions) is `None`, so one writer that handles a driver's
-/// entry handles a refusal unchanged. A driver that branches on the refusal matches
-/// [`Start`](RequestErrorEntry::Start), or reads [`RequestErrorResult::error`].
+/// §7.1.6's `message` for both, [`locations`](RequestErrorEntry::locations) returns the entry's
+/// document spans (the offending argument's span for
+/// [`StartError::SourceFieldArguments`], empty for other executor refusals), and
+/// [`extensions`](RequestErrorEntry::extensions) is `None` for executor refusals, so one writer
+/// that handles a driver's entry handles a refusal unchanged. A driver that branches on the refusal
+/// matches [`Start`](RequestErrorEntry::Start), or reads [`RequestErrorResult::error`].
 ///
 /// **Not `#[non_exhaustive]`**, for the rule [`Node`](crate::Node) records: whatever matches on it
 /// has to answer for every kind of entry, and a third kind must break that `match` rather than fall
@@ -621,11 +622,13 @@ pub enum RequestErrorEntry<'r, V> {
 impl<'r, V> RequestErrorEntry<'r, V> {
   /// Returns draft §7.1.6's `locations`, as spans into the requested document.
   ///
-  /// Empty for the executor's refusal, which is associable to no point in the text — the module
-  /// header has the argument, and its one exception.
+  /// For [`StartError::SourceFieldArguments`], returns the offending argument's (or field's, when
+  /// a required argument is missing) span; empty for executor refusals that are not associated with
+  /// a point in the text.
   #[inline]
-  pub fn locations(&self) -> &'r [SimpleSpan] {
-    match *self {
+  pub fn locations(&self) -> &[SimpleSpan] {
+    match self {
+      Self::Start(StartError::SourceFieldArguments(span)) => core::slice::from_ref(span),
       Self::Start(_) => &[],
       Self::Driver(error) => error.locations(),
     }

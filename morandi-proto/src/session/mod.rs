@@ -196,7 +196,7 @@ where
   /// When the process has already exhausted all 2⁶⁴ − 1 session brands.
   pub fn new(limits: SessionLimits) -> Self {
     Self {
-      slots: slots::Slots::new(limits.max_ops()),
+      slots: slots::Slots::with_companion::<SlotState<S, Sp, C>>(limits.max_ops()),
       ops: Vec::new(),
       quantum: limits.quantum(),
       resolve_cursor: 0,
@@ -235,10 +235,12 @@ where
   pub fn reserve(&mut self, key: Option<&[u8]>) -> Result<OpId, ReserveRefusal> {
     let id = self.slots.reserve(key)?;
     let idx = id.index() as usize;
-    if idx >= self.ops.len() {
-      self.ops.resize_with(idx + 1, || SlotState::Empty);
+    if idx == self.ops.len() {
+      slots::grow_vec(&mut self.ops, self.slots.limit());
+      self.ops.push(SlotState::Reserved(id));
+    } else {
+      self.ops[idx] = SlotState::Reserved(id);
     }
-    self.ops[idx] = SlotState::Reserved(id);
     Ok(id)
   }
 
@@ -349,9 +351,15 @@ where
       .retain(|action| *action != SessionAction::SourceDemand(op));
   }
 
-  /// Returns whether [`poll_resolve`](Self::poll_resolve) currently has work to lend (either a
-  /// subscription awaiting its initial [`Resolve::source`] offer or an operation with a ready
-  /// field under its executor's in-flight ceiling).
+  /// Returns whether [`poll_resolve`](Self::poll_resolve) currently has ready work to advance
+  /// (either a subscription awaiting its initial [`Resolve::source`] offer or an operation with a
+  /// ready field under its executor's in-flight ceiling).
+  ///
+  /// Readiness includes fields awaiting draft §6.4.1 argument coercion. Coercion may reject every
+  /// ready field before lending any to the resolver, in which case `poll_resolve` returns `0`
+  /// while making an error response ready; drivers must therefore still check
+  /// [`has_ready_output`](Self::has_ready_output) / [`poll_output`](Self::poll_output) after a
+  /// `poll_resolve` call that returned `0`.
   pub fn has_ready_work(&self) -> bool {
     self.ops.iter().any(|entry| match entry {
       SlotState::Open(active) => match active.state {
@@ -513,7 +521,7 @@ where
         }
       }
       Err(
-        err @ (StartError::SourceFieldArguments
+        err @ (StartError::SourceFieldArguments(_)
         | StartError::SourceFieldArgumentBudget(_)
         | StartError::SourceSelectionRefused),
       ) => {

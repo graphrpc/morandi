@@ -84,6 +84,24 @@ pub(super) struct FlatRun {
   pub(super) len: u32,
 }
 
+/// Minimal path metadata retained when a rolled-back subtree had already raised field errors.
+///
+/// Reclaiming the live [`Slot`]s frees response-slot budget and drops driver values immediately,
+/// while keeping the chain of keys and depths that those errors' [`Path`]s need.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct DetachedSlot {
+  pub(super) parent: PathNode,
+  pub(super) depth: u32,
+  pub(super) key: Key,
+}
+
+/// Where a [`Path`] node resides: in the live response tree, or in the detached error-path table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PathNode {
+  Live(u32),
+  Detached(u32),
+}
+
 /// One position in the response.
 #[derive(Debug)]
 pub(super) struct Slot<V> {
@@ -544,9 +562,10 @@ struct Window<'w, 'r> {
 /// not an accessor. It existed, unused, and its shape was the shape the defect took.
 pub struct Path<'r, V> {
   slots: &'r [Slot<V>],
+  detached: &'r [DetachedSlot],
   names: &'r str,
   name_spans: &'r [FlatRun],
-  slot: u32,
+  node: PathNode,
 }
 
 // Written out rather than derived, for the reason [`Children`]'s is: a derive would demand
@@ -562,19 +581,21 @@ impl<V> Clone for Path<'_, V> {
 impl<V> Copy for Path<'_, V> {}
 
 impl<'r, V> Path<'r, V> {
-  /// The path of the position at `slot`.
+  /// The path of the position at `node`.
   #[inline]
   pub(super) const fn new(
     slots: &'r [Slot<V>],
+    detached: &'r [DetachedSlot],
     names: &'r str,
     name_spans: &'r [FlatRun],
-    slot: u32,
+    node: PathNode,
   ) -> Self {
     Self {
       slots,
+      detached,
       names,
       name_spans,
-      slot,
+      node,
     }
   }
 
@@ -585,10 +606,10 @@ impl<'r, V> Path<'r, V> {
   /// [`collect_into`](Path::collect_into) size its buffer exactly without a pass to measure it
   /// first.
   pub fn len(&self) -> usize {
-    if self.slot == NONE {
+    if self.node == PathNode::Live(NONE) {
       return 0;
     }
-    self.at(self.slot).depth as usize
+    self.node_info(self.node).1 as usize
   }
 
   /// Returns whether the path is empty, which happens only at the root.
@@ -597,7 +618,7 @@ impl<'r, V> Path<'r, V> {
   /// is about this position and not about the chain above it.
   #[inline]
   pub fn is_empty(&self) -> bool {
-    self.slot == NONE || matches!(self.at(self.slot).key, Key::Root)
+    self.node == PathNode::Live(NONE) || matches!(self.node_info(self.node).2, Key::Root)
   }
 
   /// Returns the segments, innermost first — the direction the tree's links point.
@@ -611,7 +632,7 @@ impl<'r, V> Path<'r, V> {
   pub fn ancestors(&self) -> Ancestors<'r, V> {
     Ancestors {
       path: *self,
-      cursor: self.slot,
+      cursor: self.node,
     }
   }
 
@@ -724,15 +745,24 @@ impl<'r, V> Path<'r, V> {
     buf
   }
 
-  /// Reads one slot, and records the traversal.
+  /// Reads one path node (live or detached), and records the traversal.
   ///
   /// **The only way this file reaches a slot while deriving a path**, which is what makes
   /// `traversals` a measurement of the derivation rather than of whichever walk someone remembered
-  /// to instrument. The field it reads is private to this module for the same reason.
+  /// to instrument. The fields it reads are private to this module for the same reason.
   #[inline]
-  fn at(&self, index: u32) -> &'r Slot<V> {
+  fn node_info(&self, node: PathNode) -> (PathNode, u32, Key) {
     traverse();
-    &self.slots[index as usize]
+    match node {
+      PathNode::Live(index) => {
+        let slot = &self.slots[index as usize];
+        (PathNode::Live(slot.parent), slot.depth, slot.key)
+      }
+      PathNode::Detached(index) => {
+        let slot = &self.detached[index as usize];
+        (slot.parent, slot.depth, slot.key)
+      }
+    }
   }
 
   /// Turns one position's key into its segment. The root has none.
@@ -798,8 +828,9 @@ impl<V> fmt::Display for Path<'_, V> {
 /// never restarted, so consuming the iterator costs the depth and not its square.
 pub struct Ancestors<'r, V> {
   path: Path<'r, V>,
-  /// The position whose key is the next segment, or [`NONE`] once the root has been reached.
-  cursor: u32,
+  /// The position whose key is the next segment, or `PathNode::Live(NONE)` once the root has
+  /// been reached.
+  cursor: PathNode,
 }
 
 impl<V> Clone for Ancestors<'_, V> {
@@ -816,17 +847,17 @@ impl<'r, V> Iterator for Ancestors<'r, V> {
   type Item = Segment<'r>;
 
   fn next(&mut self) -> Option<Self::Item> {
-    if self.cursor == NONE {
+    if self.cursor == PathNode::Live(NONE) {
       return None;
     }
-    let slot = self.path.at(self.cursor);
+    let (parent, _, key) = self.path.node_info(self.cursor);
     // The root carries no segment and is where the chain ends, so it retires the cursor rather
     // than stepping it — which is also what makes this iterator fused.
-    self.cursor = match slot.key {
-      Key::Root => NONE,
-      _ => slot.parent,
+    self.cursor = match key {
+      Key::Root => PathNode::Live(NONE),
+      _ => parent,
     };
-    self.path.segment(slot.key)
+    self.path.segment(key)
   }
 }
 

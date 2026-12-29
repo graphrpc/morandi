@@ -58,7 +58,7 @@ use super::{
   Extensions,
   collect::Unstored,
   request::field_name,
-  response::{FlatRun, NONE, Path, Slot},
+  response::{DetachedSlot, FlatRun, NONE, Path, PathNode, Slot},
 };
 
 /// What went wrong, with everything the message needs.
@@ -361,8 +361,8 @@ pub(super) struct RuntimeTypeBudget {
 #[derive(Debug)]
 pub(super) struct Row {
   pub(super) raw: Raw,
-  /// The slot the error happened at, which is what the response path is derived from.
-  pub(super) slot: u32,
+  /// The position the error happened at, which is what the response path is derived from.
+  pub(super) path: PathNode,
   /// Draft §7.1.2's `locations`, as a run of the executor's flat span table.
   ///
   /// A run and not a `Vec`, for the reason the module header gives about messages: a response with
@@ -598,12 +598,51 @@ impl Raw {
       Self::ResolverUnstorable(_) => Kind::Resolver,
     }
   }
+
+  /// Visits every interner name id referenced by this payload so a compacting rollback can retain
+  /// and remap it without retaining unrelated post-mark names.
+  pub(super) fn for_each_name_id_mut(&mut self, mut visit: impl FnMut(&mut u32)) {
+    match self {
+      Self::Resolver(id) => visit(id),
+      Self::AbstractNotPossible(AbstractNotPossible { runtime, .. }) => visit(runtime),
+      Self::ArgumentVariableMissing(ArgumentVariableMissing {
+        variable: Some(id), ..
+      })
+      | Self::DirectiveCondition(ConditionFault::VariableMissing(Some(id))) => visit(id),
+      Self::NullInNonNull(_)
+      | Self::NotAList(_)
+      | Self::LeafCoercion(_)
+      | Self::AbstractUnresolved(_)
+      | Self::AbstractNotPossibleUnnamed(_)
+      | Self::ArgumentMissing(_)
+      | Self::ArgumentNull(_)
+      | Self::ArgumentVariableMissing(ArgumentVariableMissing { variable: None, .. })
+      | Self::ArgumentCoercion(_)
+      | Self::DirectiveCondition(
+        ConditionFault::Missing
+        | ConditionFault::VariableMissing(None)
+        | ConditionFault::Null
+        | ConditionFault::NotABoolean,
+      )
+      | Self::ResponseBudget(_)
+      | Self::ArgumentBudget(_)
+      | Self::SelectionBudget(_)
+      | Self::MetadataBudget(_)
+      | Self::CollectionBudget(_)
+      | Self::RuntimeTypeBudget(_)
+      | Self::IntrospectionBudget(_)
+      | Self::NameStorage(_)
+      | Self::ResponseKeyUnreadable
+      | Self::ResolverUnstorable(_) => {}
+    }
+  }
 }
 
 /// One entry of a response's `errors` (draft §7.1.2).
 pub struct Error<'r, V> {
   pub(super) schema: &'r Schema,
   pub(super) slots: &'r [Slot<V>],
+  pub(super) detached_slots: &'r [DetachedSlot],
   pub(super) names: &'r str,
   pub(super) name_spans: &'r [FlatRun],
   pub(super) locations: &'r [SimpleSpan],
@@ -634,7 +673,13 @@ impl<'r, V> Error<'r, V> {
   /// Returns the draft §7.1.2 response path of the field the error happened at.
   #[inline]
   pub fn path(&self) -> Path<'r, V> {
-    Path::new(self.slots, self.names, self.name_spans, self.row.slot)
+    Path::new(
+      self.slots,
+      self.detached_slots,
+      self.names,
+      self.name_spans,
+      self.row.path,
+    )
   }
 
   /// Returns the spans in the source document this error is attributed to — draft §7.1.2's
@@ -733,7 +778,7 @@ impl<V> fmt::Display for Error<'_, V> {
     // "the operation's" rather than "the query's": draft §6.2.2 made the root a mutation's as well,
     // and a message that names the wrong operation kind is as false as one that names no field.
     let position = |f: &mut fmt::Formatter<'_>, parent: TypeId, field: FieldRow| -> fmt::Result {
-      if self.row.slot == 0 {
+      if self.row.path == PathNode::Live(0) {
         f.write_str("Cannot complete the operation's root selection set")
       } else {
         f.write_str("Cannot complete field ")?;

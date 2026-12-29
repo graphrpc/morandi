@@ -1353,6 +1353,66 @@ impl Interner {
     self.hashes.truncate(spans);
     self.chain.truncate(spans);
   }
+
+  /// Undoes every name interned since `mark` except the sorted, deduplicated post-mark ids in
+  /// `keep_ids`, compacting those kept entries right after `mark`.
+  ///
+  /// The `i`-th entry of `keep_ids` moves to id `mark.spans + i`, preserving strictly decreasing
+  /// id order in every hash bucket so subsequent [`restore`](Self::restore) calls remain sound.
+  pub(super) fn restore_keeping(
+    &mut self,
+    mark @ InternerMark { names, spans }: InternerMark,
+    keep_ids: &[u32],
+  ) {
+    if keep_ids.is_empty() {
+      self.restore(mark);
+      return;
+    }
+
+    // Unwind every post-mark entry from the hash buckets back to the pre-mark state.
+    for id in (spans..self.spans.len()).rev() {
+      let bucket = self.bucket(self.hashes[id]);
+      debug_assert_eq!(
+        self.heads[bucket], id as u32,
+        "an id being unwound was not the head of its bucket; the chain is no longer in decreasing \
+         id order, so this removal is dropping somebody else's entry"
+      );
+      self.heads[bucket] = self.chain[id];
+    }
+
+    let kept_byte_len: usize = keep_ids
+      .iter()
+      .map(|&id| self.spans[id as usize].len as usize)
+      .sum();
+    let mut kept_names = std::string::String::with_capacity(kept_byte_len);
+
+    // Compact kept entries in ascending old-id order so `write_id <= old_id` always holds and
+    // re-inserted bucket chains stay in strictly decreasing id order.
+    let mut write_id = spans;
+    for &old_id in keep_ids {
+      let old = old_id as usize;
+      debug_assert!(old >= write_id);
+      let FlatRun { start, len } = self.spans[old];
+      let hash = self.hashes[old];
+      let new_start = (names + kept_names.len()) as u32;
+      kept_names.push_str(&self.names[start as usize..(start + len) as usize]);
+      self.spans[write_id] = FlatRun {
+        start: new_start,
+        len,
+      };
+      self.hashes[write_id] = hash;
+      let bucket = self.bucket(hash);
+      self.chain[write_id] = self.heads[bucket];
+      self.heads[bucket] = write_id as u32;
+      write_id += 1;
+    }
+
+    self.names.truncate(names);
+    self.names.push_str(&kept_names);
+    self.spans.truncate(write_id);
+    self.hashes.truncate(write_id);
+    self.chain.truncate(write_id);
+  }
 }
 
 /// Everything one collection reuses from the last, in one struct so that the executor moves it in

@@ -275,9 +275,10 @@ where
 /// `message`, then `locations` when the entry has any, then `extensions` when it carries a map:
 /// [`write_field_error`]'s order and its two presence rules, with `path` left out because a request
 /// error result has no result for a path to point into. `locations` goes through the same
-/// [`write_locations`], so a driver's span is resolved to a line and a column exactly as a field
-/// error's is. An executor's refusal has neither of the optional two, so it is written as a lone
-/// `message`.
+/// [`write_locations`], so any span carried by a driver entry or by
+/// [`StartError::SourceFieldArguments`](crate::StartError::SourceFieldArguments) is resolved to a
+/// line and a column exactly as a field error's is. An executor refusal without a span has neither
+/// of the optional two, so it is written as a lone `message`.
 fn write_request_error<W, V, F>(
   json: &mut Json<W>,
   error: &RequestErrorEntry<'_, V>,

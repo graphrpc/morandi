@@ -22,6 +22,9 @@ impl TypeFlags {
   pub const ONE_OF: Self = Self(1 << 0);
   /// The type is part of the built-in or introspection meta-schema rather than the user's SDL.
   pub const BUILT_IN: Self = Self(1 << 1);
+  /// The type is a built-in scalar that no field, argument, input field, or directive argument in
+  /// the schema references (draft §3.5).
+  pub const UNREFERENCED: Self = Self(1 << 2);
 
   /// Returns the union of two flag sets.
   #[inline]
@@ -123,6 +126,16 @@ impl TypeDef {
   #[inline]
   pub const fn is_built_in(&self) -> bool {
     self.flags.contains(TypeFlags::BUILT_IN)
+  }
+
+  /// Returns whether this type is exposed by schema introspection (`__Schema.types` and
+  /// `__type(name:)`).
+  ///
+  /// Per draft §3.5, built-in scalars that nothing in the schema references are omitted from
+  /// introspection.
+  #[inline]
+  pub const fn is_introspected(&self) -> bool {
+    !self.flags.contains(TypeFlags::UNREFERENCED)
   }
 
   /// Returns the row's field range — into the field table for objects and interfaces, into the

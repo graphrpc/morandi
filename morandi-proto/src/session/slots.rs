@@ -77,6 +77,35 @@ static BRANDS: BrandCounter = BrandCounter::new(0);
 /// The capacity the slab takes for its first slot, as `Vec` gives an element of up to 1 KiB.
 const FIRST_CAPACITY: usize = 4;
 
+/// The maximum number of entries a `Vec` whose elements have size `entry_size` can hold without
+/// exceeding either the `u32` index space or `isize::MAX` bytes in one allocation.
+pub(crate) const fn entry_limit(entry_size: usize) -> usize {
+  let by_index = match 1_usize.checked_shl(u32::BITS) {
+    Some(slots) => slots,
+    None => usize::MAX,
+  };
+  let by_allocation = match (isize::MAX as usize).checked_div(entry_size) {
+    Some(entries) => entries,
+    None => usize::MAX,
+  };
+  if by_index < by_allocation {
+    by_index
+  } else {
+    by_allocation
+  }
+}
+
+/// Makes room in `vec` for one more element below `limit`, growing by doubling clamped to `limit`
+/// so `Vec`'s own growth never asks for more than one allocation holds.
+pub(crate) fn grow_vec<U>(vec: &mut Vec<U>, limit: usize) {
+  let len = vec.len();
+  if len < vec.capacity() {
+    return;
+  }
+  let target = len.saturating_mul(2).max(FIRST_CAPACITY).min(limit);
+  vec.reserve_exact(target - len);
+}
+
 #[cfg(all(test, feature = "std"))]
 mod tests;
 
@@ -193,9 +222,7 @@ pub(crate) struct Slots<T> {
   max_ops: u32,
   /// This table's brand, which every id it mints carries.
   brand: Brand,
-  /// A test's own limit on the slab, below [`LIMIT`](Self::LIMIT), so that a case can reach it.
-  /// A build that is not a test has no such field, and its limit is `LIMIT`.
-  #[cfg(all(test, feature = "std"))]
+  /// Maximum number of slots this table (and any parallel table sized beside it) may hold.
   limit: usize,
 }
 
@@ -240,19 +267,7 @@ impl<T> Slots<T> {
   /// `u32`, or the slab would not fit one allocation, so [`reserve`](Self::reserve) refuses there.
   /// On a 64-bit target the index space is the limit for any slot under 2 GiB; on a 32-bit target
   /// one allocation is.
-  const LIMIT: usize = {
-    // `u32::MAX` + 1 slots, or as many as `usize` counts where that is fewer.
-    let by_index = match 1_usize.checked_shl(u32::BITS) {
-      Some(slots) => slots,
-      None => usize::MAX,
-    };
-    let by_allocation = isize::MAX as usize / mem::size_of::<Slot<T>>();
-    if by_index < by_allocation {
-      by_index
-    } else {
-      by_allocation
-    }
-  };
+  const LIMIT: usize = entry_limit(mem::size_of::<Slot<T>>());
 
   /// An empty table that admits `max_ops` live ops, under a brand no other table of the process
   /// has.
@@ -261,12 +276,29 @@ impl<T> Slots<T> {
   ///
   /// When the process has already built 2⁶⁴ − 1 tables. A table's brand is never reused, so the
   /// count runs out rather than wraps, though no process builds that many.
+  #[cfg(all(test, feature = "std"))]
   pub(crate) fn new(max_ops: u32) -> Self {
-    Self::branded(max_ops, &BRANDS)
+    Self::branded(max_ops, Self::LIMIT, &BRANDS)
+  }
+
+  /// An empty table whose slot limit is also bounded by what one allocation of a parallel `Vec<U>`
+  /// can hold.
+  ///
+  /// # Panics
+  ///
+  /// When the process has already built 2⁶⁴ − 1 tables.
+  pub(crate) fn with_companion<U>(max_ops: u32) -> Self {
+    let companion_limit = entry_limit(mem::size_of::<U>());
+    let limit = if Self::LIMIT < companion_limit {
+      Self::LIMIT
+    } else {
+      companion_limit
+    };
+    Self::branded(max_ops, limit, &BRANDS)
   }
 
   /// An empty table, branded from `brands`.
-  fn branded(max_ops: u32, brands: &BrandCounter) -> Self {
+  fn branded(max_ops: u32, limit: usize, brands: &BrandCounter) -> Self {
     let Some(brand) = Brand::take(brands) else {
       panic!("session: every session brand of this process has been handed out");
     };
@@ -277,8 +309,7 @@ impl<T> Slots<T> {
       live: 0,
       max_ops,
       brand,
-      #[cfg(all(test, feature = "std"))]
-      limit: Self::LIMIT,
+      limit,
     }
   }
 
@@ -505,16 +536,16 @@ impl<T> Slots<T> {
     );
   }
 
-  /// The most slots the slab may hold: [`LIMIT`](Self::LIMIT).
-  #[cfg(not(all(test, feature = "std")))]
-  fn limit(&self) -> usize {
-    Self::LIMIT
+  /// The most slots the slab (and any parallel table beside it) may hold.
+  #[inline]
+  pub(crate) fn limit(&self) -> usize {
+    self.limit
   }
 
-  /// The most slots the slab may hold: `LIMIT`, or a test's lower limit.
+  /// Lowers the slab's limit in tests so growth and capacity clamping can be exercised directly.
   #[cfg(all(test, feature = "std"))]
-  fn limit(&self) -> usize {
-    self.limit
+  pub(crate) fn set_limit(&mut self, limit: usize) {
+    self.limit = limit;
   }
 
   /// Makes room in the slab for one more slot, which the caller has checked is under `limit`.
@@ -525,12 +556,7 @@ impl<T> Slots<T> {
   /// `limit`, and reserves exactly that, so that `push` never grows it. The reserve is infallible,
   /// as `Vec`'s own is: a failed allocation goes to `handle_alloc_error`.
   fn grow(&mut self, limit: usize) {
-    let len = self.slab.len();
-    if len < self.slab.capacity() {
-      return;
-    }
-    let target = len.saturating_mul(2).max(FIRST_CAPACITY).min(limit);
-    self.slab.reserve_exact(target - len);
+    grow_vec(&mut self.slab, limit);
   }
 
   /// The live op `id` names.

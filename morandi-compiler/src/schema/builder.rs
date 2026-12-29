@@ -2068,6 +2068,9 @@ struct RawType {
   name: Located,
   kind: TypeKind,
   built_in: bool,
+  /// Whether any field return type, field argument, input field, or directive argument in the
+  /// schema resolves to this type, recorded during [`SchemaBuilder::resolve_type_refs`].
+  referenced: bool,
   /// The definition collides with an introspection type, already reported as
   /// `RedefinedBuiltInType`; the reserved-name rule stays quiet so one defect reports once.
   collides_with_built_in: bool,
@@ -2122,6 +2125,7 @@ impl RawType {
       name,
       kind,
       built_in,
+      referenced: false,
       collides_with_built_in: false,
       implements: Vec::new(),
       fields: Vec::new(),
@@ -4990,6 +4994,7 @@ impl SchemaBuilder {
   fn resolve_type_refs(&mut self) {
     let mut unresolved: Vec<Unresolved> = Vec::new();
     let mut too_deep: Vec<Unresolved> = Vec::new();
+    let mut referenced = vec![false; self.types.len()];
 
     for index in 0..self.types.len() {
       let owner = Coordinate::named(self.types[index].name.sym);
@@ -4998,6 +5003,7 @@ impl SchemaBuilder {
         let path = owner.then(self.types[index].fields[field].name.sym);
         Self::resolve_one(
           &self.type_of_sym,
+          &mut referenced,
           &mut self.types[index].fields[field].ty,
           path,
           &mut unresolved,
@@ -5012,6 +5018,7 @@ impl SchemaBuilder {
             let path = path.then(arg.name.sym);
             Self::resolve_one(
               &self.type_of_sym,
+              &mut referenced,
               &mut arg.ty,
               path,
               &mut unresolved,
@@ -5025,6 +5032,7 @@ impl SchemaBuilder {
         let path = owner.then(self.types[index].input_fields[field].name.sym);
         Self::resolve_one(
           &self.type_of_sym,
+          &mut referenced,
           &mut self.types[index].input_fields[field].ty,
           path,
           &mut unresolved,
@@ -5040,6 +5048,7 @@ impl SchemaBuilder {
           let path = owner.then(arg.name.sym);
           Self::resolve_one(
             &self.type_of_sym,
+            &mut referenced,
             &mut arg.ty,
             path,
             &mut unresolved,
@@ -5047,6 +5056,10 @@ impl SchemaBuilder {
           );
         }
       }
+    }
+
+    for (raw, was_referenced) in self.types.iter_mut().zip(referenced) {
+      raw.referenced = was_referenced;
     }
 
     for Unresolved { at, path, .. } in unresolved {
@@ -5065,6 +5078,7 @@ impl SchemaBuilder {
 
   fn resolve_one(
     type_of_sym: &[u32],
+    referenced: &mut [bool],
     reference: &mut RawTypeRef,
     path: Coordinate,
     unresolved: &mut Vec<Unresolved>,
@@ -5080,6 +5094,9 @@ impl SchemaBuilder {
     let slot = reference.base.sym.get() as usize;
     match type_of_sym.get(slot) {
       Some(&index) if index != u32::MAX => {
+        if let Some(flag) = referenced.get_mut(index as usize) {
+          *flag = true;
+        }
         reference.packed = PackedType::from_parts(
           reference.base.sym,
           TypeId::new(index),
@@ -8500,6 +8517,12 @@ impl SchemaBuilder {
       let mut flags = TypeFlags::EMPTY;
       if raw.built_in {
         flags = flags.union(TypeFlags::BUILT_IN);
+      }
+      if raw.kind == TypeKind::Scalar
+        && !raw.referenced
+        && BuiltInScalar::from_name(interner.text(raw.name.sym).as_bytes()).is_some()
+      {
+        flags = flags.union(TypeFlags::UNREFERENCED);
       }
       if raw
         .directives
