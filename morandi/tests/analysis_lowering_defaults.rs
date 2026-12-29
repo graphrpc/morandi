@@ -2349,8 +2349,8 @@ fn a_repeated_constant_string_respects_the_text_limit() {
 }
 
 /// A default nested as deep as the default parser admits lowers, builds as a GraphQL schema, and
-/// coerces without stack overflow; a deeper literal accepted under a raised nesting ceiling fails
-/// when GraphQL's own parser rejects it, pointing at the GraphQLx default.
+/// coerces without stack overflow; a deeper literal accepted under a raised nesting ceiling, or a
+/// default wrapped by lowering in additional brackets, also builds in `Lowered::schema`.
 #[test]
 fn a_default_nested_as_deep_as_the_parser_takes() {
   let field_depth = MAX_NESTING_DEPTH - 1;
@@ -2415,8 +2415,8 @@ fn a_default_nested_as_deep_as_the_parser_takes() {
   );
   assert!(!refused_parse.is_ok());
 
-  // Under a raised nesting ceiling, lowering succeeds and `Lowered::schema` reports GraphQL's
-  // default-ceiling parse failure at the GraphQLx default's source span.
+  // Under a raised nesting ceiling, lowering succeeds and `Lowered::schema` accepts the text
+  // under the ceiling lowering admitted.
   let deep_26 = format!("{}1{}", "[".repeat(26), "]".repeat(26));
   let raised_source = format!("scalar Day type Query {{ f(a: Day = {deep_26}): Int }}");
   let parser = Syntactic::with_limits(SyntacticLimits::with_max_nesting_depth(32));
@@ -2432,16 +2432,40 @@ fn a_default_nested_as_deep_as_the_parser_takes() {
     .with_max_nesting_depth(32)
     .lower(&raised_analysis)
     .expect("raised nesting ceiling lowers");
-  let schema_reports = raised_lowered
-    .schema()
-    .expect_err("GraphQL default parser ceiling refuses depth 26");
-  is_refused(
-    "deep schema error",
-    &raised_source,
-    &schema_reports,
-    &deep_26,
-    &[],
+  built(&raised_lowered);
+
+  // A 24-deep custom scalar wrapped in an input union writes 25 brackets inside the default
+  // (`{json: ...}`): refused at the default ceiling (24), and accepted at 25 with 27 total open
+  // brackets (`{`, `(`, `{`, plus 24 `[`) that build cleanly in `Lowered::schema`.
+  let deep_24 = format!(
+    "{}0{}",
+    "[".repeat(MAX_NESTING_DEPTH),
+    "]".repeat(MAX_NESTING_DEPTH)
   );
+  let wrapped_source = format!(
+    "scalar Json\n\
+     const C: Json = {deep_24}\n\
+     union U = Json | Int\n\
+     type Query {{ q(x: U = C): Int }}\n"
+  );
+  let wrapped_analysis = analyzed(&wrapped_source);
+  let wrapped_refused = Lowering::new()
+    .lower(&wrapped_analysis)
+    .expect_err("25-bracket wrapped default is refused at default ceiling 24");
+  assert_eq!(
+    wrapped_refused
+      .iter()
+      .next()
+      .expect("one report")
+      .code()
+      .as_str(),
+    RESOURCE_LIMIT
+  );
+  let wrapped_lowered = Lowering::new()
+    .with_max_nesting_depth(MAX_NESTING_DEPTH + 1)
+    .lower(&wrapped_analysis)
+    .expect("wrapped 24-deep constant lowers at ceiling 25");
+  built(&wrapped_lowered);
 }
 
 // ---- GraphQL stays GraphQL, and idempotence -----------------------------------------------------

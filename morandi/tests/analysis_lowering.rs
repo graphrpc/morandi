@@ -511,7 +511,7 @@ fn a_field_of_an_input_s_union_says_its_member() {
   );
   assert_eq!(
     choices("union Either<A, B> = A | B type Query { f(a: Either<u64, [string!]>): Int }"),
-    ["u64: u64 [0]", "stringNonNullList: [string!] [1]"]
+    ["u64: u64 [0]", "stringList: [string!] [1]"]
   );
   assert_eq!(
     choices("enum _1 { X } type First = _1 union U = First | i32 type Query { f(u: U): Int }"),

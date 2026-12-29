@@ -268,8 +268,7 @@ fn rootless_lowering_without_root_names_omits_schema_block() {
   assert!(written.sdl.contains("type Root {"));
   #[cfg(feature = "graphql")]
   {
-    lowered.sdl = written.sdl;
-    lowered.marks = written.marks;
+    lowered.apply_text(written);
     let reports = lowered
       .schema()
       .expect_err("GraphQL rejects a schema with no query root");
@@ -1120,4 +1119,570 @@ type Query { f(a: U): bool }
     &key_source[key_secondary.start()..key_secondary.end()],
     "R<Wrap<foo>>"
   );
+}
+
+#[test]
+fn converted_default_allows_excluded_unchanged_object_field() {
+  // Empty input object default matching an excluded field across conversion.
+  let empty_rec = "\
+input Rec { n: Int }
+input Box<T = Rec> { visible: Int  hidden: T = {} }
+const C: Box<Rec> = {}
+type Query { q(x: Box<Rec!> = C): Int }
+";
+  let analysis = analyzed(empty_rec);
+  let lowered = Lowering::new()
+    .without(|m: Member<'_>| m.name() == "hidden")
+    .lower(&analysis)
+    .expect("unchanged excluded empty object default should lower");
+  assert!(
+    lowered.sdl().contains("q(x: BoxRecNonNull = {}): Int"),
+    "{}",
+    lowered.sdl()
+  );
+
+  // Nested object with explicit fields in reverse order and omitted defaulted fields matches
+  // field by field.
+  let nested_rec = "\
+input Inner { k: Int = 7  m: Int = 9 }
+input Outer { a: Int = 1  b: Inner = { k: 7 } }
+input Box<T = Outer> { visible: Int  hidden: T = { b: { m: 9, k: 7 } } }
+const C: Box<Outer> = {}
+type Query { q(x: Box<Outer!> = C): Int }
+";
+  let nested_analysis = analyzed(nested_rec);
+  let nested_lowered = Lowering::new()
+    .without(|m: Member<'_>| m.name() == "hidden")
+    .lower(&nested_analysis)
+    .expect("unchanged nested object default with defaulted omitted fields should lower");
+  assert!(
+    nested_lowered
+      .sdl()
+      .contains("q(x: BoxOuterNonNull = {}): Int"),
+    "{}",
+    nested_lowered.sdl()
+  );
+
+  // Explicit null in an open object default matches an explicit null entry, and single-object
+  // coercion into a list matches `{}` inside `[Rec]`.
+  let null_and_list = "\
+input Rec { a: Int }
+input Box<T = Rec, L = [Rec]> { visible: Int  hidden: T = { a: null }  list: L = {} }
+const C: Box<Rec, [Rec]> = {}
+type Query { q(x: Box<Rec!, [Rec!]> = C): Int }
+";
+  let null_analysis = analyzed(null_and_list);
+  let null_lowered = Lowering::new()
+    .without(|m: Member<'_>| m.name() == "hidden" || m.name() == "list")
+    .lower(&null_analysis)
+    .expect("explicit null and single-object list coercion in open object defaults should match");
+  assert!(
+    null_lowered.sdl().contains("= {}"),
+    "{}",
+    null_lowered.sdl()
+  );
+
+  // Generic inner object whose omitted field default changes across conversion must still be
+  // refused (fail closed).
+  let changed_inner = "\
+union Choice = Int | u8
+input Inner<U = Int> { x: Choice = U(1) }
+input Box<T = Inner<Int>> { visible: Int  hidden: T = {} }
+const C: Box<Inner<Int>> = {}
+type Query { q(x: Box<Inner<u8>> = C): Int }
+";
+  let changed_analysis = analyzed(changed_inner);
+  let changed_reports = Lowering::new()
+    .without(|m: Member<'_>| m.name() == "hidden")
+    .lower(&changed_analysis)
+    .expect_err("excluded object field whose nested default depends on `U` must be refused");
+  assert_eq!(
+    changed_reports.iter().next().expect("one report").code(),
+    DiagnosticKind::UnsupportedInGraphql.code()
+  );
+}
+
+#[test]
+fn repeated_converted_numeric_default_does_not_rescan_digits() {
+  let zeroes = "0".repeat(4096);
+  let copies = ["C"; 64].join(", ");
+
+  let int_source = format!(
+    "input Box<T = Int> {{ visible: Int  hidden: T = {zeroes} }}\n\
+     const C: Box<Int> = {{}}\n\
+     type Query {{ q(x: [Box<Int!>] = [{copies}]): Int }}\n"
+  );
+  let int_analysis = analyzed(&int_source);
+  let (int_lowered, int_work) = Lowering::new()
+    .without(|m: Member<'_>| m.name() == "hidden")
+    .lower_counted(&int_analysis)
+    .expect("repeated converted integer default should lower");
+  assert_eq!(int_work.open_parses, 1, "{int_work:?}");
+  assert!(
+    int_work.number_scan_bytes < 5000,
+    "expected linear digit scan, got {int_work:?}"
+  );
+  assert_eq!(int_lowered.sdl().matches("{}").count(), 64);
+
+  // Leading zeroes before non-zero digits are also normalized once.
+  let nonzero_source = format!(
+    "input Box<T = Int> {{ visible: Int  hidden: T = {zeroes}42 }}\n\
+     const C: Box<Int> = {{}}\n\
+     type Query {{ q(x: [Box<Int!>] = [{copies}]): Int }}\n"
+  );
+  let nonzero_analysis = analyzed(&nonzero_source);
+  let (nonzero_lowered, nonzero_work) = Lowering::new()
+    .without(|m: Member<'_>| m.name() == "hidden")
+    .lower_counted(&nonzero_analysis)
+    .expect("repeated converted non-zero padded integer default should lower");
+  assert_eq!(nonzero_work.open_parses, 1, "{nonzero_work:?}");
+  assert!(
+    nonzero_work.number_scan_bytes < 5000,
+    "expected linear non-zero digit scan, got {nonzero_work:?}"
+  );
+  assert_eq!(nonzero_lowered.sdl().matches("{}").count(), 64);
+
+  let float_source = format!(
+    "input Box<T = Float> {{ visible: Int  hidden: T = {zeroes}.0 }}\n\
+     const C: Box<Float> = {{}}\n\
+     type Query {{ q(x: [Box<Float!>] = [{copies}]): Int }}\n"
+  );
+  let float_analysis = analyzed(&float_source);
+  let (float_lowered, float_work) = Lowering::new()
+    .without(|m: Member<'_>| m.name() == "hidden")
+    .lower_counted(&float_analysis)
+    .expect("repeated converted float default should lower");
+  assert_eq!(float_work.open_parses, 1, "{float_work:?}");
+  assert!(
+    float_work.number_scan_bytes < 5000,
+    "expected linear float scan, got {float_work:?}"
+  );
+  assert_eq!(float_lowered.sdl().matches("{}").count(), 64);
+
+  let bytes_source = format!(
+    "input Box<T = bytes> {{ visible: Int  hidden: T = [{zeroes}] }}\n\
+     const C: Box<bytes> = {{}}\n\
+     type Query {{ q(x: [Box<bytes!>] = [{copies}]): Int }}\n"
+  );
+  let bytes_analysis = analyzed(&bytes_source);
+  let (bytes_lowered, bytes_work) = Lowering::new()
+    .without(|m: Member<'_>| m.name() == "hidden")
+    .lower_counted(&bytes_analysis)
+    .expect("repeated converted byte list default should lower");
+  assert_eq!(bytes_work.open_parses, 1, "{bytes_work:?}");
+  assert!(
+    bytes_work.number_scan_bytes < 5000,
+    "expected linear byte scan, got {bytes_work:?}"
+  );
+  assert_eq!(bytes_lowered.sdl().matches("{}").count(), 64);
+
+  // Negative zero preserves `-0.0` in float positions while normalizing to `0` in integer positions.
+  let neg_zero_source = "\
+input Box<T = f64, I = Int> { visible: Int  f: T = -0  i: I = -0 }
+const C: Box<f64, Int> = {}
+type Query { q(x: Box<f64!, Int!> = C): Int }
+";
+  let neg_zero_analysis = analyzed(neg_zero_source);
+  let neg_zero_lowered = Lowering::new()
+    .without(|m: Member<'_>| m.name() == "f" || m.name() == "i")
+    .lower(&neg_zero_analysis)
+    .expect("negative zero open defaults should preserve float sign and match int zero");
+  assert!(
+    neg_zero_lowered.sdl().contains("= {}"),
+    "{}",
+    neg_zero_lowered.sdl()
+  );
+}
+
+#[test]
+fn generic_definition_name_is_normalized_once_across_instantiations() {
+  let scalar_name = format!("S{}", "_".repeat(4096));
+  let mut source = format!(
+    "scalar {scalar_name}<T> @set\n\
+     union Leaf<T> = T\n\
+     union Pick<T> = Leaf<{scalar_name}<T>>\n"
+  );
+  let mut fields = String::new();
+  for i in 0..64 {
+    source.push_str(&format!("enum K{i} {{ A }}\n"));
+    fields.push_str(&format!(" q{i}(x: Pick<K{i}>): Int"));
+  }
+  source.push_str(&format!("type Query {{{fields} }}\n"));
+  let analysis = analyzed(&source);
+  let lowered = Lowering::new()
+    .lower(&analysis)
+    .expect("generic set instantiations should lower");
+  assert!(
+    lowered.named.key_scan_bytes < 5500,
+    "expected generic definition name to be scanned once, got {}",
+    lowered.named.key_scan_bytes
+  );
+}
+
+#[cfg(feature = "graphql")]
+#[test]
+fn lowered_schema_accepts_default_at_admitted_max_nesting_depth() {
+  let nested = |depth: usize| -> String { format!("{}0{}", "[".repeat(depth), "]".repeat(depth)) };
+
+  // Default max_nesting_depth (24): emitted inside `type Query { q(x: Json = ...): Int }`
+  // (26 simultaneously open brackets).
+  let default_source = format!(
+    "scalar Json\n\
+     const C: Json = {}\n\
+     type Query {{ q(x: Json = C): Int }}\n",
+    nested(MAX_NESTING_DEPTH)
+  );
+  let default_analysis = analyzed(&default_source);
+  let default_lowered = Lowering::new()
+    .lower(&default_analysis)
+    .expect("default max_nesting_depth should lower");
+  default_lowered
+    .schema()
+    .expect("schema() should accept lowered default at default max_nesting_depth");
+
+  // Raised max_nesting_depth: schema() honors the depth that lowering admitted.
+  let raised_depth = MAX_NESTING_DEPTH + 4;
+  let raised_source = format!(
+    "scalar Json\n\
+     const C: Json = {}\n\
+     type Query {{ q(x: Json = C): Int }}\n",
+    nested(raised_depth)
+  );
+  let root: Package<&str> = Package::new("app", Layout::Flat, Tier::Std)
+    .with_files([SourceFile::new("schema.graphqlx", raised_source.as_str())]);
+  let parser = Syntactic::with_limits(SyntacticLimits::with_max_nesting_depth(raised_depth + 2));
+  let (raised_analysis, _) = analyze_with(&parser, &root, &[], &Limits::new(), &Options::new());
+  assert!(
+    raised_analysis.is_ok(),
+    "{:?}",
+    raised_analysis.diagnostics()
+  );
+  let raised_lowered = Lowering::new()
+    .with_max_nesting_depth(raised_depth)
+    .lower(&raised_analysis)
+    .expect("raised max_nesting_depth should lower");
+  raised_lowered
+    .schema()
+    .expect("schema() should accept lowered default at raised max_nesting_depth");
+
+  // Tightened max_nesting_depth (0): non-default list types still parse in schema().
+  let list_type_analysis = analyzed("type Query { q(x: [[[[Int]]]]): Int }");
+  let list_type_lowered = Lowering::new()
+    .with_max_nesting_depth(0)
+    .lower(&list_type_analysis)
+    .expect("list type with no default should lower at max_nesting_depth 0");
+  assert_eq!(list_type_lowered.max_nesting_depth, 6);
+  list_type_lowered
+    .schema()
+    .expect("schema() should still accept lowered list types at max_nesting_depth 0");
+
+  // A 24-deep kept constant wrapped in a union variant (`{json: ...}`) writes 25 brackets inside
+  // the default itself: refused at the default ceiling (24), and accepted at 25 with 27 total open
+  // brackets (`{`, `(`, `{`, plus 24 `[`) that schema() parses using the tracked depth.
+  let wrapped_source = format!(
+    "scalar Json\n\
+     const C: Json = {}\n\
+     union U = Json | Int\n\
+     type Query {{ q(x: U = C): Int }}\n",
+    nested(MAX_NESTING_DEPTH)
+  );
+  let wrapped_analysis = analyzed(&wrapped_source);
+  let wrapped_err = Lowering::new()
+    .lower(&wrapped_analysis)
+    .expect_err("25-bracket wrapped default must be refused at default ceiling 24");
+  assert_eq!(
+    wrapped_err.iter().next().expect("one report").code(),
+    DiagnosticKind::ResourceLimit.code()
+  );
+  let wrapped_lowered = Lowering::new()
+    .with_max_nesting_depth(MAX_NESTING_DEPTH + 1)
+    .lower(&wrapped_analysis)
+    .expect("24-deep constant wrapped in input union should lower at ceiling 25");
+  assert_eq!(wrapped_lowered.max_nesting_depth, MAX_NESTING_DEPTH + 3);
+  wrapped_lowered
+    .schema()
+    .expect("schema() should accept 27-bracket wrapped constant");
+
+  // Reusing a cached closed default in a deeper enclosing context still enforces the depth limit
+  // at default ceiling 24 and tracks the deeper total when admitted at ceiling 25.
+  let reused_source = format!(
+    "scalar Json\n\
+     const C: Json = {}\n\
+     input Box<T = Json> {{ a: Json = C  b: T }}\n\
+     union U = Json | Int\n\
+     type Query {{ f(i: Box<Int>): Int  q(x: U = C): Int }}\n",
+    nested(MAX_NESTING_DEPTH)
+  );
+  let reused_analysis = analyzed(&reused_source);
+  let reused_err = Lowering::new()
+    .lower(&reused_analysis)
+    .expect_err("cached 24-deep constant wrapped in union must be refused at ceiling 24");
+  assert_eq!(
+    reused_err.iter().next().expect("one report").code(),
+    DiagnosticKind::ResourceLimit.code()
+  );
+  let reused_lowered = Lowering::new()
+    .with_max_nesting_depth(MAX_NESTING_DEPTH + 1)
+    .lower(&reused_analysis)
+    .expect("reused 24-deep constant should lower at ceiling 25");
+  assert_eq!(reused_lowered.max_nesting_depth, MAX_NESTING_DEPTH + 3);
+  reused_lowered
+    .schema()
+    .expect("schema() should accept reused cached default at deeper nesting");
+
+  // A 0-bracket lowered schema (`scalar Only` + empty `type Query`) tracks depth 0 and parses
+  // cleanly (reaching `Schema::build` rather than failing the parser with `UnsupportedInGraphql`).
+  let zero_analysis = analyzed("scalar Only\ntype Query { o: Only }");
+  let only_ty = field_ty_of(zero_analysis.model(), "Query", "o");
+  let zero_lowered = Lowering::new()
+    .without(|m: Member<'_>| m.name() == "o")
+    .with_type(only_ty)
+    .lower(&zero_analysis)
+    .expect("zero-bracket scalar schema should lower");
+  assert_eq!(zero_lowered.max_nesting_depth, 0);
+  let zero_reports = zero_lowered
+    .schema()
+    .expect_err("GraphQL schema builder rejects empty `type Query` after parsing succeeds");
+  assert_ne!(
+    zero_reports.iter().next().expect("one report").code(),
+    DiagnosticKind::UnsupportedInGraphql.code()
+  );
+
+  // Brackets inside strings and descriptions do not inflate the tracked depth, and the tracked
+  // depth matches the exact maximum simultaneously open bracket count observed by GraphQL's lexer.
+  let mixed_source = "\
+\"\"\"Description with {{{[[[((( brackets\"\"\"
+scalar Tag @specifiedBy(url: \"https://example.com/((((\")
+input Box<T = HashMap<string, i32>> {
+  \"Field with {{([ brackets\"
+  m: T = map!{} @deprecated(reason: \"[[[((\")
+  s: string = \"{{{[[[((((\"
+}
+type Query {
+  q(x: Box = {}  y: [[Int]]): Int @deprecated(reason: \"(((\")
+}
+";
+  let mixed_analysis = analyzed(mixed_source);
+  let mixed_lowered = Lowering::new()
+    .lower(&mixed_analysis)
+    .expect("mixed schema should lower");
+  let mut cur: usize = 0;
+  let mut lexed_max: usize = 0;
+  for item in morandi_lexer::Tokens::<morandi_lexer::graphql::syntactic::SyntacticLexer<'_>>::new(
+    mixed_lowered.sdl(),
+  ) {
+    match item.data.expect_token("lowered SDL lexes") {
+      morandi_lexer::graphql::syntactic::SyntacticToken::LBrace
+      | morandi_lexer::graphql::syntactic::SyntacticToken::LBracket
+      | morandi_lexer::graphql::syntactic::SyntacticToken::LParen => {
+        cur += 1;
+        lexed_max = lexed_max.max(cur);
+      }
+      morandi_lexer::graphql::syntactic::SyntacticToken::RBrace
+      | morandi_lexer::graphql::syntactic::SyntacticToken::RBracket
+      | morandi_lexer::graphql::syntactic::SyntacticToken::RParen => {
+        cur -= 1;
+      }
+      _ => {}
+    }
+  }
+  assert_eq!(cur, 0);
+  assert_eq!(mixed_lowered.max_nesting_depth, lexed_max);
+  mixed_lowered
+    .schema()
+    .expect("schema() should accept mixed schema at exact tracked depth");
+}
+
+#[test]
+fn substituted_and_written_non_null_list_members_share_key_and_collide() {
+  let source = "\
+union A = [Int!] | String
+union B<T> = T | String
+type Query { q(a: A  b: B<[Int!]>): Int }
+";
+  let analysis = analyzed(source);
+  let lowered = Lowering::new()
+    .lower(&analysis)
+    .expect("written and substituted non-null list unions should lower");
+  let a_keys: Vec<&str> = lowered
+    .named("AInput")
+    .expect("AInput")
+    .choices()
+    .map(|choice| choice.key())
+    .collect();
+  let b_keys: Vec<&str> = lowered
+    .named("BIntNonNullListInput")
+    .expect("BIntNonNullListInput")
+    .choices()
+    .map(|choice| choice.key())
+    .collect();
+  assert_eq!(a_keys, ["intList", "string"]);
+  assert_eq!(b_keys, ["intList", "string"]);
+
+  // Two members differing only in `!` collide and are refused.
+  let colliding = "\
+union C<T> = [Int] | T
+type Query { q(c: C<[Int!]>): Int }
+";
+  let colliding_analysis = analyzed(colliding);
+  let reports = Lowering::new()
+    .lower(&colliding_analysis)
+    .expect_err("members differing only in `!` must collide");
+  let report = reports.iter().next().expect("one report");
+  assert_eq!(report.code(), DiagnosticKind::LoweredNameCollision.code());
+
+  // Generic non-null argument inside a substituted member also drops `NonNull` from its field
+  // key, while type names keep `NonNull`.
+  let generic_non_null = "\
+input Box<T> { v: T }
+union D = Box<Int!> | String
+union E<T> = T | String
+type Query { q(d: D  e: E<Box<Int!>>): Int }
+";
+  let generic_analysis = analyzed(generic_non_null);
+  let generic_lowered = Lowering::new()
+    .lower(&generic_analysis)
+    .expect("generic non-null argument union should lower");
+  assert!(generic_lowered.named("BoxIntNonNull").is_some());
+  let d_keys: Vec<&str> = generic_lowered
+    .named("D")
+    .expect("D")
+    .choices()
+    .map(|choice| choice.key())
+    .collect();
+  let e_keys: Vec<&str> = generic_lowered
+    .named("EBoxIntNonNull")
+    .expect("EBoxIntNonNull")
+    .choices()
+    .map(|choice| choice.key())
+    .collect();
+  assert_eq!(d_keys, ["boxInt", "string"]);
+  assert_eq!(e_keys, ["boxInt", "string"]);
+}
+
+/// `Lowering::with_max_nesting_depth` counts every bracket inside a default as it is written,
+/// including defaults assembled from chained constants or lowering wrappers.
+#[test]
+fn chained_constant_defaults_honor_max_nesting_depth() {
+  let chain_source = |a_depth: usize, b_depth: usize, c_depth: usize| -> String {
+    let wrap = |levels: usize, inner: &str| -> String {
+      format!(
+        "{}{inner}{}",
+        "{ next: ".repeat(levels),
+        " }".repeat(levels)
+      )
+    };
+    let a = wrap(a_depth - 1, "{}");
+    let b = wrap(b_depth, "A");
+    let c = wrap(c_depth, "B");
+    format!(
+      "input Node {{ next: Node }}\n\
+       const A: Node = {a}\n\
+       const B: Node = {b}\n\
+       const C: Node = {c}\n\
+       type Query {{ q(x: Node = C): Int  ok: Int }}\n"
+    )
+  };
+
+  // Three constants nesting each other to 25 `{` inside the written default exceed the default
+  // limit (24) even though each individual constant is only 9 levels deep in source.
+  let over_source = chain_source(9, 8, 8);
+  let over_analysis = analyzed(&over_source);
+  let over_reports = Lowering::new()
+    .lower(&over_analysis)
+    .expect_err("25-deep chained constant default must be refused at default ceiling 24");
+  assert_eq!(over_reports.len(), 1);
+  let report = over_reports.iter().next().expect("one report");
+  assert_eq!(report.code(), DiagnosticKind::ResourceLimit.code());
+  assert!(
+    format!("{report}").contains("with_max_nesting_depth"),
+    "{report}"
+  );
+
+  // One level less (24 `{` inside the written default) passes at the default limit and is read
+  // cleanly by `Lowered::schema()`.
+  let at_source = chain_source(8, 8, 8);
+  let at_analysis = analyzed(&at_source);
+  let at_lowered = Lowering::new()
+    .lower(&at_analysis)
+    .expect("24-deep chained constant default must pass at default ceiling 24");
+  assert!(
+    at_lowered.sdl().contains("q(x: Node = "),
+    "{}",
+    at_lowered.sdl()
+  );
+  #[cfg(feature = "graphql")]
+  {
+    assert_eq!(at_lowered.max_nesting_depth, MAX_NESTING_DEPTH + 2);
+    at_lowered
+      .schema()
+      .expect("schema() should read 24-deep chained constant default");
+  }
+
+  // Three chained constants combining objects and lists (`6` brackets inside the default).
+  let mixed_chain = "\
+input Wrap { items: [Wrap] }
+const A: Wrap = { items: [] }
+const B: Wrap = { items: [A] }
+const C: Wrap = { items: [B] }
+type Query { q(x: Wrap = C): Int }
+";
+  let mixed_analysis = analyzed(mixed_chain);
+  let mixed_err = Lowering::new()
+    .with_max_nesting_depth(5)
+    .lower(&mixed_analysis)
+    .expect_err("6-deep mixed chained constant default must be refused at ceiling 5");
+  assert_eq!(
+    mixed_err.iter().next().expect("one report").code(),
+    DiagnosticKind::ResourceLimit.code()
+  );
+  let mixed_ok = Lowering::new()
+    .with_max_nesting_depth(6)
+    .lower(&mixed_analysis)
+    .expect("6-deep mixed chained constant default must pass at ceiling 6");
+  assert!(
+    mixed_ok.sdl().contains("q(x: Wrap = "),
+    "{}",
+    mixed_ok.sdl()
+  );
+  #[cfg(feature = "graphql")]
+  {
+    assert_eq!(mixed_ok.max_nesting_depth, 8);
+    mixed_ok
+      .schema()
+      .expect("schema() should read 6-deep mixed chained constant default");
+  }
+
+  // Open defaults whose emitted form adds list wrappers (`[[1]]`) or lowers `map!{}` to `[]`
+  // are bounded by the brackets written in the lowered default.
+  let wrapped_open = analyzed("input Box<T = [[Int]]> { x: T = 1 } type Query { q(b: Box): Int }");
+  let wrapped_open_err = Lowering::new()
+    .with_max_nesting_depth(1)
+    .lower(&wrapped_open)
+    .expect_err("auto-wrapped `[[1]]` uses 2 brackets and must be refused at ceiling 1");
+  assert_eq!(
+    wrapped_open_err.iter().next().expect("one report").code(),
+    DiagnosticKind::ResourceLimit.code()
+  );
+  let wrapped_open_ok = Lowering::new()
+    .with_max_nesting_depth(2)
+    .lower(&wrapped_open)
+    .expect("auto-wrapped `[[1]]` passes at ceiling 2");
+  assert!(wrapped_open_ok.sdl().contains("x: [[Int]] = [[1]]"));
+
+  let empty_map_open =
+    analyzed("input Box<T = HashMap<string, i32>> { m: T = map!{} } type Query { q(b: Box): Int }");
+  let empty_map_err = Lowering::new()
+    .with_max_nesting_depth(0)
+    .lower(&empty_map_open)
+    .expect_err("empty map written as `[]` uses 1 bracket and must be refused at ceiling 0");
+  assert_eq!(
+    empty_map_err.iter().next().expect("one report").code(),
+    DiagnosticKind::ResourceLimit.code()
+  );
+  let empty_map_ok = Lowering::new()
+    .with_max_nesting_depth(1)
+    .lower(&empty_map_open)
+    .expect("empty map written as `[]` passes at ceiling 1");
+  assert!(empty_map_ok.sdl().contains("= []"));
 }
