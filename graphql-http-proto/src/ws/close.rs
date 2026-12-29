@@ -6,7 +6,7 @@ use ::fulmar::proto::websocket::{connection::Closed, frame::CloseCode};
 
 use crate::{
   App, Connection, EndReason, Event, TransportState,
-  connection::phase::Phase,
+  connection::{outlive::Spared, phase::Phase, waits::Bound},
   http::op::unopened,
   ws::socket::{Drain, SocketStage},
 };
@@ -66,13 +66,15 @@ impl<A: App> Connection<A> {
     if !self.end_socket(number, why) {
       return;
     }
-    if let Phase::WebSocket(socket) = &mut self.phase {
-      // It refuses only where a Close is on its way already, which is as good.
-      let _ = socket
+    if let Phase::WebSocket(socket) = &mut self.phase
+      && socket
         .proto
-        .close(CloseCode::from_u16(number), cut_reason(reason));
+        .close(CloseCode::from_u16(number), cut_reason(reason))
+        .is_ok()
+    {
+      socket.close_owed = true;
     }
-    self.flush_frames();
+    self.flush_owed_close();
     if self.options.ws_close_timeout().is_zero() {
       self.raise(TransportState::CloseAfterFlush);
     }
@@ -83,10 +85,17 @@ impl<A: App> Connection<A> {
   /// ended.
   pub(crate) fn end_socket(&mut self, number: u16, why: EndReason) -> bool {
     let fresh = self.spare(why);
+    let drain_timeout = self.options.drain_timeout();
     let Some(socket) = self.phase.socket_mut() else {
       return false;
     };
-    let spared = fresh.within(socket.drain().and_then(Drain::spared));
+    let eof_spared = socket.eof_at.map(|at| Spared {
+      until: Bound::after(drain_timeout, at),
+      why: EndReason::Closed,
+    });
+    let spared = fresh
+      .within(eof_spared)
+      .within(socket.drain().and_then(Drain::spared));
     let Some(ops) = socket.begin_closing() else {
       return false;
     };

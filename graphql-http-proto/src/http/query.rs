@@ -37,7 +37,9 @@ impl<'t> Parameters<'t> {
         _ => continue,
       };
       if slot.replace(value).is_some() {
-        return Err(NotWellFormed("a parameter is given more than once"));
+        return Err(NotWellFormed::malformed(
+          "a parameter is given more than once",
+        ));
       }
     }
     Ok(found)
@@ -57,19 +59,19 @@ pub(crate) fn decode(
   let parameters = Parameters::find(query)?;
   let given = |value: Option<&str>| value.filter(|value| !value.is_empty()).map(decoded);
   let Some(query) = parameters.query else {
-    return Err(NotWellFormed("`query` is missing"));
+    return Err(NotWellFormed::malformed("`query` is missing"));
   };
   let query = decoded(query)?;
   let operation_name = given(parameters.operation_name).transpose()?;
   let variables = match given(parameters.variables).transpose()? {
     Some(text) => VariablesAt::new(
-      object(&text, max_depth).ok_or(NotWellFormed("`variables` is not a JSON object"))?,
+      object(&text, max_depth, "`variables` is not a JSON object")?,
       &[],
     ),
     None => VariablesAt::none(),
   };
   if let Some(text) = given(parameters.extensions).transpose()? {
-    object(&text, max_depth).ok_or(NotWellFormed("`extensions` is not a JSON object"))?;
+    object(&text, max_depth, "`extensions` is not a JSON object")?;
   }
   Ok(Decoded {
     query: Bytes::from(query),
@@ -81,30 +83,31 @@ pub(crate) fn decode(
 }
 
 /// `text` as the JSON object it spells. `null` stands for none, as it does in a POST.
-fn object(text: &str, max_depth: usize) -> Option<Tape> {
-  read(text, max_depth)
-    .ok()
-    .filter(|tape| matches!(tape.root(), Value::Object(_) | Value::Null))
+fn object(text: &str, max_depth: usize, message: &'static str) -> Result<Tape, NotWellFormed> {
+  let tape = read(text, max_depth).map_err(|_| NotWellFormed::unparsed(message))?;
+  if matches!(tape.root(), Value::Object(_) | Value::Null) {
+    Ok(tape)
+  } else {
+    Err(NotWellFormed::malformed(message))
+  }
 }
 
 /// Undoes `application/x-www-form-urlencoded`: `+` is a space and `%XX` an octet. The octets have
-/// to be UTF-8, without a NUL.
+/// to be UTF-8.
 fn decoded(value: &str) -> Result<String, NotWellFormed> {
   let mut octets = Vec::with_capacity(value.len());
   let mut rest = value.bytes();
   while let Some(byte) = rest.next() {
     let octet = match byte {
       b'+' => b' ',
-      b'%' => escaped(rest.next(), rest.next())
-        .ok_or(NotWellFormed("a parameter is not percent-encoded"))?,
+      b'%' => escaped(rest.next(), rest.next()).ok_or(NotWellFormed::unparsed(
+        "a parameter is not percent-encoded",
+      ))?,
       _ => byte,
     };
-    if octet == 0 {
-      return Err(NotWellFormed("a parameter holds a NUL"));
-    }
     octets.push(octet);
   }
-  String::from_utf8(octets).map_err(|_| NotWellFormed("a parameter is not UTF-8"))
+  String::from_utf8(octets).map_err(|_| NotWellFormed::unparsed("a parameter is not UTF-8"))
 }
 
 /// The octet that two hexadecimal digits spell.

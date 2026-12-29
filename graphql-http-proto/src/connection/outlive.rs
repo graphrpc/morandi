@@ -5,7 +5,7 @@
 //! that has begun is spared when its client goes, as it is when its principal does. The transport
 //! waits for none: it ends as it would without the mutation, whose record moves here first.
 
-use std::vec::Vec;
+use std::{collections::BTreeSet, vec::Vec};
 
 use morandi_proto::session::OpId;
 
@@ -48,7 +48,7 @@ impl Spared {
 /// The mutations that run on with nobody to hear of them. There is at least one, and nothing else
 /// runs.
 pub(crate) struct Outliving {
-  ops: Vec<OpId>,
+  ops: BTreeSet<OpId>,
   spared: Spared,
   /// The files of the form that its one operation came in. Those that had come whole can still be
   /// read, and a report about any of them can still be on its way.
@@ -69,7 +69,7 @@ impl Outliving {
     self.files.as_ref()
   }
 
-  #[cfg(feature = "assert-contracts")]
+  #[cfg(any(feature = "assert-contracts", all(test, feature = "std")))]
   pub(super) fn count(&self) -> usize {
     self.ops.len()
   }
@@ -101,7 +101,12 @@ impl<A: App> Connection<A> {
       return Some(outliving.spared);
     }
     if let Some(socket) = self.phase.socket() {
-      return socket.drain().and_then(Drain::spared);
+      let drain = socket.drain().and_then(Drain::spared);
+      let eof = socket.eof_spared(self.options.drain_timeout());
+      return match (drain, eof) {
+        (Some(a), Some(b)) => Some(a.within(Some(b))),
+        (a, b) => a.or(b),
+      };
     }
     let exchange = self.phase.exchange();
     exchange
@@ -123,9 +128,15 @@ impl<A: App> Connection<A> {
       return;
     }
     self.expects(self.outliving.is_none());
-    let before = self.outliving.replace(Outliving { ops, spared, files });
+    let before = self.outliving.replace(Outliving {
+      ops: ops.into_iter().collect(),
+      spared,
+      files,
+    });
     self.end_files(before.and_then(|before| before.files));
-    if spared.until == Bound::AtOnce {
+    let expired = spared.until == Bound::AtOnce
+      || matches!(spared.until, Bound::At(at) if at <= self.clock.mono());
+    if expired {
       self.end_outliving(spared.why);
     }
   }
@@ -145,7 +156,7 @@ impl<A: App> Connection<A> {
     let Some(outliving) = &mut self.outliving else {
       return;
     };
-    outliving.ops.retain(|other| *other != op);
+    outliving.ops.remove(&op);
     if outliving.ops.is_empty() {
       let files = self.outliving.take().and_then(|outliving| outliving.files);
       self.end_files(files);
@@ -154,12 +165,11 @@ impl<A: App> Connection<A> {
 
   /// Ends what outlives its client as `why`.
   pub(crate) fn end_outliving(&mut self, why: EndReason) {
-    while let Some(op) = self
-      .outliving
-      .as_ref()
-      .and_then(|outliving| outliving.ops.first().copied())
-    {
-      self.forget_outliving(op);
+    let Some(outliving) = self.outliving.take() else {
+      return;
+    };
+    self.end_files(outliving.files);
+    for op in outliving.ops {
       let had_opened = self.end_op(op, why, unopened(why));
       self.expects(had_opened);
     }
@@ -173,7 +183,24 @@ impl<A: App> Connection<A> {
     if self.outliving.is_some() {
       self.end_outliving(why);
     } else if self.phase.socket().is_some() {
-      self.end_drain();
+      let now = self.clock.mono();
+      let eof_due = self
+        .phase
+        .socket()
+        .and_then(|socket| socket.eof_spared(self.options.drain_timeout()))
+        .is_some_and(|spared| spared.until <= Bound::At(now));
+      let drain_due = self
+        .phase
+        .socket()
+        .and_then(|socket| socket.drain().and_then(Drain::spared))
+        .is_some_and(|spared| spared.until <= Bound::At(now));
+      if drain_due {
+        self.end_drain();
+      } else if eof_due {
+        self.expire_eof_mutations();
+      } else {
+        self.end_drain();
+      }
     } else {
       self.end_request(why);
     }

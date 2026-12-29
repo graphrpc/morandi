@@ -9,14 +9,14 @@
 #[cfg(all(test, feature = "std"))]
 use core::cell::Cell;
 use core::num::{NonZeroU32, NonZeroU64};
-use std::{boxed::Box, vec::Vec};
+use std::{boxed::Box, collections::BTreeMap, vec::Vec};
 
 use ::fulmar::proto::formdata::Part;
 use bytes_1::Bytes;
 
 use super::{
   Out,
-  part::{content_type, filename, is_encoded, is_named, is_nested},
+  part::{content_type, filename, is_encoded, is_nested},
 };
 use crate::{
   Action, App, Event, ExchangeId, LimitKind, Options, PartId, SpoolError, UploadError, UploadId,
@@ -33,6 +33,8 @@ pub(crate) struct Files {
   /// The exchange that the form came in. A report of an earlier form can still be on its way.
   exchange: ExchangeId,
   files: Vec<File>,
+  /// First index in `files` for each `map` key, avoiding a linear scan per arriving part.
+  by_key: BTreeMap<Box<str>, usize>,
   /// The application was given the ids of the uploads. Until then nobody waits for one.
   given: bool,
   /// How many readers ask for octets of a file that has not come. A file that waits needs this in
@@ -44,6 +46,9 @@ pub(crate) struct Files {
   unwritten_max: u64,
   /// The most octets of one file.
   octets_max: u64,
+  /// Number of file-index lookups performed in [`begin`](Self::begin).
+  #[cfg(all(test, feature = "std"))]
+  begin_probes: usize,
 }
 
 /// One file: a key of `map`.
@@ -199,14 +204,21 @@ impl File {
 
 impl Files {
   pub(super) fn new(exchange: ExchangeId, files: Vec<File>, options: &Options) -> Self {
+    let mut by_key = BTreeMap::new();
+    for (index, file) in files.iter().enumerate() {
+      by_key.entry(file.key.clone()).or_insert(index);
+    }
     Self {
       exchange,
       files,
+      by_key,
       given: false,
       asked_ahead: 0,
       unwritten: 0,
       unwritten_max: u64::from(options.spool_inflight_max().get()),
       octets_max: options.bytes_per_upload(),
+      #[cfg(all(test, feature = "std"))]
+      begin_probes: 0,
     }
   }
 
@@ -263,8 +275,14 @@ impl Files {
 
   /// Takes the head of a part. Hands out the place of its file, unless the part is to be dropped.
   pub(super) fn begin<A: App>(&mut self, part: &Part<'_>, out: &mut Out<'_, A>) -> Option<usize> {
-    let mut files = self.files.iter_mut().enumerate();
-    let (index, file) = files.find(|(_, file)| is_named(part, &file.key))?;
+    #[cfg(all(test, feature = "std"))]
+    {
+      self.begin_probes = self.begin_probes.saturating_add(1);
+    }
+    let decoded = part.name()?.to_decoded();
+    let name = core::str::from_utf8(&decoded).ok()?;
+    let &index = self.by_key.get(name)?;
+    let file = self.files.get_mut(index)?;
     if file.uploads.is_empty() {
       return None;
     }

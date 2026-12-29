@@ -51,6 +51,7 @@ impl WsInstant {
     Self(instant)
   }
 
+  #[cfg(all(test, feature = "std"))]
   #[inline]
   pub(crate) const fn into_instant(self) -> Instant {
     self.0

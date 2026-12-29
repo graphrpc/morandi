@@ -10,7 +10,7 @@ use crate::{
   App, EndReason, Event, Instant, LimitKind,
   binding::Term,
   http::{Http, Rest, credential::Cause},
-  ws::{close::Code, socket::Socket},
+  ws::close::Code,
 };
 
 /// How long something may still take, from an option or an argument that says so.
@@ -162,8 +162,22 @@ impl<A: App> Connection<A> {
           (open && ready).then(|| Row::since(interval, activity, End::WsKeepAlive))
         }),
       Timer::Init => {
-        let waits = self.is_reading() && self.phase.socket().is_some_and(Socket::awaits_init);
+        let written = self.tx.written();
+        let waits = self.is_reading()
+          && self
+            .phase
+            .socket()
+            .is_some_and(|socket| socket.awaits_init_at(written));
         waits.then(|| Row::since(options.init_timeout(), 0, End::Init))
+      }
+      Timer::WsClose => {
+        let written = self.tx.written();
+        let waits = self.is_reading()
+          && self
+            .phase
+            .socket()
+            .is_some_and(|socket| socket.awaits_close_at(written));
+        waits.then(|| Row::since(options.ws_close_timeout(), 0, End::Cut))
       }
       Timer::UploadWaitSpool => match exchange?.form()?.wait()? {
         Bound::At(at) => Some(Row::until(at, End::Spool)),

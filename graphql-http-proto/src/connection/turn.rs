@@ -67,6 +67,7 @@ impl<A: App> Connection<A> {
     // Behind the pump, which may have just made the connection a WebSocket.
     self.move_socket();
     self.forward();
+    self.flush_frames();
     self.move_download();
     self.keep_timers();
   }
@@ -81,6 +82,6 @@ impl<A: App> Connection<A> {
       ended = true;
       self.run_out(timer);
     }
-    ended | self.expire_socket()
+    ended
   }
 }

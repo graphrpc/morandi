@@ -18,11 +18,13 @@ use crate::{
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Decision {
   /// The octets from `from` to `end`, which is behind the last one and is unknown for a file whose
-  /// length is. They are a `part` that the client asked for, or the whole file.
+  /// length is. They are a `part` that the client asked for, or the whole file; `if_range` marks
+  /// a 206 selected by a matching `If-Range` precondition (RFC 9110 §15.3.7).
   Send {
     from: u64,
     end: Option<u64>,
     part: bool,
+    if_range: bool,
   },
   /// No octets.
   Stop(Stop),
@@ -104,11 +106,10 @@ fn answer(verdict: &Verdict, range: Option<&RangesSpecifier<'_>>, length: Option
     Verdict::IgnoreRange { .. } | Verdict::RangeUndecidable { .. } | Verdict::NotEvaluated => {
       whole(length)
     }
+    Verdict::RangeApplies { .. } => apply(range, length, true),
     // The first does not say that there is no range. One without an `If-Range` is no precondition,
     // and is not looked at.
-    Verdict::Proceed | Verdict::RangeApplies { .. } | Verdict::RangeNotSatisfiable { .. } => {
-      apply(range, length)
-    }
+    Verdict::Proceed | Verdict::RangeNotSatisfiable { .. } => apply(range, length, false),
   }
 }
 
@@ -117,11 +118,12 @@ const fn whole(length: Option<u64>) -> Decision {
     from: 0,
     end: length,
     part: false,
+    if_range: false,
   }
 }
 
 /// The octets that `range` names of a file with this `length`.
-fn apply(range: Option<&RangesSpecifier<'_>>, length: Option<u64>) -> Decision {
+fn apply(range: Option<&RangesSpecifier<'_>>, length: Option<u64>, if_range: bool) -> Decision {
   let (Some(range), Some(complete)) = (range, length) else {
     return whole(length);
   };
@@ -132,6 +134,7 @@ fn apply(range: Option<&RangesSpecifier<'_>>, length: Option<u64>) -> Decision {
       from: first,
       end: Some(last.saturating_add(1)),
       part: true,
+      if_range,
     },
     Some(Resolved::Unsatisfiable) => Decision::Stop(Stop::Unsatisfiable),
     // The end of an empty file is all of it, and no `Content-Range` can say so.

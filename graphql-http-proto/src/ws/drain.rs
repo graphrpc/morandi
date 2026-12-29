@@ -10,7 +10,7 @@ use core::mem;
 use crate::{
   App, Connection, EndReason, TransportState,
   connection::{phase::Phase, waits::Bound},
-  http::{encode, op::unopened},
+  http::op::unopened,
   ws::{
     close::Code,
     socket::{Drain, Socket, State},
@@ -104,7 +104,9 @@ impl<A: App> Connection<A> {
       if !self.tx.under_high_water() {
         break;
       }
-      self.say(&mut encode::error(&record.id, CUT), None);
+      if !self.say_error(&record.id, CUT, true) {
+        break;
+      }
     }
     self.close_drained();
   }

@@ -1,6 +1,8 @@
 //! The operation of a request: made ready, opened, answered with its one result, and ended. What a
 //! WebSocket does another way is in [`crate::ws::protocol`].
 
+use std::{collections::BTreeSet, vec::Vec};
+
 use bytes_1::Bytes;
 use morandi_proto::{
   RequestErrorResult,
@@ -19,19 +21,12 @@ use crate::{
     encode::{Message, Written, message},
     exchange::{Running, Stage},
     negotiate::Media,
-    status::{Answer, Body, Outcome, of_outcome},
+    status::{Answer, Body, Outcome, Status, default_cache_control, of_outcome},
     upload::Out,
   },
   request::Decoded,
-  response_headers::withhold_cache_control,
+  response_headers::{rules_caches, updates_a_cache, withhold_cache_control},
 };
-
-/// Why an operation that opened has ended, noted before the session says that it has.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct Note {
-  op: OpId,
-  why: EndReason,
-}
 
 /// What the session offered, once it is written.
 struct Offered {
@@ -77,19 +72,20 @@ impl<A: App> Connection<A> {
   pub(crate) fn prepare(&mut self, request: Result<Decoded, NotWellFormed>) {
     let request = match request {
       Ok(request) => request,
-      Err(NotWellFormed(sentence)) => {
-        self.deliver(
-          Outcome::NotWellFormed,
-          &message(sentence),
-          EndReason::Closed,
-        );
+      Err(error) => {
+        let outcome = if error.unparsed {
+          Outcome::Unparsed
+        } else {
+          Outcome::NotWellFormed
+        };
+        self.deliver(outcome, &message(error.message), EndReason::Closed);
         return;
       }
     };
     let Some(exchange) = self.phase.exchange_mut() else {
       return;
     };
-    let streams = matches!(exchange.asks.media(), Media::EventStream { .. });
+    let streams = matches!(exchange.asks.media(), Media::EventStream(_));
     let transport = match (exchange.head.method() == "POST", streams) {
       (true, false) => Transport::PostJson,
       (false, false) => Transport::GetJson,
@@ -177,6 +173,13 @@ impl<A: App> Connection<A> {
           bound,
           run: Running { op, kind, source },
         };
+        let is_stream = matches!(exchange.asks.media(), Media::EventStream(_));
+        if self.answer_precondition(EndReason::Closed) {
+          return;
+        }
+        let Some(exchange) = self.phase.exchange_mut() else {
+          return;
+        };
         if let Some(form) = exchange.form_mut() {
           form.open(&mut Out {
             actions: &mut self.actions,
@@ -184,7 +187,7 @@ impl<A: App> Connection<A> {
             principal: None,
           });
         }
-        if matches!(exchange.asks.media(), Media::EventStream { .. }) {
+        if is_stream {
           self.open_stream();
         }
         return;
@@ -240,7 +243,7 @@ impl<A: App> Connection<A> {
         Offer::Failed { .. } => Some(EndReason::Failed),
       };
       if let Some(why) = why {
-        self.notes.push(Note { op, why });
+        self.notes.insert(op, why);
       }
       if self.outlives(op) {
         self.scratch.discard();
@@ -376,13 +379,34 @@ impl<A: App> Connection<A> {
       return;
     };
     let cell = of_outcome(outcome, exchange.asks.media());
+    let over_limit = !octets.is_empty() && octets.len() > self.scratch.max_bytes();
+    if over_limit {
+      self.events.push_back(Event::LimitHit {
+        limit: LimitKind::ResponseBytes,
+      });
+    }
     let body = match cell.media {
+      Some(Media::Json(_)) if over_limit => None,
       Some(Media::Json(media)) => Some(Body {
         media,
         octets,
         of_get: exchange.head.method() == "GET",
       }),
-      Some(Media::EventStream { .. }) => {
+      Some(Media::EventStream(_)) if over_limit => {
+        let mut added = exchange.close_headers();
+        let no_store = withhold_cache_control(&mut added, true);
+        let answer = Answer {
+          status: Status::INTERNAL_SERVER_ERROR,
+          field: None,
+          added: &added,
+          cache_control: no_store.then_some(&b"no-store"[..]),
+          body: None,
+          close: false,
+        };
+        self.answer(&answer, why);
+        return;
+      }
+      Some(Media::EventStream(_)) => {
         self.stream_errors(octets, why);
         return;
       }
@@ -394,11 +418,51 @@ impl<A: App> Connection<A> {
       status: cell.status,
       field: cell.field,
       added: &added,
-      no_store,
+      cache_control: no_store.then_some(&b"no-store"[..]),
       body,
       close: false,
     };
     self.answer(&answer, why);
+  }
+
+  /// Evaluates RFC 9110 §§13.1–13.2 preconditions for a GET or POST request whose response without
+  /// preconditions would be 200. When a precondition short-circuits (304, 412, or a malformed
+  /// precondition header), sends that response, ends any operation as `why`, and returns `true`.
+  pub(crate) fn answer_precondition(&mut self, why: EndReason) -> bool {
+    let Some(exchange) = self.phase.exchange() else {
+      return false;
+    };
+    let media = exchange.asks.media();
+    let unix = self.clock.unix();
+    let Some(status) = super::evaluate_preconditions(&exchange.head, unix) else {
+      return false;
+    };
+    let (added, cache_control) = if status == Status::NOT_MODIFIED {
+      let mut added = exchange.close_headers();
+      let withheld = withhold_cache_control(&mut added, false);
+      added.retain(|(name, _)| updates_a_cache(name));
+      let is_ruled = added.iter().any(|(name, value)| rules_caches(name, value));
+      let cache_control = if withheld {
+        Some(&b"no-store"[..])
+      } else if !is_ruled {
+        Some(default_cache_control(media))
+      } else {
+        None
+      };
+      (added, cache_control)
+    } else {
+      (Vec::new(), None)
+    };
+    let answer = Answer {
+      status,
+      field: None,
+      added: &added,
+      cache_control,
+      body: None,
+      close: false,
+    };
+    self.answer(&answer, why);
+    true
   }
 
   /// Answers a request that this crate has failed, and panics under `assert-contracts`.
@@ -515,34 +579,28 @@ impl<A: App> Connection<A> {
     if self.ops.drop_unopened(op, unopened, &mut self.events) {
       return false;
     }
-    // The session queues the end inside `cancel`, so its reason is noted first.
-    self.notes.push(Note { op, why });
-    if !self.ops.cancel(op) {
-      // It had ended already, and its end was queued then.
-      let _ = self.take_note(op);
+    if self.ops.cancel(op) {
+      self.notes.insert(op, why);
     }
     true
   }
 
   /// Takes back why `op` ended, if that was noted.
   fn take_note(&mut self, op: OpId) -> Option<EndReason> {
-    let index = self.notes.iter().position(|note| note.op == op)?;
-    Some(self.notes.swap_remove(index).why)
+    self.notes.remove(&op)
   }
 
   /// Passes on what the session asks for. Called in every settle, so nothing it asks for waits for
   /// the next poll.
   pub(crate) fn forward(&mut self) {
+    let mut ended = BTreeSet::new();
     while let Some(action) = self.ops.poll_action() {
       match action {
         SessionAction::Abandon(token) => self.actions.push_back(Action::Abandon { token }),
         SessionAction::SourceDemand(op) => self.demands.push_back(op),
         SessionAction::RoundOver(op) => self.actions.push_back(Action::RoundOver { op }),
         SessionAction::Ended(op) => {
-          // The end of its round was taken from the session while it ran. It is for nobody now.
-          self
-            .actions
-            .retain(|action| !matches!(action, Action::RoundOver { op: over } if *over == op));
+          ended.insert(op);
           let reason = self.take_note(op);
           self.expects(reason.is_some());
           self.actions.push_back(Action::OpEnded {
@@ -553,6 +611,17 @@ impl<A: App> Connection<A> {
         // The session asks for nothing beside these four.
         _ => self.expects(false),
       }
+    }
+    if !ended.is_empty() {
+      // The end of a round taken from the session while an operation ran is for nobody once that
+      // operation has ended. Filter all ended operations in one pass over `self.actions`.
+      #[cfg(all(test, feature = "std"))]
+      {
+        self.forward_action_scans = self.forward_action_scans.saturating_add(1);
+      }
+      self
+        .actions
+        .retain(|action| !matches!(action, Action::RoundOver { op } if ended.contains(op)));
     }
     self.hand_on_demands();
   }

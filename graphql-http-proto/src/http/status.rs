@@ -24,6 +24,7 @@ impl Status {
   pub(crate) const OK: Self = Self::new(200, "OK");
   pub(crate) const NO_CONTENT: Self = Self::new(204, "No Content");
   pub(crate) const PARTIAL_CONTENT: Self = Self::new(206, "Partial Content");
+  pub(crate) const PARTIAL_SUCCESS: Self = Self::new(294, "Partial Success");
   pub(crate) const NOT_MODIFIED: Self = Self::new(304, "Not Modified");
   pub(crate) const BAD_REQUEST: Self = Self::new(400, "Bad Request");
   pub(crate) const UNAUTHORIZED: Self = Self::new(401, "Unauthorized");
@@ -37,6 +38,7 @@ impl Status {
   pub(crate) const UNSUPPORTED_MEDIA_TYPE: Self = Self::new(415, "Unsupported Media Type");
   pub(crate) const RANGE_NOT_SATISFIABLE: Self = Self::new(416, "Range Not Satisfiable");
   pub(crate) const EXPECTATION_FAILED: Self = Self::new(417, "Expectation Failed");
+  pub(crate) const UNPROCESSABLE_CONTENT: Self = Self::new(422, "Unprocessable Content");
   pub(crate) const UPGRADE_REQUIRED: Self = Self::new(426, "Upgrade Required");
   pub(crate) const TOO_MANY_REQUESTS: Self = Self::new(429, "Too Many Requests");
   pub(crate) const FIELDS_TOO_LARGE: Self = Self::new(431, "Request Header Fields Too Large");
@@ -127,8 +129,9 @@ pub(crate) struct Answer<'a> {
   pub(crate) field: Option<Field<'a>>,
   /// What the application added to it.
   pub(crate) added: &'a [Line],
-  /// No cache may keep it, though the application said that one may.
-  pub(crate) no_store: bool,
+  /// Machine-emitted `Cache-Control` directive (for example `no-store` or `no-cache`), overriding
+  /// any default for this response when set.
+  pub(crate) cache_control: Option<&'static [u8]>,
   pub(crate) body: Option<Body<'a>>,
   /// No request can follow this answer.
   pub(crate) close: bool,
@@ -141,7 +144,7 @@ impl Answer<'_> {
       status,
       field: None,
       added: &[],
-      no_store: false,
+      cache_control: None,
       body: None,
       close: false,
     }
@@ -153,10 +156,18 @@ impl Answer<'_> {
       status,
       field: None,
       added: &[],
-      no_store: false,
+      cache_control: None,
       body: None,
       close: true,
     }
+  }
+}
+
+/// Default `Cache-Control` directive for a successful response of `media` (shared by 200 and 304).
+pub(crate) const fn default_cache_control(media: Media) -> &'static [u8] {
+  match media {
+    Media::Json(_) => b"no-store",
+    Media::EventStream(_) => b"no-cache",
   }
 }
 
@@ -203,40 +214,44 @@ pub(crate) struct Cell {
 
 /// The status and the media type of `outcome` for a client that is answered in `media`.
 ///
-/// For JSON it is the mapping of graphql-http 1.23.3 (`src/handler.ts`, and `src/audits/server.ts`
-/// for variables that do not coerce). For an event stream it is graphql-sse's (`src/handler.ts`),
-/// which streams what it finds wrong once the operation is chosen, and what validation finds only
-/// to a client that reads nothing but a stream.
+/// For both JSON media types (`application/graphql-response+json` and `application/json`) this
+/// follows the "Status Codes" section of the GraphQL-over-HTTP draft (`graphql/graphql-over-http`,
+/// `spec/GraphQLOverHTTP.md`, commit `c64a8063c9e33219c94b99893d98270e677d63b3`). For an event
+/// stream it keeps graphql-sse's mapping (`src/handler.ts`), using any JSON media type accepted
+/// beside the stream for JSON error responses and streaming validation, operation-selection, and
+/// variable-coercion errors when no JSON media type is accepted.
 pub(crate) const fn of_outcome(outcome: Outcome, media: Media) -> Cell {
-  let json = Some(Media::Json(ResponseMedia::Json));
+  let fallback_json = match media {
+    Media::Json(json) | Media::EventStream(Some(json)) => Media::Json(json),
+    Media::EventStream(None) => Media::Json(ResponseMedia::Json),
+  };
   let (status, field, media) = match outcome {
-    Outcome::NotWellFormed => (Status::BAD_REQUEST, None, json),
-    Outcome::Unparsed | Outcome::Invalid | Outcome::NoOperation | Outcome::BadVariables => {
-      match media {
-        Media::Json(ResponseMedia::GraphqlResponseJson) => (Status::BAD_REQUEST, None, Some(media)),
-        Media::Json(ResponseMedia::Json) => (Status::OK, None, Some(media)),
-        Media::EventStream { exact } => {
-          let streams = match outcome {
-            Outcome::BadVariables => true,
-            Outcome::Invalid => exact,
-            _ => false,
-          };
-          if streams {
-            (Status::OK, None, Some(media))
-          } else {
-            (Status::BAD_REQUEST, None, json)
-          }
-        }
-      }
-    }
-    Outcome::Result { .. } => (Status::OK, None, Some(media)),
+    Outcome::Unparsed => (Status::BAD_REQUEST, None, Some(fallback_json)),
+    Outcome::NotWellFormed => match media {
+      Media::Json(_) => (Status::UNPROCESSABLE_CONTENT, None, Some(media)),
+      Media::EventStream(_) => (Status::BAD_REQUEST, None, Some(fallback_json)),
+    },
+    Outcome::Invalid | Outcome::NoOperation => match media {
+      Media::Json(_) => (Status::UNPROCESSABLE_CONTENT, None, Some(media)),
+      Media::EventStream(None) => (Status::OK, None, Some(media)),
+      Media::EventStream(Some(json)) => (Status::BAD_REQUEST, None, Some(Media::Json(json))),
+    },
+    Outcome::BadVariables => match media {
+      Media::Json(_) => (Status::UNPROCESSABLE_CONTENT, None, Some(media)),
+      Media::EventStream(_) => (Status::OK, None, Some(media)),
+    },
+    Outcome::Result { has_errors: false } => (Status::OK, None, Some(media)),
+    Outcome::Result { has_errors: true } => match media {
+      Media::Json(_) => (Status::PARTIAL_SUCCESS, None, Some(media)),
+      Media::EventStream(_) => (Status::OK, None, Some(media)),
+    },
     Outcome::MutationOverGet => (
       Status::METHOD_NOT_ALLOWED,
       Some(Field {
         name: "Allow",
         value: b"POST",
       }),
-      json,
+      Some(fallback_json),
     ),
     Outcome::Unanswerable => (Status::INTERNAL_SERVER_ERROR, None, None),
   };
@@ -284,7 +299,6 @@ pub(crate) fn write(
   let is_ruled = own
     .iter()
     .any(|field| rules_caches(field.name, field.value));
-  let is_of_get = answer.body.is_some_and(|body| body.of_get);
   let head = Head {
     status: answer.status,
     own: &own,
@@ -295,10 +309,13 @@ pub(crate) fn write(
     // An answer with errors or a `Set-Cookie` always states `no-store`, even when the application
     // added no `Cache-Control` of its own: another field such as `Expires` or `Content-Location`
     // can let a shared cache store a POST response too (RFC 9110 §9.3.3, RFC 9111 §3).
-    cache_control: (answer.no_store || (is_of_get && !is_ruled)).then_some(&b"no-store"[..]),
+    cache_control: answer.cache_control.or_else(|| {
+      let body = answer.body.filter(|body| body.of_get)?;
+      (!is_ruled).then(|| default_cache_control(Media::Json(body.media)))
+    }),
     content_type: answer.body.map(|body| content_type(body.media)),
-    // RFC 9110 §8.6: a 204 states no length.
-    length: (answer.status != Status::NO_CONTENT).then_some(length),
+    // RFC 9110 §8.6: 204 and 304 state no Content-Length for an empty body.
+    length: (!matches!(answer.status, Status::NO_CONTENT | Status::NOT_MODIFIED)).then_some(length),
     plan: if octets.is_some() {
       Plan::Counted(length)
     } else {

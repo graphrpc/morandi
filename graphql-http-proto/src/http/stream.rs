@@ -53,6 +53,9 @@ impl<A: App> Connection<A> {
   /// Answers a request that is refused by a whole stream, whose one event holds `errors`. An
   /// operation it still has ends as `why`.
   pub(crate) fn stream_errors(&mut self, errors: &[u8], why: EndReason) {
+    if self.answer_precondition(why) {
+      return;
+    }
     self.leave(why);
     let written = self.begin_stream(|h1, tx| {
       next(h1, errors, tx)?;
@@ -82,7 +85,7 @@ impl<A: App> Connection<A> {
       let head = Head {
         status: Status::OK,
         own: &[],
-        cache_control: Some(b"no-cache"),
+        cache_control: Some(status::default_cache_control(exchange.asks.media())),
         content_type: Some(b"text/event-stream; charset=utf-8"),
         length: None,
         // An HTTP/1.0 client knows no chunks (RFC 9112 §6.1).
@@ -97,7 +100,12 @@ impl<A: App> Connection<A> {
       respond::body(h1, &[COMMENT], &mut connection.tx)?;
       write(h1, &mut connection.tx)
     });
-    if let (true, Some(exchange)) = (written, self.phase.exchange_mut()) {
+    if let (true, Some(http)) = (written, self.phase.http_mut())
+      && let Some(exchange) = &mut http.exchange
+    {
+      if !matches!(exchange.version, h1::Version::Http11) {
+        http.until_close = true;
+      }
       exchange.answered = true;
       exchange.streams = true;
     }
@@ -128,7 +136,17 @@ impl<A: App> Connection<A> {
         opened: false,
       } => self.finish_stream(Some(&result), EndReason::Failed),
       // The client has had a stream, and this is not how one finishes.
-      Offer::Failed { opened: true, .. } => self.end_stream(EndReason::Failed),
+      Offer::Failed {
+        written,
+        opened: true,
+      } => {
+        if written == Written::TooLarge {
+          self.events.push_back(Event::LimitHit {
+            limit: LimitKind::ResponseBytes,
+          });
+        }
+        self.end_stream(EndReason::Failed);
+      }
       Offer::Next(Written::TooLarge)
       | Offer::Failed {
         written: Written::TooLarge,
@@ -137,13 +155,28 @@ impl<A: App> Connection<A> {
         self.events.push_back(Event::LimitHit {
           limit: LimitKind::ResponseBytes,
         });
-        self.finish_stream(Some(&message(RESPONSE_TOO_LARGE)), EndReason::Failed);
+        let fallback = message(RESPONSE_TOO_LARGE);
+        if fallback.len() <= self.scratch.max_bytes() {
+          self.finish_stream(Some(&fallback), EndReason::Failed);
+        } else {
+          self.end_stream(EndReason::Failed);
+        }
       }
       Offer::Next(Written::Unwritable)
       | Offer::Failed {
         written: Written::Unwritable,
         opened: false,
-      } => self.finish_stream(Some(&message(RESPONSE_UNWRITABLE)), EndReason::Failed),
+      } => {
+        let fallback = message(RESPONSE_UNWRITABLE);
+        if fallback.len() <= self.scratch.max_bytes() {
+          self.finish_stream(Some(&fallback), EndReason::Failed);
+        } else {
+          self.events.push_back(Event::LimitHit {
+            limit: LimitKind::ResponseBytes,
+          });
+          self.end_stream(EndReason::Failed);
+        }
+      }
     }
     self.scratch.put_back(result);
   }

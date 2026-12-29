@@ -39,6 +39,21 @@ const ACK: &[u8] = b"{\"type\":\"connection_ack\"}";
 impl<A: App> Connection<A> {
   pub(super) fn acknowledge(&mut self) {
     self.say(&mut Vec::from(ACK), None);
+    let queued = self.tx.queued();
+    if let Some(socket) = self.phase.socket_mut() {
+      socket.ack_at = Some(queued);
+    }
+  }
+
+  pub(super) fn parse_assembled(
+    message: &Assembled,
+    max_depth: usize,
+    head: &Arc<crate::RequestHead>,
+  ) -> Result<ClientMessage, message::Invalid> {
+    match message {
+      Assembled::Text(text) => message::read(text.as_str(), max_depth, head),
+      Assembled::Binary => Err(message::Invalid),
+    }
   }
 
   /// Does what one message asks for.
@@ -54,13 +69,13 @@ impl<A: App> Connection<A> {
   /// | | after it | [`subscribe`](Self::subscribe) |
   /// | | the socket drains | closes 4409 over an id in use, and is not answered otherwise |
   /// | `complete` | ever | [`complete`](Self::complete) |
-  pub(super) fn read_message(&mut self, message: &Assembled) {
+  pub(super) fn handle_client_message(
+    &mut self,
+    read: Result<ClientMessage, message::Invalid>,
+    before_ack: bool,
+  ) {
     let Some(socket) = self.phase.socket() else {
       return;
-    };
-    let read = match message {
-      Assembled::Text(text) => message::read(text.as_str(), self.json_depth(), &socket.head),
-      Assembled::Binary => Err(message::Invalid),
     };
     match read {
       Ok(ClientMessage::Init(payload)) => self.init(payload),
@@ -69,7 +84,9 @@ impl<A: App> Connection<A> {
       }
       Ok(ClientMessage::Pong) => {}
       Ok(ClientMessage::Subscribe { id, request }) => {
-        if socket.bound().is_some() {
+        if before_ack {
+          self.close(Code::UNAUTHORIZED, EndReason::Closed);
+        } else if socket.bound().is_some() {
           self.subscribe(id, request);
         } else if socket.drain().is_some() {
           self.subscribe_too_late(&id);
@@ -102,12 +119,18 @@ impl<A: App> Connection<A> {
 
   /// Runs the socket under `bound`, the principal the application answered, and owes the ack.
   pub(crate) fn accept_socket(&mut self, bound: BoundHandle<A>) {
+    let pre_ack_input = self.input.len();
     let Some(socket) = self.phase.socket_mut() else {
       return;
     };
     self.ops.set_max_ops(&bound);
     socket.state = State::Acked { bound };
     socket.ack = true;
+    socket.ack_at = None;
+    socket.pre_ack_input = pre_ack_input;
+    if socket.assembler.in_message() || socket.frame_wire.in_data_frame() {
+      socket.in_flight_before_ack = true;
+    }
   }
 
   /// Makes the operation of `request` ready to open, or says why not.
@@ -127,7 +150,9 @@ impl<A: App> Connection<A> {
           limit: LimitKind::Operations,
         });
         let text = "too many operations on this socket";
-        self.say(&mut encode::error(&id, text), None);
+        if !self.say_error(&id, text, true) {
+          self.close(Code::INTERNAL, EndReason::Failed);
+        }
         return;
       }
     };
@@ -149,6 +174,7 @@ impl<A: App> Connection<A> {
     match prepared {
       Ok(prepared) => {
         socket.ready.push_back(op);
+        socket.ready_live = socket.ready_live.saturating_add(1);
         let stage = SocketStage::Ready { prepared, source };
         socket.ops.insert(op, SocketOp::new(id, stage));
       }
@@ -200,11 +226,25 @@ impl<A: App> Connection<A> {
       self.expects(freed);
       return;
     }
-    socket.ready.retain(|ready| *ready != op);
-    let ran = socket
-      .ops
-      .remove(&op)
-      .is_some_and(|record| matches!(record.stage, SocketStage::Running(_)));
+    let ran = match socket.ops.remove(&op) {
+      Some(record) => match record.stage {
+        SocketStage::Running(_) => true,
+        SocketStage::Ready { .. } => {
+          socket.ready_live = socket.ready_live.saturating_sub(1);
+          if socket.ready_live == 0 {
+            socket.ready.clear();
+          } else if socket.ready.len() > socket.ready_live.saturating_mul(2).max(16) {
+            #[cfg(all(test, feature = "std"))]
+            {
+              socket.ready_scans = socket.ready_scans.saturating_add(1);
+            }
+            socket.ready.retain(|ready| socket.ops.contains_key(ready));
+          }
+          false
+        }
+      },
+      None => false,
+    };
     self.expects(ran != dropped);
     if !dropped {
       let had_opened = self.end_op(op, EndReason::Cancelled, DropReason::Completed);
@@ -222,15 +262,25 @@ impl<A: App> Connection<A> {
       let Some(op) = socket.ready.pop_front() else {
         return;
       };
+      if !matches!(
+        socket.ops.get(&op),
+        Some(SocketOp {
+          stage: SocketStage::Ready { .. },
+          ..
+        })
+      ) {
+        // Already cancelled by `complete` before opening (lazy removal from `ready`).
+        continue;
+      }
       let Some(SocketOp {
         id,
         stage: SocketStage::Ready { prepared, source },
         ..
       }) = socket.ops.remove(&op)
       else {
-        self.expects(false);
-        return;
+        continue;
       };
+      socket.ready_live = socket.ready_live.saturating_sub(1);
       let now = self.clock.now();
       match self.ops.open(now, prepared, handler, &mut self.events) {
         Ok(kind) => {
@@ -280,12 +330,40 @@ impl<A: App> Connection<A> {
     }
   }
 
+  /// Queues an `error` message for `id` through `scratch` so `response_bytes_max` bounds its
+  /// payload. Returns `false` when the error payload itself exceeds the ceiling, raising
+  /// [`LimitKind::ResponseBytes`] when `report_limit` is set.
+  pub(super) fn say_error(&mut self, id: &str, text: &str, report_limit: bool) -> bool {
+    let written = self.scratch.fill_in(Some(Message::Error(id)), |out| {
+      encode::write_message(out, text)
+    });
+    match written {
+      Written::Whole => {
+        let mut octets = self.scratch.take();
+        self.say(&mut octets, None);
+        self.scratch.put_back(octets);
+        true
+      }
+      Written::TooLarge => {
+        if report_limit {
+          self.events.push_back(Event::LimitHit {
+            limit: LimitKind::ResponseBytes,
+          });
+        }
+        false
+      }
+      Written::Unwritable => false,
+    }
+  }
+
   /// Says what the scratch holds as the last of the operation `id`, with a `complete` behind it
   /// where it `completes`, or why it holds nothing whole.
   fn say_last(&mut self, id: &str, written: Written, completes: bool) {
     if let Some(text) = self.shortfall(written) {
       self.scratch.discard();
-      self.say(&mut encode::error(id, text), None);
+      if !self.say_error(id, text, written != Written::TooLarge) {
+        self.close(Code::INTERNAL, EndReason::Failed);
+      }
       return;
     }
     let mut text = self.scratch.take();

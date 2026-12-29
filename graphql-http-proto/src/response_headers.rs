@@ -114,6 +114,19 @@ pub(crate) fn rules_caches(name: &str, value: &[u8]) -> bool {
   name.eq_ignore_ascii_case(CACHE_CONTROL) && list_elements(value).next().is_some()
 }
 
+/// Whether a 304 response carries `name` as the corresponding 200 would (RFC 9110 §15.4.5).
+pub(crate) fn updates_a_cache(name: &str) -> bool {
+  [
+    "Cache-Control",
+    "Content-Location",
+    "ETag",
+    "Expires",
+    "Vary",
+  ]
+  .iter()
+  .any(|updated| updated.eq_ignore_ascii_case(name))
+}
+
 /// Takes the application's `Cache-Control` out of `lines`, where the answer they stand in is not
 /// one that a cache may keep: it `has_errors`, or it sets a cookie. Answers whether the answer
 /// must state `no-store`, regardless of whether the application had added a `Cache-Control`.
@@ -132,17 +145,13 @@ pub(crate) fn withhold_cache_control(lines: &mut Vec<Line>, has_errors: bool) ->
   withhold
 }
 
-/// How much an operation may add to its response.
+/// How much an operation or download may add to its response.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[cfg_attr(
-  not(feature = "std"),
-  allow(dead_code, reason = "with `alloc` alone no operation adds a header")
-)]
 pub(crate) struct Limits {
   /// How many headers.
-  count: usize,
+  pub(crate) count: usize,
   /// How many octets of the head they take.
-  octets: usize,
+  pub(crate) octets: usize,
 }
 
 impl Limits {

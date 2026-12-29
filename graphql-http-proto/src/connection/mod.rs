@@ -7,7 +7,11 @@
 #[cfg(all(any(feature = "std", feature = "alloc"), target_has_atomic = "ptr"))]
 use core::{num::NonZeroU32, time::Duration};
 #[cfg(all(any(feature = "std", feature = "alloc"), target_has_atomic = "ptr"))]
-use std::{boxed::Box, collections::VecDeque, sync::Arc, vec::Vec};
+use std::{
+  boxed::Box,
+  collections::{BTreeMap, VecDeque},
+  sync::Arc,
+};
 
 #[cfg(all(any(feature = "std", feature = "alloc"), target_has_atomic = "ptr"))]
 use bytes_1::Bytes;
@@ -29,7 +33,7 @@ use crate::{
     waits::Bound,
   },
   fulmar::{build::Protos, respond::RespondError},
-  http::{Http, Rest, encode::Scratch, op::Note},
+  http::{Http, Rest, encode::Scratch},
   ws::close::Code,
 };
 
@@ -189,7 +193,10 @@ pub struct Connection<A: App> {
   pub(crate) outliving: Option<Outliving>,
   pub(crate) ops: Ops<A>,
   /// Why each operation ended whose end the session has not said yet. Empty between two calls.
-  pub(crate) notes: Vec<Note>,
+  pub(crate) notes: BTreeMap<OpId, EndReason>,
+  /// Number of passes over `actions` performed in `forward` to filter stale `RoundOver` items.
+  #[cfg(all(test, feature = "std"))]
+  pub(crate) forward_action_scans: usize,
   /// The operations whose source is to be asked for an event, once there is room for its result.
   pub(crate) demands: VecDeque<OpId>,
   /// Where a result is written before any of it is queued.
@@ -235,7 +242,9 @@ impl<A: App> Connection<A> {
       outliving: None,
       protos,
       ops,
-      notes: Vec::new(),
+      notes: BTreeMap::new(),
+      #[cfg(all(test, feature = "std"))]
+      forward_action_scans: 0,
       demands: VecDeque::new(),
       scratch: Scratch::new(options.response_bytes_max()),
       form_scratch: None,
@@ -301,6 +310,14 @@ impl<A: App> Connection<A> {
         connection.read = connection.read.saturating_add(octets);
         if matches!(connection.level, TransportState::Lingering) {
           connection.input.clear();
+        } else {
+          let input_len = connection.input.len();
+          let written = connection.tx.written();
+          if let Some(socket) = connection.phase.socket_mut()
+            && socket.before_ack_written(written)
+          {
+            socket.pre_ack_input = input_len;
+          }
         }
         true
       });
@@ -317,6 +334,10 @@ impl<A: App> Connection<A> {
   pub fn handle_eof(&mut self, now: Now) {
     self.turn(now, |connection| {
       connection.eof = true;
+      let at = connection.clock.mono();
+      if let Some(socket) = connection.phase.socket_mut() {
+        socket.eof_at.get_or_insert(at);
+      }
       // The answer may still be queued, so this is not the end of the connection yet.
       if matches!(connection.level, TransportState::Lingering) {
         connection.raise(TransportState::CloseAfterFlush);
@@ -599,14 +620,8 @@ impl<A: App> Connection<A> {
   }
 
   /// When to call [`handle_timeout`](Self::handle_timeout), unless another call comes first.
-  ///
-  /// On a WebSocket the instant may have passed already. One
-  /// [`handle_timeout`](Self::handle_timeout) at the clock's own time moves it on.
   pub fn poll_timeout(&self) -> Option<Instant> {
-    match (self.timers.next(), self.socket_timeout()) {
-      (Some(own), Some(socket)) => Some(own.min(socket)),
-      (own, socket) => own.or(socket),
-    }
+    self.timers.next()
   }
 
   /// The next thing the driver has to do for the connection.

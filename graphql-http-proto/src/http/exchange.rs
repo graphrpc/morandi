@@ -32,15 +32,15 @@ pub(crate) enum Content {
 
 impl Content {
   /// Reads the framing from a head that h1-proto took, so both fields are valid: the only coding is
-  /// `chunked`, and every member of `Content-Length` is the same number.
+  /// `chunked`, and every non-empty member across all `Content-Length` lines is the same number.
   pub(crate) fn of(head: &RequestHead) -> Self {
     if head.header("Transfer-Encoding").is_some() {
       return Self::Chunked;
     }
     head
-      .header("Content-Length")
-      .and_then(|value| list_elements(value).next())
-      .and_then(|member| parse_content_length(member).ok())
+      .headers("Content-Length")
+      .flat_map(list_elements)
+      .find_map(|member| parse_content_length(member).ok())
       .and_then(NonZeroU64::new)
       .map_or(Self::None, Self::Counted)
   }

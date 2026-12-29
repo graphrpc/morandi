@@ -11,9 +11,30 @@ use crate::{
   request::{Decoded, Variables, VariablesAt},
 };
 
-/// Why a request is no GraphQL request: one sentence for the client.
+/// Why a request could not be decoded as a GraphQL request: one sentence for the client and
+/// whether it failed syntax or encoding parsing (`400`) or GraphQL-over-HTTP well-formedness
+/// (`422`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct NotWellFormed(pub(crate) &'static str);
+pub(crate) struct NotWellFormed {
+  pub(crate) message: &'static str,
+  pub(crate) unparsed: bool,
+}
+
+impl NotWellFormed {
+  pub(crate) const fn malformed(message: &'static str) -> Self {
+    Self {
+      message,
+      unparsed: false,
+    }
+  }
+
+  pub(crate) const fn unparsed(message: &'static str) -> Self {
+    Self {
+      message,
+      unparsed: true,
+    }
+  }
+}
 
 /// What a request says beside its variables.
 pub(crate) struct Named {
@@ -31,18 +52,24 @@ pub(crate) fn named(members: Members<'_>) -> Result<Named, NotWellFormed> {
   for (name, value) in members {
     match (name, value) {
       ("query", Value::String(text)) => query = Some(Bytes::copy_from_slice(text.as_bytes())),
-      ("query", _) => return Err(NotWellFormed("`query` is not a string")),
+      ("query", _) => return Err(NotWellFormed::malformed("`query` is not a string")),
       ("operationName", Value::String(text)) => operation_name = Some(Box::from(text)),
       ("operationName" | "variables" | "extensions", Value::Null) => {}
-      ("operationName", _) => return Err(NotWellFormed("`operationName` is not a string")),
+      ("operationName", _) => {
+        return Err(NotWellFormed::malformed("`operationName` is not a string"));
+      }
       ("variables" | "extensions", Value::Object(_)) => {}
-      ("variables", _) => return Err(NotWellFormed("`variables` is not an object")),
-      ("extensions", _) => return Err(NotWellFormed("`extensions` is not an object")),
+      ("variables", _) => {
+        return Err(NotWellFormed::malformed("`variables` is not an object"));
+      }
+      ("extensions", _) => {
+        return Err(NotWellFormed::malformed("`extensions` is not an object"));
+      }
       _ => {}
     }
   }
   let Some(query) = query else {
-    return Err(NotWellFormed("`query` is missing"));
+    return Err(NotWellFormed::malformed("`query` is missing"));
   };
   Ok(Named {
     query,
@@ -56,14 +83,16 @@ pub(crate) fn json(
   max_depth: usize,
   head: Arc<RequestHead>,
 ) -> Result<Decoded, NotWellFormed> {
-  let text =
-    core::str::from_utf8(&body).map_err(|_| NotWellFormed("the request body is not UTF-8"))?;
-  let tape =
-    read(text, max_depth).map_err(|_| NotWellFormed("the request body is not a JSON object"))?;
+  let text = core::str::from_utf8(&body)
+    .map_err(|_| NotWellFormed::unparsed("the request body is not UTF-8"))?;
+  let tape = read(text, max_depth)
+    .map_err(|_| NotWellFormed::unparsed("the request body is not a JSON object"))?;
   // The tape holds all of it now.
   drop(body);
   let Value::Object(members) = tape.root() else {
-    return Err(NotWellFormed("the request body is not a JSON object"));
+    return Err(NotWellFormed::malformed(
+      "the request body is not a JSON object",
+    ));
   };
   let Named {
     query,
@@ -78,7 +107,9 @@ pub(crate) fn json(
   })
 }
 
-const NO_MAP: NotWellFormed = NotWellFormed("`map` is not an object of arrays of strings");
+const NO_MAP_MSG: &str = "`map` is not an object of arrays of strings";
+const NO_MAP: NotWellFormed = NotWellFormed::malformed(NO_MAP_MSG);
+const NO_MAP_UNPARSED: NotWellFormed = NotWellFormed::unparsed(NO_MAP_MSG);
 
 /// Reads one request out of the first two parts of the form that came in `exchange`, and the files
 /// it expects, which are at most `max_uploads`.
@@ -91,8 +122,8 @@ pub(super) fn form(
   max_depth: usize,
 ) -> Result<(Decoded, Vec<File>), NotWellFormed> {
   let mut request = json(operations, max_depth, head)?;
-  let text = core::str::from_utf8(map).map_err(|_| NO_MAP)?;
-  let tape = read(text, max_depth).map_err(|_| NO_MAP)?;
+  let text = core::str::from_utf8(map).map_err(|_| NO_MAP_UNPARSED)?;
+  let tape = read(text, max_depth).map_err(|_| NO_MAP_UNPARSED)?;
   let Value::Object(members) = tape.root() else {
     return Err(NO_MAP);
   };
@@ -100,9 +131,10 @@ pub(super) fn form(
   // In one order: the number that a value has in the variables is its place here.
   let mut uploads = Vec::new();
   let mut paths = Vec::new();
+  let max_paths = usize::from(max_uploads);
   for (index, (key, value)) in members.enumerate() {
     let Some(file) = u16::try_from(index).ok().filter(|file| *file < max_uploads) else {
-      return Err(NotWellFormed("`map` names too many files"));
+      return Err(NotWellFormed::malformed("`map` names too many files"));
     };
     let Value::Array(elements) = value else {
       return Err(NO_MAP);
@@ -113,8 +145,13 @@ pub(super) fn form(
       let Value::String(path) = element else {
         return Err(NO_MAP);
       };
+      if paths.len() >= max_paths {
+        return Err(NotWellFormed::malformed("`map` maps too many uploads"));
+      }
       let Some(index) = u16::try_from(index).ok().filter(|index| *index < u16::MAX) else {
-        return Err(NotWellFormed("`map` has too many paths for one file"));
+        return Err(NotWellFormed::malformed(
+          "`map` has too many paths for one file",
+        ));
       };
       of_the_file.push(UploadId::new(part, index));
       paths.push(path);
@@ -128,7 +165,7 @@ pub(super) fn form(
       _ => None,
     };
     let Some(mapped) = mapped else {
-      return Err(NotWellFormed(
+      return Err(NotWellFormed::malformed(
         "a path of `map` leads to no `null` of its own in `variables`",
       ));
     };

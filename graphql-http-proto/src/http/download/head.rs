@@ -19,7 +19,7 @@ use crate::{
     download::window::{Decision, Stop},
     status::{Field, Status},
   },
-  response_headers::{self, Fault, Of},
+  response_headers::{self, Fault, Limits, Of, updates_a_cache},
 };
 
 /// A [`Representation`] of which every part can be stated.
@@ -61,10 +61,11 @@ impl Modified {
   }
 }
 
-/// Checks `representation` at `now`, or says what is wrong with it.
+/// Checks `representation` at `now` against `limits`, or says what is wrong with it.
 pub(super) fn check(
   representation: &Representation,
   now: i64,
+  limits: Limits,
 ) -> Result<Checked<'_>, &'static str> {
   let Representation {
     content_type,
@@ -84,12 +85,21 @@ pub(super) fn check(
       read: EntityTag::parse(text).map_err(|_| "its ETag is no entity-tag")?,
     }),
   };
+  if extra_headers.len() > limits.count {
+    return Err("too many extra headers on the download");
+  }
+  let mut octets = 0_usize;
   for (name, value) in extra_headers {
     response_headers::check(name, value, Of::File).map_err(|fault| match fault {
       Fault::Name => "the name of an extra header is no token",
       Fault::Reserved => "an extra header has a name that the application may not state",
       Fault::Value => "the value of an extra header is no field value",
     })?;
+    let line_len = name.len().saturating_add(value.len()).saturating_add(4);
+    octets = octets.saturating_add(line_len);
+    if octets > limits.octets {
+      return Err("extra headers on the download exceed the header byte limit");
+    }
   }
   let (length, splices) = match *body {
     Body::Pull { length } => (length, false),
@@ -123,6 +133,7 @@ pub(super) fn content_range(decision: Decision, checked: &Checked<'_>) -> Option
       from,
       end: Some(end),
       part: true,
+      ..
     } => {
       let last = end.saturating_sub(1);
       Some(std::format!("bytes {from}-{last}/{length}"))
@@ -135,14 +146,14 @@ pub(super) fn content_range(decision: Decision, checked: &Checked<'_>) -> Option
 /// What the head of `decision` states, for the file that `checked` describes and with the
 /// `Content-Range` in `range`.
 ///
-/// | | 200, 206 | 304 | any other |
-/// |---|---|---|---|
-/// | `Content-Type` | yes | | |
-/// | `ETag` | if there is one | the same | |
-/// | `Last-Modified` | if there is one | without an `ETag` | |
-/// | `Accept-Ranges` | where a range can be asked for | | |
-/// | the extras | all | those that a cache updates | |
-/// | the length | if it is known | | 0 |
+/// | | 200, unconditional 206 | matching `If-Range` 206 | 304 | any other |
+/// |---|---|---|---|---|
+/// | `Content-Type` | yes | | | |
+/// | `ETag` | if there is one | the same | the same | |
+/// | `Last-Modified` | if there is one | without an `ETag` | without an `ETag` | |
+/// | `Accept-Ranges` | where a range can be asked for | the same | | |
+/// | the extras | all | those that a cache updates | those that a cache updates | |
+/// | the length | if it is known | the same | | 0 |
 pub(super) fn parts<'f>(
   decision: Decision,
   method: DownloadMethod,
@@ -152,13 +163,21 @@ pub(super) fn parts<'f>(
 ) -> Parts<'f> {
   let mut own = Vec::new();
   let is_sent = matches!(decision, Decision::Send { .. });
+  let is_if_range_part = matches!(
+    decision,
+    Decision::Send {
+      part: true,
+      if_range: true,
+      ..
+    }
+  );
   let is_known = decision == Decision::Stop(Stop::NotModified);
   let etag = checked.etag.as_ref().filter(|_| is_sent || is_known);
   if let Some(tag) = etag {
     own.push(field("ETag", tag.text));
   }
   if let Some(modified) = &checked.last_modified
-    && (is_sent || (is_known && etag.is_none()))
+    && ((is_sent && !is_if_range_part) || ((is_known || is_if_range_part) && etag.is_none()))
   {
     own.push(field("Last-Modified", &modified.text));
   }
@@ -169,12 +188,19 @@ pub(super) fn parts<'f>(
     own.push(field("Content-Range", range.as_bytes()));
   }
   for (name, value) in checked.extras {
-    if is_sent || (is_known && updates_a_cache(name)) {
+    let keep = if is_if_range_part {
+      !describes_representation(name)
+    } else {
+      is_sent || (is_known && updates_a_cache(name))
+    };
+    if keep {
       own.push(field(name, value));
     }
   }
   let (status, length, plan) = match decision {
-    Decision::Send { from, end, part } => {
+    Decision::Send {
+      from, end, part, ..
+    } => {
       let length = end.map(|end| end.saturating_sub(from));
       let plan = match (method, length, version) {
         // It has the head that a GET would have, and no body.
@@ -202,7 +228,7 @@ pub(super) fn parts<'f>(
   Parts {
     status,
     own,
-    content_type: is_sent.then_some(checked.content_type),
+    content_type: (is_sent && !is_if_range_part).then_some(checked.content_type),
     length,
     plan,
   }
@@ -212,11 +238,13 @@ const fn field<'f>(name: &'f str, value: &'f [u8]) -> Field<'f> {
   Field { name, value }
 }
 
-/// Whether a 304 states the extra header `name`, as the 200 would (RFC 9110 §15.4.5).
-fn updates_a_cache(name: &str) -> bool {
-  ["Cache-Control", "Content-Location", "Expires", "Vary"]
+/// Whether `name` is representation metadata omitted from a 206 generated for a matching
+/// `If-Range` (RFC 9110 §15.3.7). `Content-Type` and `Last-Modified` (beside `ETag`) are handled
+/// directly above.
+fn describes_representation(name: &str) -> bool {
+  ["Content-Encoding", "Content-Language"]
     .iter()
-    .any(|updated| updated.eq_ignore_ascii_case(name))
+    .any(|meta| meta.eq_ignore_ascii_case(name))
 }
 
 #[cfg(all(test, feature = "std"))]

@@ -21,6 +21,9 @@ const LAST_CHUNK: u64 = 5;
 /// What websocket-proto may have queued by itself: 19 frames of at most 127 octets.
 const FRAMES: u64 = 2_413;
 
+/// One framed `{"type":"connection_ack"}` message, queued without waiting for output room.
+const ACK_FRAME: u64 = 27;
+
 /// What the checks remember.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) struct Records {
@@ -108,7 +111,7 @@ impl<A: App> Connection<A> {
       .saturating_add(INVITATION)
       .saturating_add(LAST_CHUNK)
       .saturating_add(if self.phase.socket().is_some() {
-        FRAMES
+        FRAMES.saturating_add(ACK_FRAME)
       } else {
         0
       })
@@ -207,16 +210,12 @@ impl<A: App> Connection<A> {
     let most = [self.options.ws_feed_chunk(), self.options.ws_max_message()]
       .map(|octets| u64::from(octets.get()))
       .into_iter()
-      .fold(0, u64::saturating_add);
+      .fold(0, u64::saturating_add)
+      .saturating_add(3);
     let held = u64::try_from(unread.octets).unwrap_or(u64::MAX);
     assert!(
       held <= most,
-      "{held} octets of messages wait, more than one slice and one message"
-    );
-    let now = self.clock.mono();
-    assert!(
-      self.socket_timeout().is_none_or(|at| at > now),
-      "a deadline of websocket-proto that has passed was not told"
+      "{held} octets of messages wait, more than one slice, one message, and a split UTF-8 character"
     );
   }
 

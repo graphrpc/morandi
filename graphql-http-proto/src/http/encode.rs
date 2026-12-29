@@ -1,7 +1,7 @@
 //! The JSON a response carries, written whole before any of it is sent.
 
 use core::{fmt, num::NonZeroU32};
-use std::{string::String, vec::Vec};
+use std::{collections::VecDeque, string::String, vec::Vec};
 
 use morandi_proto::json::{Elements, Error, Json, Members, Value};
 
@@ -38,6 +38,11 @@ impl Scratch {
       most: usize::try_from(most.get()).unwrap_or(usize::MAX),
       over: false,
     }
+  }
+
+  /// Maximum number of response body octets permitted in a single result.
+  pub(crate) const fn max_bytes(&self) -> usize {
+    self.most
   }
 
   /// Writes one result with `write`, in place of what was here.
@@ -177,6 +182,7 @@ fn take_list(octets: &mut Vec<u8>, start: usize) {
 }
 
 /// The `error` message that says `text` of the operation `id`.
+#[cfg(all(test, feature = "std"))]
 pub(crate) fn error(id: &str, text: &str) -> Vec<u8> {
   let mut out = Message::Error(id).head().into_bytes();
   let start = out.len();
@@ -212,6 +218,27 @@ pub(crate) fn pong(payload: Option<Value<'_>>) -> Vec<u8> {
   out.into_bytes()
 }
 
+/// Appends the JSON answer to a `ping` directly into `out`, giving back its `payload`.
+pub(crate) fn write_pong_into(out: &mut VecDeque<u8>, payload: Option<Value<'_>>) {
+  out.extend(b"{\"type\":\"pong\"");
+  if let Some(payload) = payload {
+    out.extend(b",\"payload\":");
+    copy_value(&mut Utf8Queue(out), payload);
+  }
+  out.push_back(b'}');
+}
+
+/// `fmt::Write` adapter appending UTF-8 bytes directly onto a byte queue without an intermediate
+/// `String`.
+struct Utf8Queue<'a>(&'a mut VecDeque<u8>);
+
+impl fmt::Write for Utf8Queue<'_> {
+  fn write_str(&mut self, s: &str) -> fmt::Result {
+    self.0.extend(s.as_bytes());
+    Ok(())
+  }
+}
+
 /// A container that [`copy_value`] is inside of, and whether nothing of it was written yet.
 enum Inside<'t> {
   Array(Elements<'t>, bool),
@@ -222,21 +249,27 @@ enum Inside<'t> {
 ///
 /// It is the client's value, as deep as `json_max_depth` allows, so what is left of each level
 /// stands on the heap and not on the stack.
-fn copy_value(out: &mut String, value: Value<'_>) {
+fn copy_value<W: fmt::Write>(out: &mut W, value: Value<'_>) {
   let mut inside = Vec::new();
   let mut next = Some(value);
   loop {
     match next.take() {
-      Some(Value::Null) => out.push_str("null"),
-      Some(Value::Bool(value)) => out.push_str(if value { "true" } else { "false" }),
-      Some(Value::Number(number)) => out.push_str(number.as_str()),
+      Some(Value::Null) => {
+        let _ = out.write_str("null");
+      }
+      Some(Value::Bool(value)) => {
+        let _ = out.write_str(if value { "true" } else { "false" });
+      }
+      Some(Value::Number(number)) => {
+        let _ = out.write_str(number.as_str());
+      }
       Some(Value::String(text)) => copy_string(out, text),
       Some(Value::Array(elements)) => {
-        out.push('[');
+        let _ = out.write_char('[');
         inside.push(Inside::Array(elements, true));
       }
       Some(Value::Object(members)) => {
-        out.push('{');
+        let _ = out.write_char('{');
         inside.push(Inside::Object(members, true));
       }
       None => {}
@@ -246,35 +279,35 @@ fn copy_value(out: &mut String, value: Value<'_>) {
       Some(Inside::Array(elements, first)) => {
         next = elements.next();
         if next.is_some() && !core::mem::replace(first, false) {
-          out.push(',');
+          let _ = out.write_char(',');
         }
         ']'
       }
       Some(Inside::Object(members, first)) => {
         if let Some((name, value)) = members.next() {
           if !core::mem::replace(first, false) {
-            out.push(',');
+            let _ = out.write_char(',');
           }
           copy_string(out, name);
-          out.push(':');
+          let _ = out.write_char(':');
           next = Some(value);
         }
         '}'
       }
     };
     if next.is_none() {
-      out.push(end);
+      let _ = out.write_char(end);
       inside.pop();
     }
   }
 }
 
-fn copy_string(out: &mut String, text: &str) {
-  // A `String` refuses no write, and a text has a JSON form.
+fn copy_string<W: fmt::Write>(out: &mut W, text: &str) {
+  // In-memory string/queue sinks refuse no write, and a text has a JSON form.
   let _ = Json::new(out).string(text);
 }
 
-fn write_message(out: &mut String, text: &str) -> Result<(), Error> {
+pub(crate) fn write_message<W: fmt::Write + ?Sized>(out: &mut W, text: &str) -> Result<(), Error> {
   let mut json = Json::new(out);
   let mut root = json.object()?;
   let mut errors = root.key("errors")?.array()?;

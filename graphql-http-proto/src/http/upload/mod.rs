@@ -381,7 +381,7 @@ impl Form {
         State::Opening { over: None }
       }
       // A part has an end before another begins, and before the form ends.
-      (State::Operations(_) | State::Map { .. }, _) => return refused(NOT_A_FORM),
+      (State::Operations(_) | State::Map { .. }, _) => return unparsed(NOT_A_FORM),
       (State::Opening { .. }, FormEvent::End) => State::Opening {
         over: Some(UploadError::Missing),
       },
@@ -421,7 +421,7 @@ impl Form {
     match self.state {
       State::First | State::Operations(_) | State::Second { .. } | State::Map { .. } => {
         self.state = State::Over;
-        return refused(NOT_A_FORM);
+        return unparsed(NOT_A_FORM);
       }
       State::Opening { .. } => {
         self.state = State::Opening {
@@ -446,7 +446,11 @@ const fn room(text: &[u8], most: usize) -> usize {
 const NOT_A_FORM: &str = "the request body is not a multipart form";
 
 const fn refused(sentence: &'static str) -> Step {
-  Step::Refused(NotWellFormed(sentence))
+  Step::Refused(NotWellFormed::malformed(sentence))
+}
+
+const fn unparsed(sentence: &'static str) -> Step {
+  Step::Refused(NotWellFormed::unparsed(sentence))
 }
 
 #[cfg(all(test, feature = "std"))]

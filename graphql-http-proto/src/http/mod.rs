@@ -21,9 +21,17 @@ use std::{
   boxed::Box,
   string::{String, ToString},
   sync::Arc,
+  vec::Vec,
 };
 
-use ::fulmar::proto::h1;
+use ::fulmar::proto::{
+  h1,
+  http_semantics::{
+    conditional::{Method, Preconditions, Recipient, Verdict},
+    status::Status as Suggested,
+    validator::Selected,
+  },
+};
 
 use crate::{
   App, AuthInput, Connection, Denial, EndReason, Event, ExchangeId, LimitKind, RequestHead,
@@ -73,8 +81,8 @@ pub(crate) struct Http<A: App> {
   pub(crate) rest: Rest,
   /// Heads ever taken.
   pub(crate) heads: u64,
-  /// The last response is a file whose end is the end of the connection, since nobody knows its
-  /// length and its client knows no chunks. Nothing sets this back: no other response follows.
+  /// The last response ends with the connection (a close-delimited download or HTTP/1.0 event
+  /// stream). Nothing sets this back: no other response follows.
   pub(crate) until_close: bool,
 }
 
@@ -99,8 +107,9 @@ impl<A: App> Http<A> {
     self.heads
   }
 
-  /// Whether a cut would leave the client with a part of a file that it takes for all of it: the
-  /// file ends with the connection, and either has not ended or was `written` out in part alone.
+  /// Whether a cut would leave the client with a part of a close-delimited response that it takes
+  /// for all of it: the response ends with the connection, and either has not ended or was
+  /// `written` out in part alone.
   pub(crate) const fn would_pass_for_whole(&self, written: bool) -> bool {
     self.until_close && (self.exchange.is_some() || !written)
   }
@@ -274,6 +283,15 @@ impl<A: App> Connection<A> {
     };
     if http.h1.wants_read() {
       if !self.eof {
+        if !self.input.has_room(true) {
+          let status = if http.exchange.is_none() {
+            Status::FIELDS_TOO_LARGE
+          } else {
+            Status::BAD_REQUEST
+          };
+          self.violated(status);
+          return Some(Rest::Over);
+        }
         return Some(Rest::Starved);
       }
       // h1-proto hears of the end of input here and nowhere earlier. From then on it reads as
@@ -325,7 +343,7 @@ impl<A: App> Connection<A> {
   /// Asks the application who sent the request in flight. Until it answers, none of the content is
   /// taken from the input buffer.
   fn ask(&mut self) {
-    let Some(exchange) = self.phase.exchange_mut() else {
+    let Some(exchange) = self.phase.exchange() else {
       return;
     };
     let head = Arc::clone(&exchange.head);
@@ -336,14 +354,22 @@ impl<A: App> Connection<A> {
       Asks::Form(_) => Some(self.options.upload_total_max()),
       _ => (head.method() == "POST").then(|| self.options.plain_body_max()),
     };
+    if let (Some(limit), Some(http)) = (limit, self.phase.http_mut()) {
+      let narrowed = {
+        let mut items = http.h1.handle(self.input.buffered());
+        items.limit_body(limit)
+      };
+      if let Err(error) = narrowed {
+        self.failed(&error);
+        return;
+      }
+    }
+    let Some(exchange) = self.phase.exchange_mut() else {
+      return;
+    };
     let input = AuthInput::Http { credential, head };
     let pending = self.ops.authenticate(input, &mut self.actions);
     exchange.stage = Stage::Asked { pending };
-    if let (Some(limit), Some(http)) = (limit, self.phase.http_mut()) {
-      let mut items = http.h1.handle(self.input.buffered());
-      let narrowed = items.limit_body(limit).is_ok();
-      self.sound(narrowed);
-    }
   }
 
   /// The question that is open, taken out of its exchange or its socket.
@@ -412,7 +438,7 @@ impl<A: App> Connection<A> {
       status,
       field,
       added: &[],
-      no_store: false,
+      cache_control: None,
       body: None,
       close,
     };
@@ -581,6 +607,10 @@ impl<A: App> Connection<A> {
       Some(exchange) if !exchange.answered => {
         self.answer(&Answer::last(Status::REQUEST_TIMEOUT), EndReason::Closed);
       }
+      Some(exchange) if exchange.is_through() && !self.tx.is_empty() => {
+        self.end_http();
+        self.raise(TransportState::CloseAfterFlush);
+      }
       _ => self.cut(),
     }
   }
@@ -692,8 +722,14 @@ impl<A: App> Connection<A> {
         });
       }
     }
+    let lingers = is_owed && !self.eof && !self.options.linger_timeout().is_zero();
     self.end_http();
-    self.raise(TransportState::CloseAfterFlush);
+    if lingers {
+      self.input.clear();
+      self.raise(TransportState::Lingering);
+    } else {
+      self.raise(TransportState::CloseAfterFlush);
+    }
   }
 
   /// Reads no more of the request in flight, whose operation runs on. The files that did not come
@@ -734,6 +770,58 @@ impl<A: App> Connection<A> {
     }
     self.answer(&Answer::last(status), EndReason::Closed);
   }
+}
+
+/// Evaluates HTTP conditional request preconditions (RFC 9110 §§13.1–13.2) for a GraphQL GET or
+/// POST against a current representation with no entity tag or modification date.
+fn evaluate_preconditions(head: &RequestHead, now: i64) -> Option<Status> {
+  let method = match head.method() {
+    "GET" => Method::Get,
+    "POST" => Method::Other,
+    _ => return None,
+  };
+  let if_match = joined_header(head, "If-Match");
+  let if_none_match = joined_header(head, "If-None-Match");
+  let mut preconditions = Preconditions::new(now);
+  if let Some(tags) = &if_match {
+    preconditions.push(b"If-Match", tags);
+  }
+  if let Some(tags) = &if_none_match {
+    preconditions.push(b"If-None-Match", tags);
+  }
+  for name in ["If-Modified-Since", "If-Unmodified-Since"] {
+    for value in head.headers(name) {
+      preconditions.push(name.as_bytes(), value);
+    }
+  }
+  let selected = Selected::present().build();
+  match preconditions.evaluate(&selected, method, Recipient::OriginServer) {
+    Verdict::PreconditionFailed { .. } | Verdict::PreconditionFailedFinal { .. } => {
+      Some(Status::PRECONDITION_FAILED)
+    }
+    Verdict::NotModified { .. } => Some(Status::NOT_MODIFIED),
+    Verdict::Refused { status, .. } => Some(match status {
+      Suggested::FieldsTooLarge => Status::FIELDS_TOO_LARGE,
+      _ => Status::BAD_REQUEST,
+    }),
+    Verdict::Proceed
+    | Verdict::IgnoreRange { .. }
+    | Verdict::RangeApplies { .. }
+    | Verdict::RangeNotSatisfiable { .. }
+    | Verdict::RangeUndecidable { .. }
+    | Verdict::NotEvaluated => None,
+  }
+}
+
+/// Joins all lines of a list-valued header field with `", "` (RFC 9110 §5.3).
+fn joined_header(head: &RequestHead, name: &str) -> Option<Vec<u8>> {
+  let mut values = head.headers(name);
+  let mut all = Vec::from(values.next()?);
+  for value in values {
+    all.extend_from_slice(b", ");
+    all.extend_from_slice(value);
+  }
+  Some(all)
 }
 
 #[cfg(all(test, feature = "std"))]

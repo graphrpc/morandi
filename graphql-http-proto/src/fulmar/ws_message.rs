@@ -15,10 +15,6 @@ impl WsText {
     self.0.as_str()
   }
 
-  #[cfg_attr(
-    not(feature = "assert-contracts"),
-    allow(dead_code, reason = "read by the connection's invariants")
-  )]
   pub(crate) fn len(&self) -> usize {
     self.0.len()
   }
@@ -37,18 +33,35 @@ pub(crate) enum Assembled {
 pub(crate) struct AssembleFault;
 
 /// Folds the events of one connection into whole messages.
-pub(crate) struct WsAssembler(MessageAssembler);
+pub(crate) struct WsAssembler {
+  inner: MessageAssembler,
+  /// Whether a non-skipped fragmented message has started and not yet ended or been abandoned.
+  in_message: bool,
+}
 
 impl WsAssembler {
   /// An assembler of messages that are at most `max_message` octets long.
   pub(crate) fn new(max_message: usize) -> Self {
-    Self(MessageAssembler::new(max_message))
+    Self {
+      inner: MessageAssembler::new(max_message),
+      in_message: false,
+    }
   }
 
   /// Takes one event, and gives the message that ends with it. Every event of the connection goes
   /// through here, since some end a message that will never be whole.
   pub(crate) fn push(&mut self, event: &Event<'_>) -> Result<Option<Assembled>, AssembleFault> {
-    match self.0.push(event) {
+    let result = self.inner.push(event);
+    match (&result, event) {
+      (Ok(None), Event::MessageStart(start)) if !start.skipped() => self.in_message = true,
+      (Ok(Some(_)) | Err(_), _)
+      | (
+        Ok(None),
+        Event::MessageEnd | Event::MessageAbandoned | Event::CloseReceived(_) | Event::Closed(_),
+      ) => self.in_message = false,
+      _ => {}
+    }
+    match result {
       Ok(Some(Message::Text(text))) => Ok(Some(Assembled::Text(WsText(text)))),
       Ok(Some(Message::Binary(_))) => Ok(Some(Assembled::Binary)),
       Ok(None) => Ok(None),
@@ -56,18 +69,20 @@ impl WsAssembler {
     }
   }
 
+  /// Whether a message is currently being assembled, including after an empty initial fragment.
+  pub(crate) const fn in_message(&self) -> bool {
+    self.in_message
+  }
+
   /// How many octets it holds of a message that is not whole yet.
-  #[cfg_attr(
-    not(feature = "assert-contracts"),
-    allow(dead_code, reason = "read by the connection's invariants")
-  )]
   pub(crate) fn in_flight(&self) -> usize {
-    self.0.buffered()
+    self.inner.buffered()
   }
 
   /// Forgets the message it holds a part of.
   pub(crate) fn reset(&mut self) {
-    self.0.reset();
+    self.inner.reset();
+    self.in_message = false;
   }
 }
 

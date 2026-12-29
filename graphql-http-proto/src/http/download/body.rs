@@ -17,6 +17,7 @@ use crate::{
     exchange::Stage,
     status::{self, Answer, Head, Status},
   },
+  response_headers::Limits,
 };
 
 /// The most octets asked for at once.
@@ -40,7 +41,8 @@ impl<A: App> Connection<A> {
   /// Answers the download of `exchange` from what the application has opened, `representation`.
   pub(super) fn answer_download(&mut self, exchange: ExchangeId, representation: &Representation) {
     let now = self.clock.unix();
-    let checked = match head::check(representation, now) {
+    let limits = Limits::of(&self.options);
+    let checked = match head::check(representation, now, limits) {
       Ok(checked) => checked,
       Err(why) => {
         self

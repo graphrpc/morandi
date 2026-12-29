@@ -30,7 +30,7 @@ impl<A: App> Connection<A> {
         let form = FormSide::new(parser, &self.options);
         exchange.body = BodySide::Form(Box::new(form));
       }
-      Err(_) => self.prepare(Err(NotWellFormed(
+      Err(_) => self.prepare(Err(NotWellFormed::unparsed(
         "the request's `Content-Type` has no boundary that can be read",
       ))),
     }

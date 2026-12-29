@@ -39,7 +39,8 @@ impl Protos {
     let h1 = H1::default_limits()
       .with_max_body_bytes(options.max_body_bytes())
       .with_max_chunk_framing_bytes(options.max_chunk_framing_bytes());
-    // Keepalive pings are scheduled by `Connection` so at most one sits unsent in `tx`.
+    // Keepalive pings and the close deadline are scheduled by `Connection`: at most one keepalive
+    // sits unsent in `tx`, and the close deadline starts once the Close frame is written.
     let ws = ConnectionConfig::new()
       .with_max_frame_payload(u64::from(options.ws_max_frame().get()))
       .with_max_message_size(u64::from(options.ws_max_message().get()))

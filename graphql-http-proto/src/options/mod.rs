@@ -51,10 +51,18 @@ const DEFAULT_DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_ABANDONED_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_SPLICE_CHUNK_MAX: NonZeroU32 = nz(4_194_304);
 
-/// The smallest input buffer that is honoured. A request head is consumed whole, so a buffer below
-/// the largest head `h1-proto` reads would never let some legal requests finish.
-const MIN_INPUT_BUFFER_MAX: NonZeroU32 = nz(16_384);
-const _: () = assert!(MIN_INPUT_BUFFER_MAX.get() as usize >= h1::MAX_HEAD_BYTES);
+/// Octets taken by the four leading empty CRLF lines `h1-proto` tolerates before a request-line
+/// (RFC 9112 §2.2).
+const LEADING_EMPTY_LINE_BYTES: usize = 8;
+
+/// The smallest input buffer that is honoured. A request head is consumed whole, and `h1-proto`
+/// retains up to four leading CRLF lines while measuring `MAX_HEAD_BYTES` behind them, so a
+/// smaller buffer would never let some legal requests finish.
+const MIN_INPUT_BUFFER_MAX: NonZeroU32 = nz(16_392);
+const _: () = assert!(
+  MIN_INPUT_BUFFER_MAX.get() as usize
+    >= h1::MAX_HEAD_BYTES.saturating_add(LEADING_EMPTY_LINE_BYTES)
+);
 
 /// Default non-simple header names satisfying the CSRF check.
 const DEFAULT_CSRF_HEADERS: &[&str] = &[
@@ -557,8 +565,11 @@ impl Options {
 
   /// Sets the transmit queue high-water mark in bytes (default 256 KiB).
   ///
-  /// No further result is queued while more than this is. The last one can pass the mark by its own
-  /// length, which [`with_response_bytes_max`](Self::with_response_bytes_max) limits.
+  /// No further result is queued while more than this is, and the last one can pass the mark by
+  /// its own length (limited by [`with_response_bytes_max`](Self::with_response_bytes_max)). Over
+  /// WebSocket, an owed `connection_ack` or Close frame does not wait for the mark. A client's own
+  /// messages can delay that client's own answers and nobody else's; raise the mark if none of
+  /// that delay is wanted.
   #[must_use]
   pub const fn with_transmit_high_water(mut self, bytes: NonZeroU32) -> Self {
     self.transmit_high_water = bytes;
@@ -567,6 +578,10 @@ impl Options {
 
   /// Sets the WebSocket feed slice size in bytes (default 16 KiB). A value above the maximum input
   /// buffer size is read as that size.
+  ///
+  /// While output is full, unread WebSocket messages held in memory are bounded to
+  /// `ws_feed_chunk + ws_max_message + 3` bytes (the extra 3 bytes account for a multi-byte UTF-8
+  /// character split across feed slices).
   #[must_use]
   pub const fn with_ws_feed_chunk(mut self, bytes: NonZeroU32) -> Self {
     self.ws_feed_chunk = bytes;
@@ -618,6 +633,9 @@ impl Options {
   }
 
   /// Sets the maximum assembled WebSocket message size in bytes (default 1 MiB).
+  ///
+  /// Together with [`with_ws_feed_chunk`](Self::with_ws_feed_chunk), this bounds unread WebSocket
+  /// messages held while output is full to `ws_feed_chunk + ws_max_message + 3` bytes.
   #[must_use]
   pub const fn with_ws_max_message(mut self, bytes: NonZeroU32) -> Self {
     self.ws_max_message = bytes;
@@ -625,7 +643,8 @@ impl Options {
   }
 
   /// Sets how long a WebSocket may be quiet before it is sent a ping (default 30 s). `None` and
-  /// zero both mean that it never is.
+  /// zero both mean that it never is. The interval has to be longer than the transport takes to
+  /// empty a full queue.
   #[must_use]
   pub const fn with_ws_keepalive(mut self, interval: Option<Duration>) -> Self {
     self.ws_keepalive = interval;
@@ -661,7 +680,9 @@ impl Options {
     self
   }
 
-  /// Sets the maximum number of mapped uploads per request (default 64).
+  /// Sets the maximum number of mapped files and mapped upload values per request (default 64).
+  /// Both the number of file keys in `map` and the total number of mapped variable paths across
+  /// all keys are bounded by `count`.
   #[must_use]
   pub const fn with_max_uploads(mut self, count: u16) -> Self {
     self.max_uploads = count;
@@ -687,6 +708,9 @@ impl Options {
 
   /// Sets how many octets of one request the driver may hold to spool and not have written, in all
   /// its files together (default 1 MiB). Nothing more of the request is read meanwhile.
+  ///
+  /// At most 73 more octets than this ceiling may be queued in one piece: that many can look like
+  /// the end of a part until the octet behind them comes.
   #[must_use]
   pub const fn with_spool_inflight_max(mut self, bytes: NonZeroU32) -> Self {
     self.spool_inflight_max = bytes;
