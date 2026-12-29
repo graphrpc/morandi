@@ -1,0 +1,44 @@
+interface Empty {
+  id: ID!
+}
+
+type R {
+  value: Int!
+  row: Int!
+  cx: Int!
+  parent: Int!
+  parents: Int!
+  args: Int!
+  shop: Int!
+  live(args: Int! = 1, cx: Int! = 2): Int! @resolve(now: true)
+  batch: Int! @resolve
+  slow: Int! @resolve(blocking: true)
+}
+
+input K @oneOf {
+  id: ID
+  name: String
+}
+
+input PresencePatch {
+  note: String @rust(presence: true)
+  fields: Int
+  given: Int
+  value: Int
+}
+
+type Option {
+  value: Int!
+}
+
+type Result {
+  ok: Boolean!
+}
+
+type Query {
+  empty: Empty
+  row: R
+  lookup(key: K!, patch: PresencePatch, note: String @rust(presence: true)): Int!
+  item: Option
+  status: Result!
+}

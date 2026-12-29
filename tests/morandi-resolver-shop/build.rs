@@ -9,5 +9,6 @@ fn main() -> Result<(), Failed> {
   graphql("schema")
     .with_calls(Calls::Blocking)
     .write("blocking")?;
+  graphql("names").write("names")?;
   Ok(())
 }

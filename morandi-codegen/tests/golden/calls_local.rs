@@ -1,11 +1,11 @@
 pub mod schema {
     const _: () = {
-        ::morandi_resolver::object!(Query = "Query");
+        ::morandi_resolver::object!(self::Query = "Query");
     };
     /// What a call lends a resolver that answers a `Query`.
-    pub type QueryCx<'c, R> = ::morandi_resolver::Cx<'c, R>;
+    pub type QueryCx<'__morandi_c, __MorandiR> = ::morandi_resolver::Cx<'__morandi_c, __MorandiR>;
     const _: () = {
-        ::morandi_resolver::arguments!(QueryOneArgs { of : "of" });
+        ::morandi_resolver::arguments!(self::QueryOneArgs { of : "of" });
     };
     /// Answers the fields of `Query` that no struct holds.
     ///
@@ -40,18 +40,18 @@ pub mod schema {
             >,
         >;
     }
-    impl Query {
+    impl self::Query {
         /// Its answers, for the table.
         #[doc(hidden)]
-        pub fn __answers<R>() -> ::morandi_resolver::ObjectAnswers<
-            R,
+        pub fn __answers<__MorandiR>() -> ::morandi_resolver::ObjectAnswers<
+            __MorandiR,
             ::morandi_resolver::Local,
         >
         where
-            R: QueryResolver,
+            __MorandiR: self::QueryResolver,
         {
             ::morandi_resolver::object::<
-                R,
+                __MorandiR,
                 ::morandi_resolver::Root,
                 ::morandi_resolver::Local,
             >(
@@ -59,9 +59,17 @@ pub mod schema {
                 [
                     (
                         "one",
-                        ::morandi_resolver::root(|shop: &R, args: &QueryOneArgs, cx| {
+                        ::morandi_resolver::root(|
+                            __morandi_resolver: &__MorandiR,
+                            __morandi_args: &self::QueryOneArgs,
+                            __morandi_cx|
+                        {
                             ::morandi_resolver::pin(
-                                <R as QueryResolver>::one(shop, args, cx.wanting()),
+                                <__MorandiR as self::QueryResolver>::one(
+                                    __morandi_resolver,
+                                    __morandi_args,
+                                    __morandi_cx.wanting(),
+                                ),
                             )
                         }),
                     ),
@@ -70,17 +78,19 @@ pub mod schema {
         }
     }
     const _: () = {
-        ::morandi_resolver::union!(KeptValue = "Kept" { One(super::schema::One) = "One" });
+        ::morandi_resolver::union!(
+            self::KeptValue = "Kept" { One(super::schema::One) = "One" }
+        );
     };
     /// What a call lends a resolver that answers a `Kept`.
-    pub type KeptCx<'c, R> = ::morandi_resolver::Cx<'c, R>;
+    pub type KeptCx<'__morandi_c, __MorandiR> = ::morandi_resolver::Cx<'__morandi_c, __MorandiR>;
     const _: () = {
-        ::morandi_resolver::object!(One = "One");
+        ::morandi_resolver::object!(self::One = "One");
     };
     /// What a call lends a resolver that answers a `One`.
-    pub type OneCx<'c, R> = ::morandi_resolver::Cx<'c, R>;
+    pub type OneCx<'__morandi_c, __MorandiR> = ::morandi_resolver::Cx<'__morandi_c, __MorandiR>;
     const _: () = {
-        ::morandi_resolver::arguments!(OneOnesArgs { first : "first" });
+        ::morandi_resolver::arguments!(self::OneOnesArgs { first : "first" });
     };
     /// Answers the fields of `One` that no struct holds.
     ///
@@ -127,40 +137,57 @@ pub mod schema {
             >,
         >;
     }
-    impl One {
+    impl self::One {
         /// Its answers, for the table.
         #[doc(hidden)]
-        pub fn __answers<R>() -> ::morandi_resolver::ObjectAnswers<
-            R,
+        pub fn __answers<__MorandiR>() -> ::morandi_resolver::ObjectAnswers<
+            __MorandiR,
             ::morandi_resolver::Local,
         >
         where
-            R: OneResolver,
+            __MorandiR: self::OneResolver,
         {
             ::morandi_resolver::object::<
-                R,
-                One,
+                __MorandiR,
+                Self,
                 ::morandi_resolver::Local,
             >(
                 "One",
                 [
-                    ("kept", ::morandi_resolver::lend(|row: &One| &row.kept)),
+                    (
+                        "kept",
+                        ::morandi_resolver::lend(|__morandi_row: &Self| &__morandi_row.kept),
+                    ),
                     (
                         "now",
-                        ::morandi_resolver::now(|shop: &R, parent: &One, _: &(), cx| {
-                            <R as OneResolver>::now(shop, parent, cx.wanting())
+                        ::morandi_resolver::now(|
+                            __morandi_resolver: &__MorandiR,
+                            __morandi_parent: &Self,
+                            _: &(),
+                            __morandi_cx|
+                        {
+                            <__MorandiR as self::OneResolver>::now(
+                                __morandi_resolver,
+                                __morandi_parent,
+                                __morandi_cx.wanting(),
+                            )
                         }),
                     ),
                     (
                         "level",
                         ::morandi_resolver::level(|
-                            shop: &R,
-                            parents: ::morandi_resolver::Level<'_, One>,
-                            args: &OneOnesArgs,
-                            cx|
+                            __morandi_resolver: &__MorandiR,
+                            __morandi_parents: ::morandi_resolver::Level<'_, Self>,
+                            __morandi_args: &self::OneOnesArgs,
+                            __morandi_cx|
                         {
                             ::morandi_resolver::pin(
-                                <R as OneResolver>::ones(shop, parents, args, cx.wanting()),
+                                <__MorandiR as self::OneResolver>::ones(
+                                    __morandi_resolver,
+                                    __morandi_parents,
+                                    __morandi_args,
+                                    __morandi_cx.wanting(),
+                                ),
                             )
                         }),
                     ),
@@ -169,15 +196,18 @@ pub mod schema {
         }
     }
 }
-/// The answers of each object of the schema, by the traits that `R` implements. More by hand can
+/// The answers of each object of the schema, by the traits that the resolver implements. More by hand can
 /// be chained to them, and `Answers` is collected of all.
-pub fn answers<R>() -> impl ::core::iter::Iterator<
-    Item = ::morandi_resolver::ObjectAnswers<R, ::morandi_resolver::Local>,
+pub fn answers<__MorandiR>() -> impl ::core::iter::Iterator<
+    Item = ::morandi_resolver::ObjectAnswers<__MorandiR, ::morandi_resolver::Local>,
 >
 where
-    R: ::morandi_resolver::Resolver + self::schema::QueryResolver
+    __MorandiR: ::morandi_resolver::Resolver + self::schema::QueryResolver
         + self::schema::OneResolver,
 {
-    [self::schema::Query::__answers::<R>(), self::schema::One::__answers::<R>()]
+    [
+        self::schema::Query::__answers::<__MorandiR>(),
+        self::schema::One::__answers::<__MorandiR>(),
+    ]
         .into_iter()
 }

@@ -753,3 +753,67 @@ fn a_type_held_beside_a_definition_is_added_by_someone() {
     assert!(output.file().is_some(), "{:#?}", output.diagnostics());
   }
 }
+
+#[test]
+fn an_absolute_path_impl_is_checked_for_collision() {
+  let analysis = analyze_all(&[("shop", "type Query { value: Int! }\n")]);
+  let relative = Adds::new("first", |def| {
+    when(
+      def,
+      "Query",
+      parse_quote!(
+        impl Query {
+          pub fn extra(&self) {}
+        }
+      ),
+    )
+  });
+  let absolute = Adds::new("second", |def| {
+    when(
+      def,
+      "Query",
+      parse_quote!(
+        impl crate::api::shop::Query {
+          pub fn extra(&self) {}
+        }
+      ),
+    )
+  });
+  let mut plan = Plan::new(&analysis);
+  plan.at(parse_quote!(crate::api));
+  let output = run_with(
+    &Base::new(stating(&[])),
+    plan,
+    &[&relative, &absolute],
+    &analysis,
+  );
+  one_report(
+    &output,
+    DiagnosticKind::NameCollision,
+    &["the plugin `second` adds `extra` to `Query`"],
+    0,
+  );
+
+  // Also check a `::crate_name::...` declared root from the tree's root module.
+  let root_absolute = Adds::at_root("second", |_| {
+    vec![parse_quote!(
+      impl ::my_crate::api::shop::Query {
+        pub fn extra(&self) {}
+      }
+    )]
+  });
+  let mut plan = Plan::new(&analysis);
+  plan.at(parse_quote!(::my_crate::api));
+  let output = run_with(
+    &Base::new(stating(&[])),
+    plan,
+    &[&relative, &root_absolute],
+    &analysis,
+  );
+  one_report(
+    &output,
+    DiagnosticKind::NameCollision,
+    &["the plugin `second` adds `extra` to `Query`"],
+    0,
+  );
+}

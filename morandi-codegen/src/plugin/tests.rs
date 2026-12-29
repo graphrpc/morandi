@@ -1241,3 +1241,107 @@ fn a_field_that_a_plugin_answers_has_the_ceiling_of_every_other() {
     "{told}"
   );
 }
+
+#[test]
+fn a_left_out_generic_field_keeps_its_bound_and_nullable_form() {
+  let analysis = one(
+    "type Page<T> { first: T!  maybe: T }\n\
+     type Query { page: Page<Int> }\n",
+  );
+  let model = analysis.model();
+  let page = def(model, "Page");
+  let field_named = |name: &str| {
+    model
+      .def(page)
+      .fields()
+      .into_iter()
+      .find(|&id| model.member(id).name() == name)
+      .expect("field")
+  };
+
+  // Leaving out `first: T!` while a plugin asks for omitted fields keeps the `Nullness` bound on
+  // `Page<T>` so `first`'s `T::NonNull` projection stays valid.
+  let plugin = LeftOut {
+    needs: true,
+    seen: Mutex::new(Vec::new()),
+  };
+  let mut plan = Plan::new(&analysis);
+  plan.leave_out(field_named("first"));
+  let output = run_with(&Owner::new(), plan, &[&plugin], &analysis);
+  let file = output.file().expect("a file");
+  assert!(file.contains("T: ::vitrina::Nullness<"), "{file}");
+  let seen = plugin.seen.into_inner().expect("no panic");
+  assert_eq!(seen, ["first T::NonNull"]);
+
+  // Leaving out `maybe: T` keeps `T` nullable rather than collapsing `Page<Int>` to `Page<i32>`.
+  let plugin = LeftOut {
+    needs: true,
+    seen: Mutex::new(Vec::new()),
+  };
+  let mut plan = Plan::new(&analysis);
+  plan.leave_out(field_named("maybe"));
+  let output = run_with(&Owner::new(), plan, &[&plugin], &analysis);
+  let file = output.file().expect("a file");
+  let compact: String = file.split_whitespace().collect();
+  assert!(
+    compact.contains("Page<::core::option::Option<::core::primitive::i32>>"),
+    "{file}"
+  );
+  assert!(file.contains("T: ::vitrina::Nullness<"), "{file}");
+  let seen = plugin.seen.into_inner().expect("no panic");
+  assert_eq!(seen, ["maybe T"]);
+}
+
+#[test]
+fn a_left_out_field_does_not_affect_physical_storage_recursion() {
+  let analysis = one(
+    "type Loop<T> { next: Loop<T>  value: T! }\n\
+     type Query { head: Loop<Int> }\n",
+  );
+  let model = analysis.model();
+  let next = model
+    .def(def(model, "Loop"))
+    .fields()
+    .into_iter()
+    .find(|&id| model.member(id).name() == "next")
+    .expect("next");
+  let plugin = LeftOut {
+    needs: true,
+    seen: Mutex::new(Vec::new()),
+  };
+  let mut plan = Plan::new(&analysis);
+  plan.leave_out(next);
+  let output = run_with(&Owner::new(), plan, &[&plugin], &analysis);
+  let file = output.file().expect("a file");
+  assert!(
+    !file.contains("::std::boxed::Box<"),
+    "omitted recursive field must not force physical boxing: {file}"
+  );
+}
+
+#[test]
+fn a_missing_left_out_field_type_reports_model_error() {
+  let analysis = one("type Query { ping: Int! }\n");
+  let model = analysis.model();
+  let ping = model
+    .def(def(model, "Query"))
+    .fields()
+    .into_iter()
+    .next()
+    .expect("ping");
+  let mut owner = Owner::new();
+  owner.rust_type = |_, _| None;
+  let plugin = LeftOut {
+    needs: true,
+    seen: Mutex::new(Vec::new()),
+  };
+  let mut plan = Plan::new(&analysis);
+  plan.leave_out(ping);
+  let output = run_with(&owner, plan, &[&plugin], &analysis);
+  assert!(output.file().is_none(), "expected model-error refusal");
+  let codes: Vec<_> = output.diagnostics().iter().map(Diagnose::code).collect();
+  assert!(
+    codes.contains(&DiagnosticKind::ModelError.code()),
+    "expected model-error, got: {codes:?}"
+  );
+}

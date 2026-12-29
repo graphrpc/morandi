@@ -219,3 +219,24 @@ fn both_contexts_answer_alike() {
   assert_eq!(*generator.heard.lock().expect("no panic"), expected);
   assert_eq!(*plugin.0.lock().expect("no panic"), expected);
 }
+
+#[test]
+fn skipping_a_one_of_keeps_its_non_null_member_layer() {
+  let analysis = analyze(&[(
+    "schema.graphqlx",
+    "input Choice @oneOf { id: ID }\ntype Query { ok: Boolean }\n",
+  )]);
+  let model = analysis.model();
+  let choice = model
+    .lookup(morandi_compiler::graphqlx::Namespace::Type, "^::app::Choice")
+    .expect("Choice");
+  let id = member_id(model, "^::app::Choice", "id");
+
+  let (normal, _) = begin(&analysis, &CodegenOptions::new());
+  let mut plan = Plan::new(&analysis);
+  plan.skip(choice);
+  let (skipped, _) = begin_run(&analysis, &CodegenOptions::new(), &plan);
+
+  assert_eq!(of(model, &normal, id), Some(Layer::Value));
+  assert_eq!(of(model, &skipped, id), Some(Layer::Value));
+}
