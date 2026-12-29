@@ -52,7 +52,7 @@ pub use graphql_http_proto::{
 };
 pub use morandi_proto::{
   self, FieldRequest, Owned, SourceField,
-  session::{FieldCx, FieldError},
+  session::{FieldCx, FieldError, SourceCx},
 };
 pub use handler::{
   Answer, AsyncHandler, AuthRequest, ConnectionId, ServerApp, ServerEvent, SourceAnswer,

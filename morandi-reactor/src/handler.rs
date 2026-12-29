@@ -12,7 +12,7 @@ use graphql_http_proto::{
 };
 use morandi_proto::{
   FieldRequest, Owned, SourceField,
-  session::{FieldCx, FieldError},
+  session::{FieldCx, FieldError, SourceCx},
 };
 
 use crate::{Download, DownloadRequest, Uploads};
@@ -111,7 +111,7 @@ pub trait AsyncHandler<A: ServerApp>: Send + Sync + 'static {
   /// A panic here is an "internal error" of the subscription, and it ends.
   fn source(
     &self,
-    cx: &mut FieldCx<'_, Bytes, A::Space, RequestContext<A>>,
+    cx: &mut SourceCx<'_, Bytes, A::Space, RequestContext<A>>,
     field: &SourceField<'_, 'static, Bytes, A::Value, Owned<Bytes>>,
   ) -> SourceAnswer<A::Value>;
 

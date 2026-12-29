@@ -39,16 +39,14 @@ pub trait Resolve<'h, S: 'h, Sp: Space, C, H: Hold<'h, S>> {
   ///
   /// Returning [`Resolution::Value`] opens the response stream immediately and queues
   /// [`SessionAction::SourceDemand`]. Returning [`Resolution::Error`] fails the subscription with
-  /// an [`Output::Failed`] result (callers carrying value-typed error `extensions` return
-  /// [`Resolution::Pending`] and deliver them via
-  /// [`Session::handle_source_opened`](super::Session::handle_source_opened)). Returning
+  /// an [`Output::Failed`] result, preserving extensions that fit the operation's limits. Returning
   /// [`Resolution::Pending`] keeps `cx.op()` and later answers through
   /// [`Session::handle_source_opened`](super::Session::handle_source_opened).
   fn source(
     &mut self,
-    cx: &mut FieldCx<'_, S, Sp, C>,
+    cx: &mut SourceCx<'_, S, Sp, C>,
     field: &SourceField<'_, 'h, S, Sp::Value, H>,
-  ) -> Resolution<()>;
+  ) -> Resolution<(), Sp::Value>;
 }
 
 /// The immediate or deferred outcome returned by [`Resolve::field`] or [`Resolve::source`].
@@ -56,9 +54,9 @@ pub trait Resolve<'h, S: 'h, Sp: Space, C, H: Hold<'h, S>> {
 #[unwrap(ref, ref_mut)]
 #[try_unwrap(ref, ref_mut)]
 #[non_exhaustive]
-pub enum Resolution<V> {
-  /// The field resolved synchronously to `V`, or the subscription source opened immediately.
-  Value(V),
+pub enum Resolution<T, V = T> {
+  /// The field resolved synchronously to `T`, or the subscription source opened immediately.
+  Value(T),
   /// The field or source opening failed synchronously.
   Error(FieldError<V>),
   /// Resolution is deferred until the driver calls back into the session.
@@ -67,7 +65,7 @@ pub enum Resolution<V> {
   Pending,
 }
 
-impl<V: fmt::Debug> fmt::Debug for Resolution<V> {
+impl<T: fmt::Debug, V> fmt::Debug for Resolution<T, V> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match self {
       Self::Value(value) => f.debug_tuple("Value").field(value).finish(),
@@ -77,14 +75,13 @@ impl<V: fmt::Debug> fmt::Debug for Resolution<V> {
   }
 }
 
-/// Per-call context lent to [`Resolve::field`] and [`Resolve::source`].
+/// Per-call context lent to [`Resolve::field`].
 ///
-/// Carries the operation's [`OpId`], its [`ResolveToken`] (for field resolutions), the per-op
+/// Carries the operation's [`OpId`], its [`ResolveToken`], the per-op
 /// driver context `C`, mutable access to the operation's application [`Space`], and read access to
 /// its coerced variable table.
 pub struct FieldCx<'c, S, Sp: Space, C> {
-  op: OpId,
-  token: Option<ResolveToken>,
+  token: ResolveToken,
   context: &'c C,
   space: &'c mut Sp,
   variables: &'c Coerced<Sp::Value>,
@@ -94,32 +91,13 @@ pub struct FieldCx<'c, S, Sp: Space, C> {
 impl<'c, S, Sp: Space, C> FieldCx<'c, S, Sp, C> {
   #[inline]
   pub(crate) fn for_field(
-    op: OpId,
     token: ResolveToken,
     context: &'c C,
     space: &'c mut Sp,
     variables: &'c Coerced<Sp::Value>,
   ) -> Self {
     Self {
-      op,
-      token: Some(token),
-      context,
-      space,
-      variables,
-      _source: PhantomData,
-    }
-  }
-
-  #[inline]
-  pub(crate) fn for_source(
-    op: OpId,
-    context: &'c C,
-    space: &'c mut Sp,
-    variables: &'c Coerced<Sp::Value>,
-  ) -> Self {
-    Self {
-      op,
-      token: None,
+      token,
       context,
       space,
       variables,
@@ -130,29 +108,12 @@ impl<'c, S, Sp: Space, C> FieldCx<'c, S, Sp, C> {
   /// Returns the operation's [`OpId`].
   #[inline]
   pub const fn op(&self) -> OpId {
-    self.op
+    self.token.op()
   }
 
   /// Returns the [`ResolveToken`] for answering a deferred field asynchronously.
-  ///
-  /// # Panics
-  ///
-  /// When called inside [`Resolve::source`], where no field request id exists; source openings are
-  /// answered through [`Session::handle_source_opened`](super::Session::handle_source_opened)
-  /// using [`op`](Self::op).
   #[inline]
   pub const fn token(&self) -> ResolveToken {
-    match self.token {
-      Some(token) => token,
-      None => panic!(
-        "FieldCx::token() is only available in Resolve::field; use FieldCx::op() in Resolve::source"
-      ),
-    }
-  }
-
-  /// Returns the field's [`ResolveToken`], or `None` when called inside [`Resolve::source`].
-  #[inline]
-  pub const fn try_token(&self) -> Option<ResolveToken> {
     self.token
   }
 
@@ -179,8 +140,76 @@ impl<'c, S, Sp: Space, C> FieldCx<'c, S, Sp, C> {
 impl<S, Sp: Space, C> fmt::Debug for FieldCx<'_, S, Sp, C> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     f.debug_struct("FieldCx")
-      .field("op", &self.op)
+      .field("op", &self.op())
       .field("token", &self.token)
+      .finish_non_exhaustive()
+  }
+}
+
+/// Per-call context lent to [`Resolve::source`].
+///
+/// A source opening is answered using its [`OpId`]; it has no field token.
+///
+/// ```compile_fail,E0599
+/// use morandi_proto::session::{SourceCx, Space};
+/// fn token<S, Sp: Space, C>(cx: &SourceCx<'_, S, Sp, C>) {
+///     let _ = cx.token();
+/// }
+/// ```
+pub struct SourceCx<'c, S, Sp: Space, C> {
+  op: OpId,
+  context: &'c C,
+  space: &'c mut Sp,
+  variables: &'c Coerced<Sp::Value>,
+  _source: PhantomData<fn() -> S>,
+}
+
+impl<'c, S, Sp: Space, C> SourceCx<'c, S, Sp, C> {
+  #[inline]
+  pub(crate) fn new(
+    op: OpId,
+    context: &'c C,
+    space: &'c mut Sp,
+    variables: &'c Coerced<Sp::Value>,
+  ) -> Self {
+    Self {
+      op,
+      context,
+      space,
+      variables,
+      _source: PhantomData,
+    }
+  }
+
+  /// Returns the operation's [`OpId`].
+  #[inline]
+  pub const fn op(&self) -> OpId {
+    self.op
+  }
+
+  /// Returns the per-operation context.
+  #[inline]
+  pub const fn context(&self) -> &'c C {
+    self.context
+  }
+
+  /// Returns the operation's application space.
+  #[inline]
+  pub const fn space(&mut self) -> &mut Sp {
+    self.space
+  }
+
+  /// Returns the operation's coerced variable map.
+  #[inline]
+  pub const fn variables(&self) -> &'c Coerced<Sp::Value> {
+    self.variables
+  }
+}
+
+impl<S, Sp: Space, C> fmt::Debug for SourceCx<'_, S, Sp, C> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("SourceCx")
+      .field("op", &self.op)
       .finish_non_exhaustive()
   }
 }

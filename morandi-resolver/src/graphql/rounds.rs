@@ -12,7 +12,7 @@ use std::{
 use morandi_proto::{
   Extensions, FieldRequest, Limits, Owned, SourceField,
   coerce::Coerced,
-  session::{FieldCx, FieldError, Resolution, Resolve, ResolveToken, Space},
+  session::{FieldCx, FieldError, Resolution, Resolve, ResolveToken, SourceCx, Space},
 };
 
 use super::{
@@ -313,9 +313,9 @@ where
 
   fn source(
     &mut self,
-    _: &mut FieldCx<'_, S, Sp, C>,
+    _: &mut SourceCx<'_, S, Sp, C>,
     _: &SourceField<'_, 'static, S, Datum<K>, Owned<S>>,
-  ) -> Resolution<()> {
+  ) -> Resolution<(), Datum<K>> {
     // No table with a subscription agrees with its schema, so nobody is asked for one.
     Resolution::Error(FieldError::new("internal error"))
   }

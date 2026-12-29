@@ -29,7 +29,8 @@ use crate::{
 
 pub use request::{OpRequest, OpenRefusal, OperationKind, OperationKinds, SessionLimits};
 pub use resolve::{
-  Failed, FieldCx, FieldError, Flow, Next, Output, Resolution, Resolve, SessionAction, SourceEnd,
+  Failed, FieldCx, FieldError, Flow, Next, Output, Resolution, Resolve, SessionAction, SourceCx,
+  SourceEnd,
 };
 pub use slots::{OpId, ReserveRefusal, ResolveToken};
 pub use space::{OpSpace, Space};
@@ -143,6 +144,37 @@ where
   queued_abandoned: u32,
   /// Whether it has left a field pending since its last [`SessionAction::RoundOver`].
   owes_round: bool,
+}
+
+fn apply_source_open<S: AsRef<[u8]> + 'static, Sp: Space, C>(
+  active: &mut ActiveOp<S, Sp, C>,
+  op: OpId,
+  actions: &mut VecDeque<SessionAction>,
+  result: Result<(), FieldError<Sp::Value>>,
+) where
+  Sp::Value: Clone,
+{
+  match result {
+    Ok(()) => {
+      let opened = active.executor.handle_source_stream();
+      debug_assert!(opened, "Creating subscription must transition to Streaming");
+      active.state = OpState::Streaming {
+        pending_end: None,
+        demand_queued: true,
+      };
+      actions.push_back(SessionAction::SourceDemand(op));
+    }
+    Err(err) => {
+      let (msg, ext) = err.into_parts();
+      let errors = request_error_from_message(active.executor.limits(), &msg, ext);
+      let _ = active.executor.unsubscribe();
+      active.space.clear_variables();
+      active.state = OpState::PendingFailed {
+        errors: Box::new(errors),
+        source_opened: false,
+      };
+    }
+  }
 }
 
 /// Per-slot state kept in lockstep with [`slots::Slots`], indexed by [`OpId::index`].
@@ -728,27 +760,7 @@ where
     if !matches!(active.state, OpState::AwaitingSourceOpen) {
       return;
     }
-    match result {
-      Ok(()) => {
-        let opened = active.executor.handle_source_stream();
-        debug_assert!(opened, "Creating subscription must transition to Streaming");
-        active.state = OpState::Streaming {
-          pending_end: None,
-          demand_queued: true,
-        };
-        self.actions.push_back(SessionAction::SourceDemand(op));
-      }
-      Err(err) => {
-        let (msg, ext) = err.into_parts();
-        let error_result = request_error_from_message(active.executor.limits(), &msg, ext);
-        let _ = active.executor.unsubscribe();
-        active.space.clear_variables();
-        active.state = OpState::PendingFailed {
-          errors: Box::new(error_result),
-          source_opened: false,
-        };
-      }
-    }
+    apply_source_open(active, op, &mut self.actions, result);
   }
 
   /// Supplies one source event for an open subscription `op` in response to
@@ -965,30 +977,13 @@ where
               break;
             };
             let (app_space, vars) = active.space.split_mut();
-            let mut cx = FieldCx::for_source(op, &active.context, app_space, vars);
+            let mut cx = SourceCx::new(op, &active.context, app_space, vars);
             resolver.source(&mut cx, &source_field)
           };
           lent += 1;
           match res {
-            Resolution::Value(()) => {
-              let opened = active.executor.handle_source_stream();
-              debug_assert!(opened, "Creating subscription must transition to Streaming");
-              active.state = OpState::Streaming {
-                pending_end: None,
-                demand_queued: true,
-              };
-              self.actions.push_back(SessionAction::SourceDemand(op));
-            }
-            Resolution::Error(err) => {
-              let (msg, _ext) = err.into_parts();
-              let result = request_error_from_message(active.executor.limits(), &msg, None);
-              let _ = active.executor.unsubscribe();
-              active.space.clear_variables();
-              active.state = OpState::PendingFailed {
-                errors: Box::new(result),
-                source_opened: false,
-              };
-            }
+            Resolution::Value(()) => apply_source_open(active, op, &mut self.actions, Ok(())),
+            Resolution::Error(err) => apply_source_open(active, op, &mut self.actions, Err(err)),
             Resolution::Pending => {
               active.executor.retire_source_offer();
               active.state = OpState::AwaitingSourceOpen;
@@ -1013,7 +1008,7 @@ where
                 .token(op, req_id)
                 .expect("open operation mints resolve token");
               let (app_space, vars) = active.space.split_mut();
-              let mut cx = FieldCx::for_field(op, token, &active.context, app_space, vars);
+              let mut cx = FieldCx::for_field(token, &active.context, app_space, vars);
               let res = resolver.field(&mut cx, &field_req);
               Some((req_id, res))
             }

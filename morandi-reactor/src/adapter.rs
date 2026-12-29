@@ -18,7 +18,7 @@ use graphql_http_proto::{
 };
 use morandi_proto::{
   FieldRequest, Owned, SourceField,
-  session::{FieldCx, FieldError, OpId, Resolution, Resolve, ResolveToken, SourceEnd},
+  session::{FieldCx, FieldError, OpId, Resolution, Resolve, ResolveToken, SourceCx, SourceEnd},
 };
 
 use crate::{
@@ -87,14 +87,10 @@ struct Tasks<R: RuntimeLite> {
 }
 
 /// The source of a subscription, until it has ended.
-enum Source<R: RuntimeLite> {
-  /// It did not open, and the machine has not been told.
-  Failed,
-  Runs {
-    /// Asks for one item.
-    demand: mpsc::Sender<()>,
-    _task: Task<R>,
-  },
+struct Source<R: RuntimeLite> {
+  /// Asks for one item.
+  demand: mpsc::Sender<()>,
+  _task: Task<R>,
 }
 
 impl<R: RuntimeLite> Default for Tasks<R> {
@@ -167,6 +163,13 @@ where
   /// Answers the machine from here, by way of the channel.
   fn answer(&self, done: Done<A>) {
     send(&self.answering, done);
+  }
+
+  fn keep_source(&mut self, op: OpId, demand: mpsc::Sender<()>, task: Task<R>) {
+    self.ops.entry(op).or_default().source = Some(Source {
+      demand,
+      _task: task,
+    });
   }
 
   /// Asks the application who sent the request of `ticket`. The question goes to the task by value,
@@ -338,6 +341,7 @@ async fn pull<A: App>(
 }
 
 type Cx<'c, A> = FieldCx<'c, Bytes, <A as App>::Space, RequestContext<A>>;
+type SourceContext<'c, A> = SourceCx<'c, Bytes, <A as App>::Space, RequestContext<A>>;
 
 impl<A, H, R> Resolve<'static, Bytes, A::Space, RequestContext<A>, Owned<Bytes>>
   for Adapter<A, H, R>
@@ -379,13 +383,9 @@ where
 
   fn source(
     &mut self,
-    cx: &mut Cx<'_, A>,
+    cx: &mut SourceContext<'_, A>,
     field: &SourceField<'_, 'static, Bytes, A::Value, Owned<Bytes>>,
-  ) -> Resolution<()> {
-    let op = cx.op();
-    let answering = self.answering.clone();
-    // One demand is out at a time, and a channel holds one for each of its senders.
-    let (demand, demands) = mpsc::channel(0);
+  ) -> Resolution<(), A::Value> {
     // As in `field`.
     let handler = &self.handler;
     let answer = match catch_unwind(AssertUnwindSafe(|| handler.source(cx, field))) {
@@ -395,20 +395,22 @@ where
         SourceAnswer::Now(Err(internal()))
       }
     };
-    let (task, resolution) = match answer {
+    match answer {
       SourceAnswer::Now(Ok(events)) => {
+        let op = cx.op();
+        let answering = self.answering.clone();
+        // One demand is out at a time, and a channel holds one for each of its senders.
+        let (demand, demands) = mpsc::channel(0);
         let events = Guarded::new(events);
         let task = Task::spawn(pull(op, events, demands, answering));
-        (task, Resolution::Value(()))
+        self.keep_source(op, demand, task);
+        Resolution::Value(())
       }
-      SourceAnswer::Now(Err(error)) => {
-        // An error with extensions of the application's own type cannot be returned from here.
-        let answer = Err(error);
-        self.ops.entry(op).or_default().source = Some(Source::Failed);
-        self.answer(Done::SourceOpened { op, answer });
-        return Resolution::Pending;
-      }
+      SourceAnswer::Now(Err(error)) => Resolution::Error(error),
       SourceAnswer::Later(opening) => {
+        let op = cx.op();
+        let answering = self.answering.clone();
+        let (demand, demands) = mpsc::channel(0);
         let opening = Guarded::new(opening);
         let task = Task::spawn(async move {
           match caught(opening).await.unwrap_or_else(|| Err(internal())) {
@@ -423,14 +425,10 @@ where
             }
           }
         });
-        (task, Resolution::Pending)
+        self.keep_source(op, demand, task);
+        Resolution::Pending
       }
-    };
-    self.ops.entry(op).or_default().source = Some(Source::Runs {
-      demand,
-      _task: task,
-    });
-    resolution
+    }
   }
 }
 
@@ -465,7 +463,7 @@ where
           .ops
           .get_mut(&op)
           .and_then(|tasks| tasks.source.as_mut());
-        if let Some(Source::Runs { demand, .. }) = source {
+        if let Some(Source { demand, .. }) = source {
           // A task that is gone has sent the end of its source.
           let _ = demand.try_send(());
         }
