@@ -86,7 +86,7 @@ const MAX_TEXT_BYTES: u32 = 1 << 26;
 /// of their definitions, so the text can be far larger than its source:
 /// [`with_max_text_bytes`](Self::with_max_text_bytes) bounds it, with the same answer.
 /// [`with_max_nesting_depth`](Self::with_max_nesting_depth) bounds how deeply brackets may nest
-/// when a default literal is parsed again, with the same answer.
+/// inside a default as it is written, with the same answer.
 ///
 /// # What is refused
 ///
@@ -117,7 +117,7 @@ pub struct Lowering<F = fn(Member<'_>) -> bool> {
   max_rows: u32,
   /// The most octets of text it writes.
   max_text_bytes: u32,
-  /// The most simultaneously open brackets admitted when re-parsing a default literal.
+  /// The most simultaneously open brackets admitted inside a default as it is written.
   max_nesting_depth: usize,
 }
 
@@ -206,11 +206,12 @@ impl<F: Fn(Member<'_>) -> bool> Lowering<F> {
     self
   }
 
-  /// The most simultaneously open brackets admitted inside a default literal when it is re-parsed
-  /// (a custom scalar's, or one whose written type names a type parameter), excluding any enclosing
-  /// definition: `[[1]]` uses 2, `[1]` uses 1, and a scalar uses 0. Defaults to the parser's own
-  /// default (24). Raise this to match when the analysis itself was parsed under a wider nesting
-  /// ceiling.
+  /// The most simultaneously open brackets admitted inside a default as it is written, excluding
+  /// any enclosing definition or argument list: `[[1]]` uses 2, `[1]` uses 1, and a scalar uses 0.
+  /// This bounds both defaults built from nested constants or lowering wrappers (such as input
+  /// unions and maps) and open or custom-scalar defaults that are re-parsed. Defaults to the
+  /// parser's own default (24). Raise this when defaults nest deeper (for example, when the
+  /// analysis itself was parsed under a wider nesting ceiling).
   #[inline]
   #[must_use]
   pub fn with_max_nesting_depth(mut self, max: usize) -> Self {
@@ -233,14 +234,13 @@ impl<F: Fn(Member<'_>) -> bool> Lowering<F> {
   /// type parameter.
   pub fn lower<'a>(&self, analysis: &'a Analysis) -> Result<Lowered<'a>, Diagnostics> {
     let mut lowered = self.build_named(analysis)?;
-    let Text { sdl, marks } = text::write(
+    let text = text::write(
       &lowered,
       self.max_text_bytes,
       self.max_nesting_depth,
       analysis.ceiling(),
     )?;
-    lowered.sdl = sdl;
-    lowered.marks = marks;
+    lowered.apply_text(text);
     Ok(lowered)
   }
 
@@ -251,14 +251,13 @@ impl<F: Fn(Member<'_>) -> bool> Lowering<F> {
     analysis: &'a Analysis,
   ) -> Result<(Lowered<'a>, text::Work), Diagnostics> {
     let mut lowered = self.build_named(analysis)?;
-    let (Text { sdl, marks }, work) = text::write_counted(
+    let (text, work) = text::write_counted(
       &lowered,
       self.max_text_bytes,
       self.max_nesting_depth,
       analysis.ceiling(),
     )?;
-    lowered.sdl = sdl;
-    lowered.marks = marks;
+    lowered.apply_text(text);
     Ok((lowered, work))
   }
 
@@ -280,6 +279,8 @@ impl<F: Fn(Member<'_>) -> bool> Lowering<F> {
       marks: Vec::new(),
       #[cfg(feature = "graphql")]
       ceiling: analysis.ceiling(),
+      #[cfg(feature = "graphql")]
+      max_nesting_depth: 0,
     })
   }
 
@@ -362,6 +363,9 @@ pub struct Lowered<'a> {
   /// How many reports a list keeps, as the analysis does.
   #[cfg(feature = "graphql")]
   ceiling: usize,
+  /// Greatest number of simultaneously open brackets (`{`, `(`, `[`) emitted in `sdl`.
+  #[cfg(feature = "graphql")]
+  max_nesting_depth: usize,
 }
 
 impl Lowered<'_> {
@@ -469,6 +473,18 @@ impl Lowered<'_> {
       ty: row,
       side: Side::Output,
     })
+  }
+
+  /// Stores the written SDL, source marks, and emitted bracket depth on `self`.
+  fn apply_text(&mut self, text: Text) {
+    self.sdl = text.sdl;
+    self.marks = text.marks;
+    #[cfg(feature = "graphql")]
+    {
+      self.max_nesting_depth = text.max_depth;
+    }
+    #[cfg(not(feature = "graphql"))]
+    let _ = text.max_depth;
   }
 
   /// The type of `row`.
@@ -841,21 +857,7 @@ fn member_key(
             if let Some(scalar) = written_scalar(model, part) {
               push_words(&mut key, scalar, most, capitalize)?;
             } else if let Some(cache) = cache.as_deref_mut() {
-              let KeyCache {
-                syms,
-                #[cfg(test)]
-                scanned_bytes,
-                ..
-              } = cache;
-              let normalized = syms.entry(sym).or_insert_with(|| {
-                let raw = model.name(sym);
-                #[cfg(test)]
-                {
-                  *scanned_bytes = scanned_bytes.saturating_add(raw.len() as u64);
-                }
-                normalize_words(raw, most)
-              });
-              let segment = normalized.as_ref().map_err(|&why: &NoKey| why)?;
+              let segment = normalized_sym(model, sym, most, cache)?;
               push_normalized(&mut key, segment, most)?;
             } else {
               push_words(&mut key, model.name(sym), most, capitalize)?;
@@ -883,6 +885,31 @@ fn member_key(
   } else {
     Err(NoKey::NoName)
   }
+}
+
+/// Returns the cached PascalCase normalized key segment for `sym` (capped at `most` octets),
+/// scanning its source text at most once across a lowering.
+fn normalized_sym<'c>(
+  model: &Model,
+  sym: Sym,
+  most: usize,
+  cache: &'c mut KeyCache,
+) -> Result<&'c str, NoKey> {
+  let KeyCache {
+    syms,
+    #[cfg(test)]
+    scanned_bytes,
+    ..
+  } = cache;
+  let normalized = syms.entry(sym).or_insert_with(|| {
+    let raw = model.name(sym);
+    #[cfg(test)]
+    {
+      *scanned_bytes = scanned_bytes.saturating_add(raw.len() as u64);
+    }
+    normalize_words(raw, most)
+  });
+  normalized.as_deref().map_err(|&why: &NoKey| why)
 }
 
 /// Returns the cached PascalCase normalized key segment for closed type `target` (capped at
@@ -943,8 +970,8 @@ fn build_row_segment(
         .ok_or(NoKey::NoName)?
         .as_deref()
         .map_err(|&why: &NoKey| why)?;
-      push_row_part(&mut out, child, arg.non_null, most)?;
-      push_row_part(&mut out, "List", false, most)?;
+      push_row_part(&mut out, child, most)?;
+      push_row_part(&mut out, "List", most)?;
     }
     Head::Def(def) => {
       let of = model.def(def);
@@ -954,12 +981,8 @@ fn build_row_segment(
       {
         push_words(&mut out, scalar, most, true)?;
       } else {
-        let raw = of.name();
-        #[cfg(test)]
-        {
-          cache.scanned_bytes = cache.scanned_bytes.saturating_add(raw.len() as u64);
-        }
-        push_words(&mut out, raw, most, true)?;
+        let segment = normalized_sym(model, of.sym(), most, cache)?;
+        push_row_part(&mut out, segment, most)?;
       }
       for arg in args {
         let child = cache
@@ -968,25 +991,19 @@ fn build_row_segment(
           .ok_or(NoKey::NoName)?
           .as_deref()
           .map_err(|&why: &NoKey| why)?;
-        push_row_part(&mut out, child, arg.non_null, most)?;
+        push_row_part(&mut out, child, most)?;
       }
     }
   }
   Ok(out)
 }
 
-/// Appends a normalized row part and optional `"NonNull"` suffix to `out`, stopping if `out`
-/// would exceed `most` octets.
-fn push_row_part(out: &mut String, part: &str, non_null: bool, most: usize) -> Result<(), NoKey> {
-  let extra = if non_null { "NonNull".len() } else { 0 };
-  let added = part.len().saturating_add(extra);
-  if out.len().saturating_add(added) > most {
+/// Appends a normalized row part to `out`, stopping if `out` would exceed `most` octets.
+fn push_row_part(out: &mut String, part: &str, most: usize) -> Result<(), NoKey> {
+  if out.len().saturating_add(part.len()) > most {
     return Err(NoKey::TooLong);
   }
   out.push_str(part);
-  if non_null {
-    out.push_str("NonNull");
-  }
   Ok(())
 }
 

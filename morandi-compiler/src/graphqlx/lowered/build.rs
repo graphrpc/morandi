@@ -3,6 +3,7 @@
 
 use std::{collections::BTreeSet, format};
 
+use morandi_lexer::limits::SyntacticLimits;
 use morandi_parser::graphql::{
   error::{GraphqlError, GraphqlErrors},
   syntactic::{self, type_system_document},
@@ -36,21 +37,25 @@ struct Said {
 
 impl Lowered<'_> {
   /// The schema, built of [`sdl`](Self::sdl) by the one builder there is,
-  /// [`Schema::build`](crate::schema::Schema::build). `Err` with what GraphQL refuses, each under
-  /// the schema builder's code and at the GraphQLx source, once for a place and a code; a text that
-  /// does not parse, which is a fault of the lowering, is an
+  /// [`Schema::build`](crate::schema::Schema::build). It parses [`sdl`](Self::sdl) with the
+  /// greatest bracket nesting depth that lowering emitted. `Err` with what GraphQL refuses, each
+  /// under the schema builder's code and at the GraphQLx source, once for a place and a code; a
+  /// text that does not parse, which is a fault of the lowering, is an
   /// [`UnsupportedInGraphql`](crate::graphqlx::DiagnosticKind::UnsupportedInGraphql).
   #[cfg_attr(docsrs, doc(cfg(feature = "graphql")))]
   pub fn schema(&self) -> Result<Schema, Diagnostics> {
-    let document = syntactic::parse::<str, _>(type_system_document, self.sdl()).map_err(
-      |errors: GraphqlErrors<&str>| {
-        self.unreadable(
-          errors
-            .first()
-            .map_or(0, |error: &GraphqlError<&str>| error.span().start()),
-        )
-      },
-    )?;
+    let document = syntactic::parse_with::<str, _>(
+      type_system_document,
+      self.sdl(),
+      SyntacticLimits::with_max_nesting_depth(self.max_nesting_depth),
+    )
+    .map_err(|errors: GraphqlErrors<&str>| {
+      self.unreadable(
+        errors
+          .first()
+          .map_or(0, |error: &GraphqlError<&str>| error.span().start()),
+      )
+    })?;
     Schema::build(&document).map_err(|errors: SchemaErrors| self.refused(&errors))
   }
 

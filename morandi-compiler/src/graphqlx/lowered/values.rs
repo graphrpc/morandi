@@ -25,6 +25,7 @@ use core::{
   slice,
 };
 use std::{
+  borrow::Cow,
   collections::{BTreeMap, BTreeSet},
   format,
   string::String,
@@ -57,7 +58,6 @@ use crate::{
       Collection, DefKind, IntPrimitive, Literal, Member, Model, NamedTy, ObjectEntry, Primitive,
       TyKind, Value, ValueKind, VariantValue,
     },
-    raw::Radix,
   },
   kernel::escape::escape,
 };
@@ -103,6 +103,27 @@ impl NameCounter {
   }
 }
 
+/// Counts numeric literal bytes scanned while normalizing or comparing open defaults in tests;
+/// empty outside them.
+#[derive(Default)]
+struct ScanCounter {
+  /// Number of bytes scanned so far.
+  #[cfg(test)]
+  bytes: u64,
+}
+
+impl ScanCounter {
+  /// Records `len` scanned bytes in tests.
+  fn record(&mut self, len: usize) {
+    #[cfg(test)]
+    {
+      self.bytes = self.bytes.saturating_add(len as u64);
+    }
+    #[cfg(not(test))]
+    let _ = len;
+  }
+}
+
 /// An input field or an enum value with its name, kept sorted by name inside each definition.
 #[derive(Clone, Copy)]
 struct NamedMember<'a> {
@@ -115,8 +136,14 @@ struct NamedMember<'a> {
 /// What a custom-scalar literal kept as written renders to, cached once per shared literal table
 /// row so copies across converted objects or repeated constants never re-parse the source text.
 enum CachedLiteral {
-  /// The rendered GraphQL literal text, bounded by the writer's `max_text_bytes`.
-  Text(String),
+  /// The rendered GraphQL literal text, bounded by the writer's `max_text_bytes`, and its own
+  /// greatest bracket nesting depth.
+  Text {
+    /// Rendered GraphQL literal text.
+    text: String,
+    /// Greatest number of simultaneously open brackets inside `text`.
+    depth: usize,
+  },
   /// The literal's own rendered text exceeds the writer's `max_text_bytes`.
   Full,
   /// The literal nests deeper than `max_nesting_depth` admits.
@@ -125,13 +152,22 @@ enum CachedLiteral {
   Spelling,
 }
 
+/// A closed default already emitted into `Writer::text`, together with its internal bracket depth.
+#[derive(Clone)]
+struct WrittenDefault {
+  /// Byte range of the default value inside `Writer::text`.
+  range: Range<usize>,
+  /// Greatest number of simultaneously open brackets inside the default value itself.
+  depth: usize,
+}
+
 /// What a writer remembers of the defaults it met.
 #[derive(Default)]
 pub(super) struct Defaults<'a> {
   /// Where the text of each default whose type names no type parameter stands, since the next
   /// instantiation has the same; and `None` for each default that was refused, whatever its type:
   /// it is refused once.
-  written: BTreeMap<ValueId, Option<Range<usize>>>,
+  written: BTreeMap<ValueId, Option<WrittenDefault>>,
   /// What each other default was read as (or why reading failed). Its text is each
   /// instantiation's own, and is not remembered.
   read: BTreeMap<ValueId, Result<Vec<Node<'a>>, UnreadLiteral>>,
@@ -149,6 +185,9 @@ pub(super) struct Defaults<'a> {
   /// Open default literals parsed by `read`.
   #[cfg(test)]
   pub(super) open_parses: u64,
+  /// Numeric literal bytes scanned while normalizing or comparing open numeric defaults.
+  #[cfg(test)]
+  pub(super) number_scan_bytes: u64,
 }
 
 /// Why a default was not written.
@@ -215,7 +254,7 @@ enum Takes {
   /// A value of the enum.
   Enum(DefId),
   /// The fields of an input object.
-  Object,
+  Object(DefId),
   /// Any literal, as it is written: a custom scalar's.
   Literal,
   /// A set.
@@ -232,7 +271,7 @@ fn takes(model: &Model, def: DefId) -> Takes {
   let builtins = model.builtins();
   match of.kind() {
     DefKind::Enum => Takes::Enum(def),
-    DefKind::InputObject => Takes::Object,
+    DefKind::InputObject => Takes::Object(def),
     DefKind::Scalar => match of.intrinsic() {
       Some(Primitive::Bool) => Takes::Bool,
       Some(Primitive::Char) => Takes::Text,
@@ -277,16 +316,42 @@ struct Field<'a> {
   at: usize,
 }
 
+/// A decimal integer literal normalized once when its node tree is built.
+struct CachedInt<'a> {
+  /// The source spelling, kept for custom scalars where GraphQL's own spelling rules apply.
+  raw: &'a str,
+  /// Whether `raw` has GraphQL's own number spelling (no `_` and no leading zeros).
+  graphql_spelling: bool,
+  /// Whether `raw` carries a leading `-`.
+  negative: bool,
+  /// Normalized non-zero decimal digits (no `-`, `_`, or leading `0`), or empty for zero.
+  digits: Cow<'a, str>,
+  /// Value as a single byte (`0..=255`), when it fits.
+  byte: Option<u8>,
+  /// Value parsed as `f64` and `f32`, computed once for float positions.
+  float: Option<number::Float>,
+}
+
+/// A decimal float literal normalized once when its node tree is built.
+struct CachedFloat<'a> {
+  /// The source spelling, kept for custom scalars where GraphQL's own spelling rules apply.
+  raw: &'a str,
+  /// Whether `raw` has GraphQL's own number spelling (no `_` and no leading zeros).
+  graphql_spelling: bool,
+  /// Value parsed as `f64` and `f32`, computed once.
+  parsed: Option<number::Float>,
+}
+
 /// What a part of a literal is.
 enum NodeKind<'a> {
   /// `null`.
   Null,
   /// `true` or `false`.
   Bool(bool),
-  /// An integer in decimal with no suffix, as it is spelled.
-  Int(&'a str),
-  /// A float in decimal with no suffix, as it is spelled.
-  Float(&'a str),
+  /// An integer in decimal with no suffix, normalized once on parse.
+  Int(CachedInt<'a>),
+  /// A float in decimal with no suffix, normalized once on parse.
+  Float(CachedFloat<'a>),
   /// The value of a string.
   String(String),
   /// A name.
@@ -357,7 +422,11 @@ impl<S> Report<GraphqlxError<S>> for DepthSink {
 /// synthetic enclosing input-object brace, by the parser that read it first. One definition of one
 /// field with a default and no directive is what proves that the text is one value and nothing
 /// else.
-fn read(text: &str, max_nesting_depth: usize) -> Result<Vec<Node<'_>>, UnreadLiteral> {
+fn read<'a>(
+  text: &'a str,
+  max_nesting_depth: usize,
+  scans: &mut ScanCounter,
+) -> Result<Vec<Node<'a>>, UnreadLiteral> {
   let probe = format!("{BEFORE}{text} }}");
   let mut sink = DepthSink::default();
   let document: TypeSystemDocument<&str> = Syntactic::with_limits(
@@ -373,11 +442,15 @@ fn read(text: &str, max_nesting_depth: usize) -> Result<Vec<Node<'_>>, UnreadLit
   })?
   .into_components()
   .document;
-  nodes_of(text, &document).ok_or(UnreadLiteral::Spelling)
+  nodes_of(text, &document, scans).ok_or(UnreadLiteral::Spelling)
 }
 
 /// Walks the single default value in `document`, slicing spellings back out of `text`.
-fn nodes_of<'a>(text: &'a str, document: &TypeSystemDocument<&str>) -> Option<Vec<Node<'a>>> {
+fn nodes_of<'a>(
+  text: &'a str,
+  document: &TypeSystemDocument<&str>,
+  scans: &mut ScanCounter,
+) -> Option<Vec<Node<'a>>> {
   let [TypeSystemItem::Definition(described)] = document.definitions() else {
     return None;
   };
@@ -407,13 +480,17 @@ fn nodes_of<'a>(text: &'a str, document: &TypeSystemDocument<&str>) -> Option<Ve
       ConstInputValue::Boolean(boolean) => NodeKind::Bool(boolean.value()),
       ConstInputValue::Int(int) => match int.source() {
         LitInt::Decimal(_) if int.source().suffix().is_none() => {
-          NodeKind::Int(spelled(text, value.as_span())?)
+          let raw = spelled(text, value.as_span())?;
+          scans.record(raw.len());
+          NodeKind::Int(parse_cached_int(raw)?)
         }
         LitInt::Decimal(_) | LitInt::Hex(_) | LitInt::Binary(_) | LitInt::Octal(_) => return None,
       },
       ConstInputValue::Float(float) => match float.source() {
         LitFloat::Decimal(_) if float.source().suffix().is_none() => {
-          NodeKind::Float(spelled(text, value.as_span())?)
+          let raw = spelled(text, value.as_span())?;
+          scans.record(raw.len());
+          NodeKind::Float(parse_cached_float(raw))
         }
         LitFloat::Decimal(_) | LitFloat::Hex(_) => return None,
       },
@@ -480,23 +557,95 @@ fn is_graphql_number(text: &str) -> bool {
   !digits.contains(&b'_') && !matches!(digits, [b'0', b'0'..=b'9', ..])
 }
 
-/// Parses a decimal GraphQLx integer spelling into a single byte (`0..=255`).
-fn decimal_byte(text: &str) -> Option<u8> {
-  let scanned = number::scan(text.as_bytes(), Radix::Decimal)?;
-  if scanned.significant == 0 {
-    return Some(0);
-  }
-  if scanned.negative || scanned.significant > 3 {
-    return None;
-  }
-  let mut value: u16 = 0;
-  for byte in text.trim_start_matches(['-', '_', '0']).bytes() {
+/// Normalizes a decimal GraphQLx integer literal in a single pass so subsequent comparisons and
+/// emissions never re-scan leading zeros or underscores.
+fn parse_cached_int(raw: &str) -> Option<CachedInt<'_>> {
+  let (negative, rest) = match raw.strip_prefix('-') {
+    Some(rest) => (true, rest),
+    None => (false, raw),
+  };
+  let bytes = rest.as_bytes();
+  let mut any = false;
+  let mut has_underscore = false;
+  let mut first_sig: Option<usize> = None;
+  let mut sig_has_underscore = false;
+  for (index, &byte) in bytes.iter().enumerate() {
     if byte == b'_' {
+      has_underscore = true;
+      if first_sig.is_some() {
+        sig_has_underscore = true;
+      }
       continue;
     }
-    value = value * 10 + u16::from(byte - b'0');
+    if !byte.is_ascii_digit() {
+      return None;
+    }
+    any = true;
+    if first_sig.is_none() && byte != b'0' {
+      first_sig = Some(index);
+    }
   }
-  u8::try_from(value).ok()
+  if !any {
+    return None;
+  }
+  let graphql_spelling = !has_underscore && !matches!(bytes, [b'0', b'0'..=b'9', ..]);
+  let digits: Cow<'_, str> = match first_sig {
+    None => Cow::Borrowed(""),
+    Some(start) if !sig_has_underscore => Cow::Borrowed(&rest[start..]),
+    Some(start) => {
+      let mut out = String::with_capacity(rest.len() - start);
+      for &byte in &bytes[start..] {
+        if byte != b'_' {
+          out.push(char::from(byte));
+        }
+      }
+      Cow::Owned(out)
+    }
+  };
+  let byte = if digits.is_empty() {
+    Some(0)
+  } else if !negative && digits.len() <= 3 {
+    digits.parse::<u8>().ok()
+  } else {
+    None
+  };
+  let float = if digits.is_empty() {
+    let zero = if negative { -0.0 } else { 0.0 };
+    Some(number::Float {
+      value: Some(zero),
+      single: Some(zero as f32),
+    })
+  } else if digits.len() > 309 {
+    // 10^309 exceeds f64::MAX (~1.8e308), so any longer decimal integer overflows both f64 and f32.
+    Some(number::Float {
+      value: None,
+      single: None,
+    })
+  } else if negative {
+    let mut signed = String::with_capacity(digits.len() + 1);
+    signed.push('-');
+    signed.push_str(&digits);
+    number::decimal_float(signed.as_bytes())
+  } else {
+    number::decimal_float(digits.as_bytes())
+  };
+  Some(CachedInt {
+    raw,
+    graphql_spelling,
+    negative,
+    digits,
+    byte,
+    float,
+  })
+}
+
+/// Normalizes a decimal GraphQLx float literal once on parse.
+fn parse_cached_float(raw: &str) -> CachedFloat<'_> {
+  CachedFloat {
+    raw,
+    graphql_spelling: is_graphql_number(raw),
+    parsed: number::decimal_float(raw.as_bytes()),
+  }
 }
 
 /// An open list or object while rendering a standalone custom-scalar literal.
@@ -512,7 +661,8 @@ struct KeptOpen {
 /// Parses and renders `text`, a custom-scalar literal kept as written, independently of any
 /// surrounding default text, bounded by `max_nesting_depth` and `max_bytes`.
 fn render_kept_literal(text: &str, max_nesting_depth: usize, max_bytes: usize) -> CachedLiteral {
-  let nodes = match read(text, max_nesting_depth) {
+  let mut scans = ScanCounter::default();
+  let nodes = match read(text, max_nesting_depth, &mut scans) {
     Ok(nodes) => nodes,
     Err(UnreadLiteral::TooDeep) => return CachedLiteral::TooDeep,
     Err(UnreadLiteral::Spelling) => return CachedLiteral::Spelling,
@@ -526,6 +676,7 @@ fn render_kept_literal(text: &str, max_nesting_depth: usize, max_bytes: usize) -
     Ok(())
   };
   let mut open: Vec<KeptOpen> = Vec::new();
+  let mut max_depth: usize = 0;
   for Node { field, kind } in &nodes {
     if let Some(holder) = open.last_mut() {
       holder.left = holder.left.saturating_sub(1);
@@ -548,6 +699,7 @@ fn render_kept_literal(text: &str, max_nesting_depth: usize, max_bytes: usize) -
           first: true,
           end: "]",
         });
+        max_depth = max_depth.max(open.len());
       }
       &NodeKind::Object(left) => {
         if push(&mut out, "{").is_err() {
@@ -558,6 +710,7 @@ fn render_kept_literal(text: &str, max_nesting_depth: usize, max_bytes: usize) -
           first: true,
           end: "}",
         });
+        max_depth = max_depth.max(open.len());
       }
       NodeKind::Null => {
         if push(&mut out, "null").is_err() {
@@ -569,11 +722,20 @@ fn render_kept_literal(text: &str, max_nesting_depth: usize, max_bytes: usize) -
           return CachedLiteral::Full;
         }
       }
-      NodeKind::Int(text) | NodeKind::Float(text) => {
-        if !is_graphql_number(text) {
+      NodeKind::Int(CachedInt {
+        raw,
+        graphql_spelling,
+        ..
+      })
+      | NodeKind::Float(CachedFloat {
+        raw,
+        graphql_spelling,
+        ..
+      }) => {
+        if !graphql_spelling {
           return CachedLiteral::Spelling;
         }
-        if push(&mut out, text).is_err() {
+        if push(&mut out, raw).is_err() {
           return CachedLiteral::Full;
         }
       }
@@ -600,7 +762,10 @@ fn render_kept_literal(text: &str, max_nesting_depth: usize, max_bytes: usize) -
       }
     }
   }
-  CachedLiteral::Text(out)
+  CachedLiteral::Text {
+    text: out,
+    depth: max_depth,
+  }
 }
 
 // ---- Writing ------------------------------------------------------------------------------------
@@ -627,8 +792,10 @@ struct Stated<'a> {
 enum Step<'a> {
   /// A value.
   Value(ValueId),
-  /// What stands around one.
+  /// Literal syntax that neither opens nor closes a bracket.
   Text(&'static str),
+  /// A closing bracket (`}` or `]`).
+  Close(&'static str),
   /// The rest of a list or a set.
   Items(Rest<slice::Iter<'a, ValueId>>),
   /// The rest of a map.
@@ -693,16 +860,52 @@ enum Holds {
   Kept,
 }
 
-/// Text and mark lengths saved before writing a default, so a refusal truncates both cleanly.
+/// Text, mark, and bracket-depth state saved before writing a default, so a refusal restores
+/// everything cleanly.
 #[derive(Clone, Copy)]
 struct Checkpoint {
   /// Text length before ` = `.
   text: usize,
   /// Mark count before ` = `.
   marks: usize,
+  /// Open bracket depth before ` = `.
+  open_depth: usize,
+  /// Maximum bracket depth observed before ` = `.
+  max_depth: usize,
+  /// Base depth saved before starting this default.
+  default_base_depth: usize,
 }
 
 impl<'a> Writer<'_, 'a> {
+  /// Adds `piece`, which opens one nesting bracket inside a default value, refusing with
+  /// `Stop::TooDeep` if the depth inside the default would exceed `self.max_nesting_depth`.
+  fn open_default_bracket(&mut self, piece: &str) -> Told {
+    let depth = self
+      .open_depth
+      .saturating_sub(self.default_base_depth)
+      .saturating_add(1);
+    if depth > self.max_nesting_depth {
+      return Err(Stop::TooDeep);
+    }
+    self.push_open(piece)?;
+    Ok(())
+  }
+
+  /// Records `extra` nested brackets opened and closed inside a default value, refusing with
+  /// `Stop::TooDeep` if the resulting depth inside the default would exceed
+  /// `self.max_nesting_depth`.
+  fn check_default_depth(&mut self, extra: usize) -> Told {
+    let depth = self
+      .open_depth
+      .saturating_sub(self.default_base_depth)
+      .saturating_add(extra);
+    if depth > self.max_nesting_depth {
+      return Err(Stop::TooDeep);
+    }
+    self.note_depth(extra);
+    Ok(())
+  }
+
   /// Adds ` = ` and the default of the member `id`, when it has one. The type of the row `within`
   /// has the member, with the type `used` there. A default that is refused is reported, and
   /// nothing of it is written.
@@ -718,7 +921,11 @@ impl<'a> Writer<'_, 'a> {
     let saved = Checkpoint {
       text: self.text.len(),
       marks: self.marks.len(),
+      open_depth: self.open_depth,
+      max_depth: self.max_depth,
+      default_base_depth: self.default_base_depth,
     };
+    self.default_base_depth = saved.open_depth;
     self.push(" = ")?;
     let default = Stated {
       member,
@@ -749,11 +956,17 @@ impl<'a> Writer<'_, 'a> {
     told: Told,
   ) -> Written {
     match told {
-      Ok(()) => Ok(()),
+      Ok(()) => {
+        self.default_base_depth = saved.default_base_depth;
+        Ok(())
+      }
       Err(Stop::Full) => Err(Full),
       Err(Stop::Refused) => {
         self.text.truncate(saved.text);
         self.marks.truncate(saved.marks);
+        self.open_depth = saved.open_depth;
+        self.max_depth = saved.max_depth;
+        self.default_base_depth = saved.default_base_depth;
         self.defaults.written.insert(value, None);
         Ok(())
       }
@@ -761,6 +974,9 @@ impl<'a> Writer<'_, 'a> {
         let _ = self.too_deep(default, value);
         self.text.truncate(saved.text);
         self.marks.truncate(saved.marks);
+        self.open_depth = saved.open_depth;
+        self.max_depth = saved.max_depth;
+        self.default_base_depth = saved.default_base_depth;
         self.defaults.written.insert(value, None);
         Ok(())
       }
@@ -775,6 +991,9 @@ impl<'a> Writer<'_, 'a> {
         }
         self.text.truncate(saved.text);
         self.marks.truncate(saved.marks);
+        self.open_depth = saved.open_depth;
+        self.max_depth = saved.max_depth;
+        self.default_base_depth = saved.default_base_depth;
         self.defaults.written.insert(value, None);
         Ok(())
       }
@@ -784,16 +1003,25 @@ impl<'a> Writer<'_, 'a> {
   /// Adds `default`, the value `id`, whose type names no type parameter: put together once, and
   /// copied for each other instantiation.
   fn closed_default(&mut self, default: Stated<'a>, id: ValueId) -> Told {
-    if let Some(Some(range)) = self.defaults.written.get(&id) {
-      let range = range.clone();
+    if let Some(Some(cached)) = self.defaults.written.get(&id) {
+      let WrittenDefault { range, depth } = cached.clone();
+      self.check_default_depth(depth)?;
       self.room(range.len())?;
       self.text.extend_from_within(range);
       return Ok(());
     }
     let start = self.text.len();
+    let base_depth = self.open_depth;
+    let outer_max = self.max_depth;
+    self.max_depth = base_depth;
     self.value(default, id)?;
+    let depth = self.max_depth.saturating_sub(base_depth);
+    self.max_depth = outer_max.max(self.max_depth);
     let range = start..self.text.len();
-    self.defaults.written.insert(id, Some(range));
+    self
+      .defaults
+      .written
+      .insert(id, Some(WrittenDefault { range, depth }));
     Ok(())
   }
 
@@ -804,26 +1032,27 @@ impl<'a> Writer<'_, 'a> {
     while let Some(step) = steps.pop() {
       match step {
         Step::Text(text) => self.push(text)?,
+        Step::Close(text) => self.push_close(text)?,
         Step::Items(mut rest) => match rest.left.next() {
           Some(&item) => {
             self.push(rest.comma())?;
             steps.extend([Step::Items(rest), Step::Value(item)]);
           }
-          None => self.push("]")?,
+          None => self.push_close("]")?,
         },
         Step::Entries(mut rest) => match rest.left.next() {
           Some(&(key, value)) => {
             self.push(rest.comma())?;
-            self.push("{key: ")?;
+            self.open_default_bracket("{key: ")?;
             steps.extend([
               Step::Entries(rest),
-              Step::Text("}"),
+              Step::Close("}"),
               Step::Value(value),
               Step::Text(", value: "),
               Step::Value(key),
             ]);
           }
-          None => self.push("]")?,
+          None => self.push_close("]")?,
         },
         Step::Fields {
           mut rest,
@@ -861,7 +1090,7 @@ impl<'a> Writer<'_, 'a> {
             }
           }
           let Some((field, at, value)) = next else {
-            self.push("}")?;
+            self.push_close("}")?;
             continue;
           };
           if self.is_left_out(field) {
@@ -876,7 +1105,6 @@ impl<'a> Writer<'_, 'a> {
         Step::Value(id) => {
           match self.one(id, &mut steps) {
             Err(Stop::Untold(why)) => return Err(self.untold(default, id, why)),
-            Err(Stop::TooDeep) => return Err(self.too_deep(default, id)),
             told => told?,
           };
         }
@@ -914,11 +1142,11 @@ impl<'a> Writer<'_, 'a> {
       }
       ValueKind::Enum(of) => self.push(model.member(of.value()).name())?,
       ValueKind::List(items) | ValueKind::Set(items) => {
-        self.push("[")?;
+        self.open_default_bracket("[")?;
         steps.push(Step::Items(Rest::new(items.iter())));
       }
       ValueKind::Map(entries) => {
-        self.push("[")?;
+        self.open_default_bracket("[")?;
         steps.push(Step::Entries(Rest::new(entries.iter())));
       }
       ValueKind::Object(entries) => {
@@ -929,7 +1157,7 @@ impl<'a> Writer<'_, 'a> {
             return Err(Stop::Untold(Why::Spelling));
           }
         }
-        self.push("{")?;
+        self.open_default_bracket("{")?;
         steps.push(Step::Fields {
           rest: Rest::new(entries.iter()),
           write_filled: value.is_converted_object(),
@@ -951,13 +1179,31 @@ impl<'a> Writer<'_, 'a> {
   /// Writes a custom-scalar literal kept as written, caching the rendered output per shared
   /// literal table row so copies never re-parse the source text.
   fn kept_literal(&mut self, row: Option<u32>, text: &str) -> Told {
-    let emit = |out: &mut String, max: usize, entry: &CachedLiteral| -> Told {
+    let emit = |out: &mut String,
+                max: usize,
+                open_depth: usize,
+                default_base_depth: usize,
+                max_nesting_depth: usize,
+                max_depth: &mut usize,
+                entry: &CachedLiteral|
+     -> Told {
       match entry {
-        CachedLiteral::Text(rendered) => {
+        CachedLiteral::Text {
+          text: rendered,
+          depth,
+        } => {
+          if open_depth
+            .saturating_sub(default_base_depth)
+            .saturating_add(*depth)
+            > max_nesting_depth
+          {
+            return Err(Stop::TooDeep);
+          }
           if rendered.len() > max - out.len() {
             return Err(Stop::Full);
           }
           out.push_str(rendered);
+          *max_depth = (*max_depth).max(open_depth.saturating_add(*depth));
           Ok(())
         }
         CachedLiteral::Full => Err(Stop::Full),
@@ -973,14 +1219,30 @@ impl<'a> Writer<'_, 'a> {
         }
         render_kept_literal(text, self.max_nesting_depth, self.max)
       });
-      return emit(&mut self.text, self.max, entry);
+      return emit(
+        &mut self.text,
+        self.max,
+        self.open_depth,
+        self.default_base_depth,
+        self.max_nesting_depth,
+        &mut self.max_depth,
+        entry,
+      );
     }
     #[cfg(test)]
     {
       self.defaults.literal_parses = self.defaults.literal_parses.saturating_add(1);
     }
     let rendered = render_kept_literal(text, self.max_nesting_depth, self.max);
-    emit(&mut self.text, self.max, &rendered)
+    emit(
+      &mut self.text,
+      self.max,
+      self.open_depth,
+      self.default_base_depth,
+      self.max_nesting_depth,
+      &mut self.max_depth,
+      &rendered,
+    )
   }
 
   /// Adds the beginning of `variant`, a value of the union `ty`: the field of its member. A member
@@ -1002,10 +1264,10 @@ impl<'a> Writer<'_, 'a> {
       return Err(untold);
     };
     if let Some(key) = lowered.named.keys.get(&Around { union, member }) {
-      self.push("{")?;
+      self.open_default_bracket("{")?;
       self.push(key)?;
       self.push(": ")?;
-      steps.push(Step::Text("}"));
+      steps.push(Step::Close("}"));
     } else if !matches!(model.value(value).kind(), ValueKind::Variant(_)) {
       return Err(untold);
     }
@@ -1031,7 +1293,14 @@ impl<'a> Writer<'_, 'a> {
         {
           self.defaults.open_parses = self.defaults.open_parses.saturating_add(1);
         }
-        read(literal.text(), self.max_nesting_depth)
+        let mut scans = ScanCounter::default();
+        let parsed = read(literal.text(), self.max_nesting_depth, &mut scans);
+        #[cfg(test)]
+        {
+          self.defaults.number_scan_bytes =
+            self.defaults.number_scan_bytes.saturating_add(scans.bytes);
+        }
+        parsed
       }
     };
     let nodes = match cached {
@@ -1076,8 +1345,8 @@ impl<'a> Writer<'_, 'a> {
         holder.left = holder.left.saturating_sub(1);
         if let Holds::Bytes(bytes) = &mut holder.holds {
           match kind {
-            NodeKind::Int(text) => {
-              let Some(byte) = decimal_byte(text) else {
+            NodeKind::Int(int) => {
+              let Some(byte) = int.byte else {
                 return Err(Stop::Untold(Why::Spelling));
               };
               bytes.push(byte);
@@ -1118,7 +1387,7 @@ impl<'a> Writer<'_, 'a> {
               break;
             }
             (Head::List, Some(held)) => {
-              self.push("[")?;
+              self.open_default_bracket("[")?;
               around = around.saturating_add(1);
               row = held;
             }
@@ -1138,7 +1407,7 @@ impl<'a> Writer<'_, 'a> {
         (NodeKind::List(_), _) if element.is_some() => element.map(Holds::Elements),
         (&NodeKind::List(left), Takes::Bytes) => Some(Holds::Bytes(Vec::with_capacity(left))),
         (NodeKind::List(_) | NodeKind::Object(_), Takes::Literal) => Some(Holds::Kept),
-        (NodeKind::Object(_), Takes::Object) => ty.map(Holds::Fields),
+        (NodeKind::Object(_), Takes::Object(_)) => ty.map(Holds::Fields),
         (NodeKind::List(_) | NodeKind::Object(_), _) => return Err(Stop::Untold(Why::Form)),
         _ => None,
       };
@@ -1150,7 +1419,7 @@ impl<'a> Writer<'_, 'a> {
             _ => ("{", "}"),
           };
           if !start.is_empty() {
-            self.push(start)?;
+            self.open_default_bracket(start)?;
           }
           open.push(Open {
             left,
@@ -1176,7 +1445,7 @@ impl<'a> Writer<'_, 'a> {
       if let Holds::Bytes(bytes) = done.holds {
         self.base64(&bytes)?;
       } else {
-        self.push(done.end)?;
+        self.push_close(done.end)?;
       }
       self.close_lists(done.around)?;
     }
@@ -1189,20 +1458,27 @@ impl<'a> Writer<'_, 'a> {
     let spelling = Err(Stop::Untold(Why::Spelling));
     match (kind, takes) {
       (NodeKind::Null, _) => self.push("null")?,
-      (NodeKind::EmptySet, Takes::Set) | (NodeKind::EmptyMap, Takes::Map) => self.push("[]")?,
+      (NodeKind::EmptySet, Takes::Set) | (NodeKind::EmptyMap, Takes::Map) => {
+        self.check_default_depth(1)?;
+        self.push("[]")?;
+      }
       (_, Takes::Other | Takes::Set | Takes::Map) => return Err(Stop::Untold(Why::Form)),
       (NodeKind::Bool(is), Takes::Bool | Takes::Literal) => {
         self.push(if *is { "true" } else { "false" })?;
       }
-      (NodeKind::Int(text), Takes::Int(int)) => {
-        let quote = if is_text_integer(int) { "\"" } else { "" };
+      (NodeKind::Int(int), Takes::Int(kind)) => {
+        let quote = if is_text_integer(kind) { "\"" } else { "" };
         self.push(quote)?;
-        self.decimal(text)?;
+        self.cached_decimal(int)?;
         self.push(quote)?;
       }
-      (NodeKind::Int(text), Takes::Id) => self.decimal(text)?,
-      (NodeKind::Int(text) | NodeKind::Float(text), Takes::Float { single }) => {
-        let Some(read) = number::decimal_float(text.as_bytes()) else {
+      (NodeKind::Int(int), Takes::Id) => self.cached_decimal(int)?,
+      (
+        NodeKind::Int(CachedInt { float: parsed, .. })
+        | NodeKind::Float(CachedFloat { parsed, .. }),
+        Takes::Float { single },
+      ) => {
+        let Some(read) = *parsed else {
           return spelling;
         };
         let value = if single {
@@ -1215,11 +1491,23 @@ impl<'a> Writer<'_, 'a> {
         };
         self.float(value)?;
       }
-      (NodeKind::Int(text) | NodeKind::Float(text), Takes::Literal) => {
-        if !is_graphql_number(text) {
+      (
+        NodeKind::Int(CachedInt {
+          raw,
+          graphql_spelling,
+          ..
+        })
+        | NodeKind::Float(CachedFloat {
+          raw,
+          graphql_spelling,
+          ..
+        }),
+        Takes::Literal,
+      ) => {
+        if !graphql_spelling {
           return spelling;
         }
-        self.push(text)?;
+        self.push(raw)?;
       }
       (NodeKind::String(text), Takes::Text | Takes::Id | Takes::Literal) => self.quoted(text)?,
       (NodeKind::String(text), Takes::Bytes) => self.base64(text.as_bytes())?,
@@ -1241,50 +1529,20 @@ impl<'a> Writer<'_, 'a> {
 
   /// Adds the ends of `count` lists.
   fn close_lists(&mut self, count: usize) -> Written {
-    iter::repeat_n("]", count).try_for_each(|end: &str| self.push(end))
+    iter::repeat_n("]", count).try_for_each(|end: &str| self.push_close(end))
   }
 
   /// The input field or enum value named `name` on `def`, indexed the first time a literal asks
   /// of `def`.
   fn member_of(&mut self, def: DefId, name: &str) -> Option<MemberId> {
-    let model = self.lowered.model;
-    let mut counter = NameCounter::default();
-    let list = self.defaults.members.entry(def).or_insert_with(|| {
-      let of = model.def(def);
-      let range = match of.kind() {
-        DefKind::InputObject => of.input_fields(),
-        DefKind::Enum => of.enum_values(),
-        _ => return Vec::new(),
-      };
-      let mut list: Vec<NamedMember<'a>> = range
-        .into_iter()
-        .map(|id: MemberId| NamedMember {
-          name: model.member(id).name(),
-          id,
-        })
-        .collect();
-      list.sort_by(|left: &NamedMember<'a>, right: &NamedMember<'a>| {
-        counter.cmp(left.name, right.name)
-      });
-      list.dedup_by(
-        |later: &mut NamedMember<'a>, earlier: &mut NamedMember<'a>| {
-          counter.cmp(later.name, earlier.name).is_eq()
-        },
-      );
-      list
-    });
-    let found = list
-      .binary_search_by(|entry: &NamedMember<'a>| counter.cmp(entry.name, name))
-      .ok()
-      .map(|index: usize| list[index].id);
-    #[cfg(test)]
-    {
-      self.defaults.comparisons = self
-        .defaults
-        .comparisons
-        .saturating_add(counter.comparisons);
-    }
-    found
+    member_of_in(
+      self.lowered.model,
+      &mut self.defaults.members,
+      #[cfg(test)]
+      &mut self.defaults.comparisons,
+      def,
+      name,
+    )
   }
 
   /// The type of the field `field`, which a literal of `default` sets, in the input object
@@ -1389,7 +1647,7 @@ impl<'a> Writer<'_, 'a> {
             && left.literal_row().is_some()
             && left.literal_row() == right.literal_row() => {}
         (_, ValueKind::Literal(lit)) if !matches!(self.taken_by(right.ty()), Takes::Literal) => {
-          match self.matches_open_value(left, right_id, lit.text()) {
+          match self.matches_open_value(left, right_id, lit.text(), &mut pending) {
             Ok(true) => {}
             Ok(false) | Err(UnreadLiteral::Spelling) => return Ok(false),
             Err(UnreadLiteral::TooDeep) => return Err(self.too_deep(default, right_id)),
@@ -1401,118 +1659,202 @@ impl<'a> Writer<'_, 'a> {
     Ok(true)
   }
 
-  /// Reads the open default `id` whose source text is `text` at most once per lowering, caching
-  /// both parsed trees and parse refusals in `self.defaults.read`.
-  fn read_cached(&mut self, id: ValueId, text: &'a str) -> Result<&[Node<'a>], UnreadLiteral> {
-    let depth = self.max_nesting_depth;
-    let Defaults {
-      read: cache,
-      #[cfg(test)]
-      open_parses,
-      ..
-    } = &mut self.defaults;
-    let entry = cache.entry(id).or_insert_with(|| {
-      #[cfg(test)]
-      {
-        *open_parses = open_parses.saturating_add(1);
-      }
-      read(text, depth)
-    });
-    entry.as_deref().map_err(|&why: &UnreadLiteral| why)
-  }
-
-  /// Whether a coerced value `filled` (scalar, empty collection, byte list, or list of them)
-  /// equals the open default literal `declared` (`text`) evaluated at `filled`'s own concrete
-  /// destination type.
+  /// Whether a coerced value `filled` (scalar, empty collection, byte list, list, or input object
+  /// composed of them) equals the open default literal `declared` (`text`) evaluated at `filled`'s
+  /// own concrete destination type. Any omitted field defaults filled on `filled` are enqueued onto
+  /// `pending` for iterative comparison by [`same_value`](Self::same_value).
   fn matches_open_value(
     &mut self,
     filled: Value<'a>,
     declared: ValueId,
     text: &'a str,
+    pending: &mut Vec<(ValueId, ValueId)>,
   ) -> Result<bool, UnreadLiteral> {
     let model = self.lowered.model;
-    let nodes = self.read_cached(declared, text)?;
-    let mut stack: Vec<Value<'a>> = vec![filled];
-    let mut cursor: usize = 0;
-    while let Some(mut value) = stack.pop() {
-      let Some(node) = nodes.get(cursor) else {
-        return Ok(false);
-      };
-      if node.field.is_some() {
-        return Ok(false);
-      }
-      // GraphQL wraps a single non-list value into a one-element list where a list is expected.
-      while let ValueKind::List(&[only]) = value.kind()
-        && !matches!(&node.kind, NodeKind::List(_) | NodeKind::Null)
+    let depth = self.max_nesting_depth;
+    let Defaults {
+      read: cache,
+      members,
+      #[cfg(test)]
+      comparisons,
+      #[cfg(test)]
+      open_parses,
+      #[cfg(test)]
+      number_scan_bytes,
+      ..
+    } = &mut self.defaults;
+    let entry = cache.entry(declared).or_insert_with(|| {
+      #[cfg(test)]
       {
-        value = model.value(only);
+        *open_parses = open_parses.saturating_add(1);
       }
-      cursor += 1;
-      let taken = taken_by_model(model, value.ty());
-      match (value.kind(), &node.kind, taken) {
-        (ValueKind::Bytes(expected), &NodeKind::List(count), Takes::Bytes) => {
-          let Some(end) = cursor.checked_add(count) else {
+      let mut scans = ScanCounter::default();
+      let parsed = read(text, depth, &mut scans);
+      #[cfg(test)]
+      {
+        *number_scan_bytes = number_scan_bytes.saturating_add(scans.bytes);
+      }
+      parsed
+    });
+    let nodes = entry.as_deref().map_err(|&why: &UnreadLiteral| why)?;
+    let mut stack: Vec<MatchItem<'a>> = vec![MatchItem::Value {
+      value: filled,
+      expect_field: false,
+    }];
+    let mut cursor: usize = 0;
+    while let Some(item) = stack.pop() {
+      match item {
+        MatchItem::Object {
+          def,
+          left,
+          mut remaining,
+        } => {
+          if left == 0 {
+            for (field, value_id) in remaining {
+              let Some(field_def) = field_default(model, field) else {
+                return Ok(false);
+              };
+              pending.push((value_id, field_def));
+            }
+            continue;
+          }
+          let Some(node) = nodes.get(cursor) else {
             return Ok(false);
           };
-          let Some(slice) = nodes.get(cursor..end) else {
+          let Some(field) = node.field else {
             return Ok(false);
           };
-          if expected.len() != count
-            || !slice
-              .iter()
-              .zip(expected)
-              .all(|(item, &byte): (&Node<'_>, &u8)| {
-                item.field.is_none()
-                  && matches!(&item.kind, NodeKind::Int(raw) if decimal_byte(raw) == Some(byte))
-              })
+          let Some(member) = member_of_in(
+            model,
+            members,
+            #[cfg(test)]
+            comparisons,
+            def,
+            field.name,
+          ) else {
+            return Ok(false);
+          };
+          let Some(value_id) = remaining.remove(&member) else {
+            return Ok(false);
+          };
+          stack.push(MatchItem::Object {
+            def,
+            left: left - 1,
+            remaining,
+          });
+          stack.push(MatchItem::Value {
+            value: model.value(value_id),
+            expect_field: true,
+          });
+        }
+        MatchItem::Value {
+          mut value,
+          expect_field,
+        } => {
+          let Some(node) = nodes.get(cursor) else {
+            return Ok(false);
+          };
+          if node.field.is_some() != expect_field {
+            return Ok(false);
+          }
+          // GraphQL wraps a single non-list value into a one-element list where a list is expected.
+          while let ValueKind::List(&[only]) = value.kind()
+            && !matches!(&node.kind, NodeKind::List(_) | NodeKind::Null)
           {
-            return Ok(false);
+            value = model.value(only);
           }
-          cursor = end;
-        }
-        (ValueKind::List(items), &NodeKind::List(count), _) => {
-          if items.len() != count {
-            return Ok(false);
+          cursor += 1;
+          let taken = taken_by_model(model, value.ty());
+          match (value.kind(), &node.kind, taken) {
+            (ValueKind::Bytes(expected), &NodeKind::List(count), Takes::Bytes) => {
+              let Some(end) = cursor.checked_add(count) else {
+                return Ok(false);
+              };
+              let Some(slice) = nodes.get(cursor..end) else {
+                return Ok(false);
+              };
+              if expected.len() != count
+                || !slice
+                  .iter()
+                  .zip(expected)
+                  .all(|(item, &byte): (&Node<'_>, &u8)| {
+                    item.field.is_none()
+                      && matches!(&item.kind, NodeKind::Int(int) if int.byte == Some(byte))
+                  })
+              {
+                return Ok(false);
+              }
+              cursor = end;
+            }
+            (ValueKind::List(items), &NodeKind::List(count), _) => {
+              if items.len() != count {
+                return Ok(false);
+              }
+              for &item in items.iter().rev() {
+                stack.push(MatchItem::Value {
+                  value: model.value(item),
+                  expect_field: false,
+                });
+              }
+            }
+            (ValueKind::Object(entries), &NodeKind::Object(count), Takes::Object(def)) => {
+              let mut remaining: BTreeMap<MemberId, ValueId> = BTreeMap::new();
+              for entry in entries {
+                if remaining.insert(entry.field(), entry.value()).is_some() {
+                  return Ok(false);
+                }
+              }
+              stack.push(MatchItem::Object {
+                def,
+                left: count,
+                remaining,
+              });
+            }
+            (ValueKind::Null, NodeKind::Null, _) => {}
+            (ValueKind::Bool(a), NodeKind::Bool(b), Takes::Bool) if a == *b => {}
+            (ValueKind::Int(a), NodeKind::Int(int), Takes::Int(_) | Takes::Id) => {
+              #[cfg(test)]
+              {
+                *number_scan_bytes = number_scan_bytes.saturating_add(int.digits.len() as u64);
+              }
+              if !int_matches_cached(a.is_negative(), a.magnitude(), int) {
+                return Ok(false);
+              }
+            }
+            (
+              ValueKind::Float(a),
+              NodeKind::Int(CachedInt { float: parsed, .. })
+              | NodeKind::Float(CachedFloat { parsed, .. }),
+              Takes::Float { single },
+            ) => {
+              let Some(parsed) = *parsed else {
+                return Ok(false);
+              };
+              let dest = if single {
+                parsed.single.map(f64::from)
+              } else {
+                parsed.value
+              };
+              if !dest.is_some_and(|expected: f64| expected.to_bits() == a.to_f64().to_bits()) {
+                return Ok(false);
+              }
+            }
+            (ValueKind::String(a), NodeKind::String(b), Takes::Text | Takes::Id)
+              if a == b.as_str() => {}
+            (ValueKind::Char(a), NodeKind::String(b), Takes::Text)
+              if b.as_str() == a.encode_utf8(&mut [0; 4]) => {}
+            (ValueKind::Bytes(a), NodeKind::String(b), Takes::Bytes) if a == b.as_bytes() => {}
+            (ValueKind::Enum(a), NodeKind::Path { last, .. }, Takes::Enum(def)) => {
+              let member = model.member(a.value());
+              if member.owner() != def || member.name() != *last {
+                return Ok(false);
+              }
+            }
+            (ValueKind::Map(&[]), NodeKind::EmptyMap, Takes::Map)
+            | (ValueKind::Set(&[]), NodeKind::EmptySet, Takes::Set) => {}
+            _ => return Ok(false),
           }
-          for &item in items.iter().rev() {
-            stack.push(model.value(item));
-          }
         }
-        (ValueKind::Null, NodeKind::Null, _) => {}
-        (ValueKind::Bool(a), NodeKind::Bool(b), Takes::Bool) if a == *b => {}
-        (ValueKind::Int(a), NodeKind::Int(raw), Takes::Int(_) | Takes::Id)
-          if int_matches_decimal(a.is_negative(), a.magnitude(), raw) => {}
-        (
-          ValueKind::Float(a),
-          NodeKind::Int(raw) | NodeKind::Float(raw),
-          Takes::Float { single },
-        ) => {
-          let Some(parsed) = number::decimal_float(raw.as_bytes()) else {
-            return Ok(false);
-          };
-          let dest = if single {
-            parsed.single.map(f64::from)
-          } else {
-            parsed.value
-          };
-          if !dest.is_some_and(|expected: f64| expected.to_bits() == a.to_f64().to_bits()) {
-            return Ok(false);
-          }
-        }
-        (ValueKind::String(a), NodeKind::String(b), Takes::Text | Takes::Id) if a == b.as_str() => {
-        }
-        (ValueKind::Char(a), NodeKind::String(b), Takes::Text)
-          if b.as_str() == a.encode_utf8(&mut [0; 4]) => {}
-        (ValueKind::Bytes(a), NodeKind::String(b), Takes::Bytes) if a == b.as_bytes() => {}
-        (ValueKind::Enum(a), NodeKind::Path { last, .. }, Takes::Enum(def)) => {
-          let member = model.member(a.value());
-          if member.owner() != def || member.name() != *last {
-            return Ok(false);
-          }
-        }
-        (ValueKind::Map(&[]), NodeKind::EmptyMap, Takes::Map)
-        | (ValueKind::Set(&[]), NodeKind::EmptySet, Takes::Set) => {}
-        _ => return Ok(false),
       }
     }
     Ok(cursor == nodes.len())
@@ -1539,23 +1881,16 @@ impl<'a> Writer<'_, 'a> {
 
   // ---- The leaves -------------------------------------------------------------------------------
 
-  /// Adds the digits of `text`, a decimal integer of GraphQLx, as GraphQL has them: with no `_` and
-  /// no zero in front, and with no sign for zero. Nothing is computed, so its length is all it
-  /// costs.
-  fn decimal(&mut self, text: &str) -> Told {
-    let scanned =
-      number::scan(text.as_bytes(), Radix::Decimal).ok_or(Stop::Untold(Why::Spelling))?;
-    if scanned.significant == 0 {
-      self.push("0")?;
-      return Ok(());
+  /// Adds the pre-normalized digits of `int` as GraphQL has them: with no `_` and no zero in
+  /// front, and with no sign for zero.
+  fn cached_decimal(&mut self, int: &CachedInt<'_>) -> Written {
+    if int.digits.is_empty() {
+      return self.push("0");
     }
-    if scanned.negative {
+    if int.negative {
       self.push("-")?;
     }
-    for digits in text.trim_start_matches(['-', '_', '0']).split('_') {
-      self.push(digits)?;
-    }
-    Ok(())
+    self.push(&int.digits)
   }
 
   /// Adds an integer of any width in decimal: `magnitude`, little-endian, below zero when
@@ -1703,6 +2038,73 @@ impl<'a> Writer<'_, 'a> {
   }
 }
 
+/// One unit of iterative work while comparing a coerced model value against a parsed open
+/// default literal.
+enum MatchItem<'a> {
+  /// Compare the next literal node (carrying a field name iff `expect_field`) against `value`.
+  Value {
+    /// The coerced model value to match.
+    value: Value<'a>,
+    /// Whether the next literal node must carry an object field name.
+    expect_field: bool,
+  },
+  /// Match `left` remaining explicit field subtrees of an input object of `def`, then enqueue any
+  /// leftover entries in `remaining` against their field defaults.
+  Object {
+    /// The input object definition being compared.
+    def: DefId,
+    /// Remaining explicit field subtrees in the literal.
+    left: usize,
+    /// Entries in the coerced model object not yet matched by an explicit literal field.
+    remaining: BTreeMap<MemberId, ValueId>,
+  },
+}
+
+/// Looks up the input field or enum value named `name` on `def`, indexing `def`'s members once
+/// into `members` on first query.
+fn member_of_in<'a>(
+  model: &'a Model,
+  members: &mut BTreeMap<DefId, Vec<NamedMember<'a>>>,
+  #[cfg(test)] comparisons: &mut u64,
+  def: DefId,
+  name: &str,
+) -> Option<MemberId> {
+  let mut counter = NameCounter::default();
+  let list = members.entry(def).or_insert_with(|| {
+    let of = model.def(def);
+    let range = match of.kind() {
+      DefKind::InputObject => of.input_fields(),
+      DefKind::Enum => of.enum_values(),
+      _ => return Vec::new(),
+    };
+    let mut list: Vec<NamedMember<'a>> = range
+      .into_iter()
+      .map(|id: MemberId| NamedMember {
+        name: model.member(id).name(),
+        id,
+      })
+      .collect();
+    list.sort_by(|left: &NamedMember<'a>, right: &NamedMember<'a>| {
+      counter.cmp(left.name, right.name)
+    });
+    list.dedup_by(
+      |later: &mut NamedMember<'a>, earlier: &mut NamedMember<'a>| {
+        counter.cmp(later.name, earlier.name).is_eq()
+      },
+    );
+    list
+  });
+  let found = list
+    .binary_search_by(|entry: &NamedMember<'a>| counter.cmp(entry.name, name))
+    .ok()
+    .map(|index: usize| list[index].id);
+  #[cfg(test)]
+  {
+    *comparisons = comparisons.saturating_add(counter.comparisons);
+  }
+  found
+}
+
 /// What the closed type `ty` of `model` takes, a `NonZero` what it holds does.
 fn taken_by_model(model: &Model, mut ty: TyId) -> Takes {
   while let TyKind::Named(NamedTy { def, args }) = model.ty(ty).kind() {
@@ -1751,29 +2153,21 @@ fn holds(outer: Location, inner: Location) -> bool {
     }
 }
 
-/// Whether the signed magnitude (`negative`, little-endian `magnitude`) equals the decimal
-/// GraphQLx integer spelling `text`.
-fn int_matches_decimal(negative: bool, magnitude: &[u8], text: &str) -> bool {
-  let Some(scanned) = number::scan(text.as_bytes(), Radix::Decimal) else {
-    return false;
-  };
+/// Whether the signed magnitude (`negative`, little-endian `magnitude`) equals the pre-normalized
+/// decimal integer `int`.
+fn int_matches_cached(negative: bool, magnitude: &[u8], int: &CachedInt<'_>) -> bool {
   let groups = nines(magnitude);
   let Some((first, rest)) = groups.split_last() else {
-    return scanned.significant == 0;
+    return int.digits.is_empty();
   };
-  if scanned.significant == 0 || scanned.negative != negative {
+  if int.digits.is_empty() || int.negative != negative {
     return false;
   }
   let mut expected = format!("{first}");
   for group in rest.iter().rev() {
     let _ = write!(expected, "{group:09}");
   }
-  expected.bytes().eq(
-    text
-      .trim_start_matches(['-', '_', '0'])
-      .bytes()
-      .filter(|&byte: &u8| byte != b'_'),
-  )
+  expected == int.digits
 }
 
 /// The digits of `magnitude`, little-endian, nine in each group, the last nine first; none for
@@ -1832,6 +2226,9 @@ pub(super) fn settle_untold_for_test(
   let saved = Checkpoint {
     text: writer.text.len(),
     marks: writer.marks.len(),
+    open_depth: writer.open_depth,
+    max_depth: writer.max_depth,
+    default_base_depth: writer.default_base_depth,
   };
   let _ = writer.push(" = ");
   let default = Stated {

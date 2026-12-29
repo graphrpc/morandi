@@ -72,6 +72,8 @@ pub(super) struct Text {
   pub(super) sdl: String,
   /// The places of its words, by their offsets.
   pub(super) marks: Vec<Mark>,
+  /// Greatest number of simultaneously open brackets (`{`, `(`, `[`) emitted in `sdl`.
+  pub(super) max_depth: usize,
 }
 
 /// The limit was passed: no more is written.
@@ -94,6 +96,8 @@ pub(super) struct Work {
   pub(super) literal_parses: u64,
   /// Open default literals parsed while lowering or comparing defaults.
   pub(super) open_parses: u64,
+  /// Numeric literal bytes scanned while normalizing or comparing open numeric defaults.
+  pub(super) number_scan_bytes: u64,
 }
 
 /// What the first application of a directive says for one string argument.
@@ -138,8 +142,14 @@ pub(super) struct Writer<'l, 'a> {
   pub(super) reports: Reports,
   /// The most octets it has.
   pub(super) max: usize,
-  /// The most simultaneously open brackets admitted when re-parsing a default literal.
+  /// The most simultaneously open brackets admitted inside a default as it is written.
   pub(super) max_nesting_depth: usize,
+  /// Number of currently open brackets (`{`, `(`, `[`) in `text`.
+  pub(super) open_depth: usize,
+  /// Greatest number of simultaneously open brackets emitted in `text` so far.
+  pub(super) max_depth: usize,
+  /// Open bracket depth at the start of the default currently being written.
+  pub(super) default_base_depth: usize,
   /// What `@deprecated` says of each member that was asked, read once however many types have it.
   deprecations: BTreeMap<MemberId, Deprecation<'a>>,
   /// Whether each input object definition that was asked applies `@oneOf`, read once however many
@@ -164,11 +174,14 @@ pub(super) fn write(
   let mut writer = Writer::new(lowered, max, max_nesting_depth, ceiling);
   if writer.schema().is_err() {
     writer.reports.full(writer.at, max);
+  } else {
+    debug_assert_eq!(writer.open_depth, 0);
   }
   writer.reports.finish()?;
   Ok(Text {
     sdl: writer.text,
     marks: writer.marks,
+    max_depth: writer.max_depth,
   })
 }
 
@@ -183,18 +196,22 @@ pub(super) fn write_counted(
   let mut writer = Writer::new(lowered, max, max_nesting_depth, ceiling);
   if writer.schema().is_err() {
     writer.reports.full(writer.at, max);
+  } else {
+    debug_assert_eq!(writer.open_depth, 0);
   }
   let work = Work {
     applications: writer.work.applications,
     member_comparisons: writer.defaults.comparisons,
     literal_parses: writer.defaults.literal_parses,
     open_parses: writer.defaults.open_parses,
+    number_scan_bytes: writer.defaults.number_scan_bytes,
   };
   writer.reports.finish()?;
   Ok((
     Text {
       sdl: writer.text,
       marks: writer.marks,
+      max_depth: writer.max_depth,
     },
     work,
   ))
@@ -266,6 +283,9 @@ impl<'l, 'a> Writer<'l, 'a> {
       reports: Reports::new(ceiling),
       max: max as usize,
       max_nesting_depth,
+      open_depth: 0,
+      max_depth: 0,
+      default_base_depth: 0,
       deprecations: BTreeMap::new(),
       one_of: BTreeMap::new(),
       specified_by: BTreeMap::new(),
@@ -372,6 +392,27 @@ impl<'l, 'a> Writer<'l, 'a> {
     self.room(piece.len())?;
     self.text.push_str(piece);
     Ok(())
+  }
+
+  /// Adds `piece`, which opens one nesting bracket (`{`, `(`, or `[`), and updates `max_depth`.
+  pub(super) fn push_open(&mut self, piece: &str) -> Written {
+    self.push(piece)?;
+    self.open_depth = self.open_depth.saturating_add(1);
+    self.max_depth = self.max_depth.max(self.open_depth);
+    Ok(())
+  }
+
+  /// Adds `piece`, which closes one nesting bracket (`}`, `)`, or `]`).
+  pub(super) fn push_close(&mut self, piece: &str) -> Written {
+    self.push(piece)?;
+    debug_assert!(self.open_depth > 0);
+    self.open_depth = self.open_depth.saturating_sub(1);
+    Ok(())
+  }
+
+  /// Records that `extra` nested brackets open and close within the current nesting depth.
+  pub(super) fn note_depth(&mut self, extra: usize) {
+    self.max_depth = self.max_depth.max(self.open_depth.saturating_add(extra));
   }
 
   /// Says that what is written next comes from `at`.
@@ -505,7 +546,7 @@ impl<'l, 'a> Writer<'l, 'a> {
     if let Some(description) = lowered.model.schema().description() {
       self.description(description.text(), "")?;
     }
-    self.push("schema {\n")?;
+    self.push_open("schema {\n")?;
     for ((keyword, _), root) in ROOTS.into_iter().zip(roots) {
       if let Some(root) = root {
         self.push("  ")?;
@@ -516,7 +557,7 @@ impl<'l, 'a> Writer<'l, 'a> {
         self.push("\n")?;
       }
     }
-    self.push("}\n")
+    self.push_close("}\n")
   }
 
   /// What the type `ty` is called on `side`, if it has a GraphQL name.
@@ -538,8 +579,15 @@ impl<'l, 'a> Writer<'l, 'a> {
     ""
   }
 
-  /// `ty` as GraphQL writes it on `side`, with a `!` of its own when `non_null`.
-  fn spell(&mut self, mut ty: RowId, mut non_null: bool, side: Side, at: Location) -> String {
+  /// `ty` as GraphQL writes it on `side`, with a `!` of its own when `non_null`, together with
+  /// the number of nested list brackets in the spelled type.
+  fn spell(
+    &mut self,
+    mut ty: RowId,
+    mut non_null: bool,
+    side: Side,
+    at: Location,
+  ) -> (String, usize) {
     let model = self.lowered.model;
     let rows = &self.lowered.named.closed.rows;
     let mut spelled = String::new();
@@ -587,13 +635,21 @@ impl<'l, 'a> Writer<'l, 'a> {
     if non_null {
       spelled.push('!');
     }
+    let depth = lists.len();
     for non_null in lists.into_iter().rev() {
       spelled.push(']');
       if non_null {
         spelled.push('!');
       }
     }
-    spelled
+    (spelled, depth)
+  }
+
+  /// Writes `ty` as GraphQL type syntax at `at`, recording its list bracket depth.
+  fn write_type(&mut self, ty: RowId, non_null: bool, side: Side, at: Location) -> Written {
+    let (spelled, depth) = self.spell(ty, non_null, side, at);
+    self.note_depth(depth);
+    self.word(&spelled, at)
   }
 
   /// What the lowering says of a type that it made up, in one place.
@@ -602,7 +658,7 @@ impl<'l, 'a> Writer<'l, 'a> {
     match of {
       Of::Wrapper { union, value, .. } => {
         let union = lowered.named.parts.get(union.index())?.as_deref()?;
-        let value = self.spell(value, false, Side::Output, at);
+        let (value, _) = self.spell(value, false, Side::Output, at);
         Some(format!("The member `{value}` of `{union}`."))
       }
       Of::Entry(_) => Some("An entry of a map.".to_string()),
@@ -640,12 +696,11 @@ impl<'l, 'a> Writer<'l, 'a> {
       Of::Input(row) => self.input_union(name, at, row),
       Of::Wrapper { value, .. } => {
         self.begin(made, "type", name, at)?;
-        self.push(" {\n  ")?;
+        self.push_open(" {\n  ")?;
         self.word("value", at)?;
         self.push(": ")?;
-        let value = self.spell(value, true, Side::Output, at);
-        self.word(&value, at)?;
-        self.push("\n}\n")
+        self.write_type(value, true, Side::Output, at)?;
+        self.push_close("\n}\n")
       }
       Of::Entry(entry) => {
         let keyword = match entry.side {
@@ -653,17 +708,15 @@ impl<'l, 'a> Writer<'l, 'a> {
           Side::Input => "input",
         };
         self.begin(made, keyword, name, at)?;
-        self.push(" {\n  ")?;
+        self.push_open(" {\n  ")?;
         self.word("key", at)?;
         self.push(": ")?;
-        let key = self.spell(entry.key, true, entry.side, at);
-        self.word(&key, at)?;
+        self.write_type(entry.key, true, entry.side, at)?;
         self.push("\n  ")?;
         self.word("value", at)?;
         self.push(": ")?;
-        let value = self.spell(entry.value.ty, entry.value.non_null, entry.side, at);
-        self.word(&value, at)?;
-        self.push("\n}\n")
+        self.write_type(entry.value.ty, entry.value.non_null, entry.side, at)?;
+        self.push_close("\n}\n")
       }
       Of::Scalar(_) => {
         self.begin(made, "scalar", name, at)?;
@@ -713,9 +766,9 @@ impl<'l, 'a> Writer<'l, 'a> {
       DefKind::Scalar => {
         self.begin(description, "scalar", name, at)?;
         if let Some(url) = self.specified_by_url(def, of) {
-          self.push(" @specifiedBy(url: ")?;
+          self.push_open(" @specifiedBy(url: ")?;
           self.quoted(url)?;
-          self.push(")")?;
+          self.push_close(")")?;
         }
         self.push("\n")
       }
@@ -774,7 +827,7 @@ impl<'l, 'a> Writer<'l, 'a> {
       .and_then(|def: DefId| model.def(def).description())
       .map(|described: Description<'a>| described.text());
     self.begin(description, "input", name, at)?;
-    self.push(" @oneOf {\n")?;
+    self.push_open(" @oneOf {\n")?;
     let members: &[FlatMember] = lowered
       .named
       .members
@@ -788,11 +841,10 @@ impl<'l, 'a> Writer<'l, 'a> {
       self.push("  ")?;
       self.word(key, at)?;
       self.push(": ")?;
-      let spelled = self.spell(member.ty, false, Side::Input, at);
-      self.word(&spelled, at)?;
+      self.write_type(member.ty, false, Side::Input, at)?;
       self.push("\n")?;
     }
-    self.push("}\n")
+    self.push_close("}\n")
   }
 
   /// Adds the members of the type of `row` that are kept, between braces when there is one: each
@@ -806,7 +858,7 @@ impl<'l, 'a> Writer<'l, 'a> {
       }
       let member: Member<'a> = model.member(id);
       if first {
-        self.push(" {\n")?;
+        self.push_open(" {\n")?;
       }
       if let Some(description) = member.description() {
         if !first {
@@ -827,7 +879,7 @@ impl<'l, 'a> Writer<'l, 'a> {
       self.push("\n")?;
     }
     if !first {
-      self.push("}")?;
+      self.push_close("}")?;
     }
     self.push("\n")
   }
@@ -852,7 +904,7 @@ impl<'l, 'a> Writer<'l, 'a> {
     let spread = arguments
       .iter()
       .any(|&id: &MemberId| model.member(id).description().is_some());
-    self.push("(")?;
+    self.push_open("(")?;
     for (place, id) in arguments.into_iter().enumerate() {
       let argument = model.member(id);
       if spread {
@@ -874,7 +926,7 @@ impl<'l, 'a> Writer<'l, 'a> {
     if spread {
       self.push("\n  ")?;
     }
-    self.push(")")
+    self.push_close(")")
   }
 
   /// Adds `: ` and the type that `member` has in the type of `row`, and the default of an argument
@@ -891,8 +943,7 @@ impl<'l, 'a> Writer<'l, 'a> {
     };
     self.push(": ")?;
     let at = model.type_expr(written).location();
-    let spelled = self.spell(used.ty, used.non_null, side, at);
-    self.word(&spelled, at)?;
+    self.write_type(used.ty, used.non_null, side, at)?;
     match side {
       Side::Input => self.default(member, row, used),
       Side::Output => Ok(()),
@@ -933,9 +984,9 @@ impl<'l, 'a> Writer<'l, 'a> {
       Deprecation::Reason(reason) => {
         self.push(" @deprecated")?;
         if reason != NO_REASON {
-          self.push("(reason: ")?;
+          self.push_open("(reason: ")?;
           self.quoted(reason)?;
-          self.push(")")?;
+          self.push_close(")")?;
         }
         Ok(())
       }
