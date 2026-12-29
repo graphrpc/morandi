@@ -6344,7 +6344,7 @@ fn one_request_error(result: &RequestErrorResult<J>, expected: StartError) {
   );
   let entry = errors.next().expect("non-empty by construction");
   assert!(
-    matches!(entry, RequestErrorEntry::Start(raised) if raised == expected),
+    matches!(entry, RequestErrorEntry::Start(&raised) if raised == expected),
     "the entry is the executor's own refusal, and this one: {entry:?}"
   );
   assert_eq!(

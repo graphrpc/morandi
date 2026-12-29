@@ -415,3 +415,391 @@ fn generic_introspection_list_aliases_stop_scanning_after_rollback_exhaustion() 
     "only the first two aliases should scan the leading deprecated fields"
   );
 }
+
+/// Oversized known-length introspection lists (such as a union's `possibleTypes`) refuse
+/// immediately at the shared list door without building and rolling back elements, leaving the
+/// rollback allowance intact for later siblings.
+#[test]
+fn oversized_union_possible_types_refuses_without_spending_rollback_allowance() {
+  use core::num::NonZeroU32;
+
+  use morandi_parser::graphql::syntactic::executable_document;
+
+  use crate::{
+    Executor, Kind, Leaf, Limits, Resource, Values,
+    json::{Json, write_response_with},
+  };
+
+  #[derive(Clone, Copy, Debug)]
+  enum Val {
+    Root,
+    Xs,
+    Int(i32),
+  }
+
+  struct Sp;
+
+  impl Values for Sp {
+    type Value = Val;
+
+    fn is_null(&self, _: &Val) -> bool {
+      false
+    }
+
+    fn as_bool(&self, _: &Val) -> Option<bool> {
+      None
+    }
+
+    fn as_str<'a>(&'a self, _: &'a Val) -> Option<&'a str> {
+      None
+    }
+
+    fn list_len(&self, value: &Val) -> Option<usize> {
+      match value {
+        Val::Xs => Some(1),
+        Val::Root | Val::Int(_) => None,
+      }
+    }
+
+    fn list_item(&mut self, value: &Val, index: usize) -> Val {
+      match (value, index) {
+        (Val::Xs, 0) => Val::Int(1),
+        _ => unreachable!("unexpected list access: {value:?}[{index}]"),
+      }
+    }
+
+    fn type_name<'a>(&'a self, _: &'a Val) -> Option<&'a str> {
+      None
+    }
+
+    fn coerce_leaf(&mut self, value: Val, _: Leaf<'_>) -> Option<Val> {
+      Some(value)
+    }
+
+    fn variable(&mut self, _: &str) -> Option<Val> {
+      None
+    }
+  }
+
+  let sdl = "
+    type Query { xs: [Int] u: U }
+    union U = T1 | T2 | T3 | T4 | T5
+    type T1 { x: Int }
+    type T2 { x: Int }
+    type T3 { x: Int }
+    type T4 { x: Int }
+    type T5 { x: Int }
+  ";
+  let query = r#"{
+    __type(name: "U") {
+      a: possibleTypes { name }
+      b: possibleTypes { name }
+      c: possibleTypes { name }
+    }
+    xs
+  }"#;
+  let schema_doc = syntactic::parse(type_system_document, sdl).expect("fixture SDL parses");
+  let schema = Schema::build(&schema_doc).expect("fixture SDL builds");
+  let document = syntactic::parse(executable_document, query).expect("fixture query parses");
+
+  let limits = Limits::new().with_max_response_slots(NonZeroU32::new(10).unwrap());
+  let mut space = Sp;
+  let mut executor = Executor::with_limits(&schema, &document, limits);
+  executor
+    .start(&mut space, None, Val::Root)
+    .expect("operation starts cleanly");
+
+  while let Some(req) = executor.poll_resolve(&mut space) {
+    let id = req.id();
+    assert_eq!(req.name(), "xs");
+    executor.handle_resolved(&mut space, id, Val::Xs);
+  }
+
+  assert_eq!(executor.split_ref().1.given_back, 0);
+
+  let response = executor.poll_response().expect("response is ready");
+  let errors: Vec<_> = response
+    .errors()
+    .map(|e| (e.kind(), e.resource(), e.path().to_string()))
+    .collect();
+  assert_eq!(
+    errors,
+    vec![
+      (
+        Kind::ExecutorBudget,
+        Some(Resource::ResponseSlots),
+        "__type.a".to_owned(),
+      ),
+      (
+        Kind::ExecutorBudget,
+        Some(Resource::ResponseSlots),
+        "__type.b".to_owned(),
+      ),
+      (
+        Kind::ExecutorBudget,
+        Some(Resource::ResponseSlots),
+        "__type.c".to_owned(),
+      ),
+    ]
+  );
+
+  let mut rendered = String::new();
+  write_response_with(
+    &mut rendered,
+    &response,
+    query,
+    |val, json: &mut Json<_>| match val {
+      Val::Int(n) => json.int_leaf(i64::from(*n)),
+      _ => json.null(),
+    },
+  )
+  .expect("response renders to JSON");
+  assert!(
+    rendered.ends_with(r#","data":{"__type":{"a":null,"b":null,"c":null},"xs":[1]}}"#),
+    "unexpected rendered JSON: {rendered}"
+  );
+}
+
+/// Every introspection list whose exact length is known without scanning (`interfaces`,
+/// `Directive.locations`, and `directives`/`args`/`enumValues`/`inputFields` with
+/// `includeDeprecated: true`) refuses immediately with `given_back == 0`, while filtered lists
+/// (`includeDeprecated: false`, `fields`, and `types`) pass `None` and succeed when the emitted
+/// length fits.
+#[test]
+fn known_length_introspection_lists_refuse_early_and_filtered_lists_fit() {
+  use core::num::NonZeroU32;
+
+  use morandi_parser::graphql::syntactic::executable_document;
+
+  use crate::{Executor, Kind, Leaf, Limits, Resource, Values};
+
+  struct EmptySpace;
+
+  impl Values for EmptySpace {
+    type Value = ();
+
+    fn is_null(&self, _: &()) -> bool {
+      false
+    }
+    fn as_bool(&self, _: &()) -> Option<bool> {
+      None
+    }
+    fn as_str<'a>(&'a self, _: &'a ()) -> Option<&'a str> {
+      None
+    }
+    fn list_len(&self, _: &()) -> Option<usize> {
+      None
+    }
+    fn list_item(&mut self, _: &(), _: usize) {}
+    fn type_name<'a>(&'a self, _: &'a ()) -> Option<&'a str> {
+      None
+    }
+    fn coerce_leaf(&mut self, (): (), _: Leaf<'_>) -> Option<()> {
+      Some(())
+    }
+    fn variable(&mut self, _: &str) -> Option<()> {
+      None
+    }
+  }
+
+  let run =
+    |sdl: &str, query: &str, max_slots: u32| -> (u64, Vec<(Kind, Option<Resource>, String)>) {
+      let schema_doc = syntactic::parse(type_system_document, sdl).expect("fixture SDL parses");
+      let schema = Schema::build(&schema_doc).expect("fixture SDL builds");
+      let document = syntactic::parse(executable_document, query).expect("fixture query parses");
+      let limits = Limits::new().with_max_response_slots(NonZeroU32::new(max_slots).unwrap());
+      let mut space = EmptySpace;
+      let mut executor = Executor::with_limits(&schema, &document, limits);
+      executor
+        .start(&mut space, None, ())
+        .expect("operation starts cleanly");
+      assert!(executor.poll_resolve(&mut space).is_none());
+      let given_back = executor.split_ref().1.given_back;
+      let response = executor.poll_response().expect("response is ready");
+      let errors = response
+        .errors()
+        .map(|e| (e.kind(), e.resource(), e.path().to_string()))
+        .collect();
+      (given_back, errors)
+    };
+
+  // 1. `interfaces`: 3 interfaces with 2 slots remaining -> immediate refusal, `given_back == 0`.
+  let (given_back, errors) = run(
+    "interface I1 { x: Int } interface I2 { x: Int } interface I3 { x: Int } \
+     type O implements I1 & I2 & I3 { x: Int } type Query { o: O }",
+    r#"{ __type(name: "O") { a: interfaces { name } b: interfaces { name } } }"#,
+    6,
+  );
+  assert_eq!(given_back, 0);
+  assert_eq!(
+    errors,
+    vec![
+      (
+        Kind::ExecutorBudget,
+        Some(Resource::ResponseSlots),
+        "__type.a".to_owned(),
+      ),
+      (
+        Kind::ExecutorBudget,
+        Some(Resource::ResponseSlots),
+        "__type.b".to_owned(),
+      ),
+    ]
+  );
+
+  // 2. `Directive.locations`: `@d` has 5 locations; 10 slots live before `@d.locations`, so
+  // `max_slots = 14` leaves 4 < 5 -> immediate refusal, `given_back == 0`.
+  let (given_back, errors) = run(
+    "directive @d on QUERY | MUTATION | SUBSCRIPTION | FIELD | OBJECT type Query { x: Int }",
+    "{ __schema { directives { locations } } }",
+    14,
+  );
+  assert_eq!(given_back, 0);
+  assert_eq!(
+    errors,
+    vec![(
+      Kind::ExecutorBudget,
+      Some(Resource::ResponseSlots),
+      "__schema.directives.0.locations".to_owned(),
+    )]
+  );
+
+  // 3. `directives(includeDeprecated: true)`: 5 built-in directives, 3 slots live, `max_slots = 7`
+  // leaves 4 < 5 -> immediate refusal, `given_back == 0`.
+  let (given_back, errors) = run(
+    "type Query { x: Int }",
+    "{ __schema { directives(includeDeprecated: true) { name } } }",
+    7,
+  );
+  assert_eq!(given_back, 0);
+  assert_eq!(
+    errors,
+    vec![(
+      Kind::ExecutorBudget,
+      Some(Resource::ResponseSlots),
+      "__schema.directives".to_owned(),
+    )]
+  );
+
+  // 4. `enumValues`: `includeDeprecated: true` (4 > 3 remaining) refuses with `given_back == 0`;
+  // `includeDeprecated: false` (1 active + `name` = 2 <= 2 remaining) succeeds.
+  let enum_sdl = "enum E { A B @deprecated C @deprecated D @deprecated } type Query { e: E }";
+  let (given_back, errors) = run(
+    enum_sdl,
+    r#"{ __type(name: "E") { a: enumValues(includeDeprecated: true) { name } b: enumValues(includeDeprecated: true) { name } } }"#,
+    7,
+  );
+  assert_eq!(given_back, 0);
+  assert_eq!(errors.len(), 2);
+  let (given_back, errors) = run(
+    enum_sdl,
+    r#"{ __type(name: "E") { enumValues { name } } }"#,
+    5,
+  );
+  assert_eq!(given_back, 0);
+  assert!(
+    errors.is_empty(),
+    "filtered enumValues should fit: {errors:?}"
+  );
+
+  // 5. `inputFields`: `includeDeprecated: true` (4 > 3 remaining) refuses with `given_back == 0`;
+  // `includeDeprecated: false` (1 active + `name` = 2 <= 2 remaining) succeeds.
+  let input_sdl = "input In { a: Int b: Int @deprecated c: Int @deprecated d: Int @deprecated } type Query { q(i: In): Int }";
+  let (given_back, errors) = run(
+    input_sdl,
+    r#"{ __type(name: "In") { a: inputFields(includeDeprecated: true) { name } b: inputFields(includeDeprecated: true) { name } } }"#,
+    7,
+  );
+  assert_eq!(given_back, 0);
+  assert_eq!(errors.len(), 2);
+  let (given_back, errors) = run(
+    input_sdl,
+    r#"{ __type(name: "In") { inputFields { name } } }"#,
+    5,
+  );
+  assert_eq!(given_back, 0);
+  assert!(
+    errors.is_empty(),
+    "filtered inputFields should fit: {errors:?}"
+  );
+
+  // 6. `args` (`__Field.args` and `__Directive.args`): `includeDeprecated: true` (4 > 3 remaining)
+  // refuses with `given_back == 0`; `includeDeprecated: false` (1 active + `name` = 2 <= 2
+  // remaining) succeeds. `__Field.args` is non-null (`[__InputValue!]!`), so failing `a` discards
+  // `fields[0]` before sibling `b` runs.
+  let args_sdl =
+    "type Query { f(a: Int, b: Int @deprecated, c: Int @deprecated, d: Int @deprecated): Int }";
+  let (given_back, errors) = run(
+    args_sdl,
+    r#"{ __type(name: "Query") { fields { a: args(includeDeprecated: true) { name } b: args(includeDeprecated: true) { name } } } }"#,
+    9,
+  );
+  assert_eq!(given_back, 0);
+  assert_eq!(
+    errors,
+    vec![(
+      Kind::ExecutorBudget,
+      Some(Resource::ResponseSlots),
+      "__type.fields.0.a".to_owned(),
+    )]
+  );
+  let (given_back, errors) = run(
+    args_sdl,
+    r#"{ __type(name: "Query") { fields { args { name } } } }"#,
+    7,
+  );
+  assert_eq!(given_back, 0);
+  assert!(errors.is_empty(), "filtered args should fit: {errors:?}");
+  // `__Directive.args`: 10 slots live before `@d.args` (Root + `__schema` + `directives` + 6
+  // directives + `args`), `max_slots = 13` leaves 3 < 4 -> immediate refusal, `given_back == 0`.
+  let (given_back, errors) = run(
+    "directive @d(a: Int, b: Int @deprecated, c: Int @deprecated, d: Int @deprecated) on FIELD \
+     type Query { x: Int }",
+    "{ __schema { directives { args(includeDeprecated: true) { name } } } }",
+    13,
+  );
+  assert_eq!(given_back, 0);
+  assert_eq!(
+    errors,
+    vec![(
+      Kind::ExecutorBudget,
+      Some(Resource::ResponseSlots),
+      "__schema.directives.0.args".to_owned(),
+    )]
+  );
+
+  // 7. `fields(includeDeprecated: true)` passes `None` so reserved meta-fields (`__typename`,
+  // `__schema`, `__type`) do not cause a false refusal when the single user field fits.
+  let (given_back, errors) = run(
+    "type Query { a: Int }",
+    r#"{ __type(name: "Query") { fields(includeDeprecated: true) { name } } }"#,
+    5,
+  );
+  assert_eq!(given_back, 0);
+  assert!(errors.is_empty(), "Query.fields should fit: {errors:?}");
+
+  // 8. `__Schema.types` passes `None` so unreferenced built-in scalars (`Float`, `ID`) do not
+  // cause a false refusal when the introspected types fit exactly.
+  let types_sdl = "type Query { a: Int }";
+  let schema_doc = syntactic::parse(type_system_document, types_sdl).expect("fixture SDL parses");
+  let schema = Schema::build(&schema_doc).expect("fixture SDL builds");
+  let introspected = schema
+    .types()
+    .iter()
+    .filter(|def| def.is_introspected())
+    .count();
+  assert!(
+    introspected < schema.types().len(),
+    "fixture should have unreferenced built-in scalars"
+  );
+  let (given_back, errors) = run(
+    types_sdl,
+    "{ __schema { types { name @skip(if: true) } } }",
+    u32::try_from(3 + introspected).unwrap(),
+  );
+  assert_eq!(given_back, 0);
+  assert!(
+    errors.is_empty(),
+    "introspected types should fit: {errors:?}"
+  );
+}

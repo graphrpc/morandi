@@ -5438,3 +5438,140 @@ fn session_ops_vector_respects_slab_limit_without_over_doubling() {
   assert_eq!(session.reserve(None), Err(ReserveRefusal::Full));
   assert_eq!(session.ops.len(), 5);
 }
+
+#[test]
+fn failed_subscription_lends_document_source_for_locations() {
+  // Witness: multiline subscription where explicit `{"n":null}` refuses `tick(n: $n)` at line 2,
+  // column 11; `Output::Failed` lends the document source so the JSON writer resolves locations
+  // without the caller keeping a side copy of the query text.
+  const QUERY: &str = "subscription S($n: Int) {\n  tick(n: $n)\n}";
+  let schema =
+    build_schema("type Query { ok: Boolean }\ntype Subscription { tick(n: Int! = 5): Int }");
+  let start = QUERY.rfind("$n").expect("argument variable present");
+  let expected_span = tokora::SimpleSpan::new(start, start + 2);
+
+  // Case 1: subscription refused before opening a source (`StartError::SourceFieldArguments`).
+  {
+    let vars = read_json(r#"{"n":null}"#, DEFAULT_MAX_DEPTH).expect("valid JSON");
+    let vars_root = vars.root();
+    let mut session: Session<&'static str, TestSpace, ()> = Session::new(SessionLimits::new(4));
+
+    let op = session.reserve(Some(b"sub-loc")).expect("room");
+    let req = OpRequest::new(
+      build_holder(&schema, QUERY),
+      None,
+      &vars_root,
+      TestSpace::default(),
+      Val::Obj(Vec::new()),
+      (),
+      OperationKinds::ALL,
+      None,
+      Limits::default(),
+    );
+    assert_eq!(
+      session.open(op, req).expect("opens into failed output"),
+      OperationKind::Subscription
+    );
+
+    let mut failed_json = String::new();
+    let mut saw_error = None;
+    let mut lent_source = String::new();
+    assert_eq!(
+      session.poll_output(&mut |got, out| {
+        assert_eq!(got, op);
+        let Output::Failed(failed) = out else {
+          panic!("expected Output::Failed, got {out:?}");
+        };
+        assert!(!failed.source_opened());
+        lent_source.push_str(failed.source());
+        saw_error = failed.errors().error();
+        write_request_error_result_with(
+          &mut failed_json,
+          failed.errors(),
+          failed.source(),
+          write_val,
+        )
+        .expect("encodes request error result");
+        Flow::Continue
+      }),
+      1
+    );
+    assert_eq!(lent_source, QUERY);
+    assert_eq!(
+      saw_error,
+      Some(crate::StartError::SourceFieldArguments(expected_span))
+    );
+    assert!(
+      failed_json.contains(r#""locations":[{"line":2,"column":11}]"#),
+      "expected line 2, column 11 in JSON: {failed_json}"
+    );
+    assert!(!failed_json.contains(r#""data""#));
+  }
+
+  // Case 2: already-opened source that ends with `SourceEnd::Error` also lends the document text.
+  {
+    struct OpenOk;
+    impl Resolve<'static, &'static str, TestSpace, (), Owned<&'static str>> for OpenOk {
+      fn field(
+        &mut self,
+        _: &mut FieldCx<'_, &'static str, TestSpace, ()>,
+        _: &FieldRequest<'_, 'static, &'static str, Val, Owned<&'static str>>,
+      ) -> Resolution<Val> {
+        unreachable!()
+      }
+
+      fn source(
+        &mut self,
+        _: &mut FieldCx<'_, &'static str, TestSpace, ()>,
+        _: &SourceField<'_, 'static, &'static str, Val, Owned<&'static str>>,
+      ) -> Resolution<()> {
+        Resolution::Value(())
+      }
+    }
+
+    let vars = read_json(r#"{"n":7}"#, DEFAULT_MAX_DEPTH).expect("valid JSON");
+    let vars_root = vars.root();
+    let mut session: Session<&'static str, TestSpace, ()> = Session::new(SessionLimits::new(4));
+
+    let op = session.reserve(Some(b"sub-end-err")).expect("room");
+    let req = OpRequest::new(
+      build_holder(&schema, QUERY),
+      None,
+      &vars_root,
+      TestSpace::default(),
+      Val::Obj(Vec::new()),
+      (),
+      OperationKinds::ALL,
+      None,
+      Limits::default(),
+    );
+    assert_eq!(
+      session.open(op, req).expect("opens subscription"),
+      OperationKind::Subscription
+    );
+    assert_eq!(session.poll_resolve(&mut OpenOk, 4), 1);
+    assert_eq!(
+      drain_actions(&mut session),
+      vec![SessionAction::SourceDemand(op)]
+    );
+
+    session.handle_source_ended(op, SourceEnd::Error(FieldError::new("stream died")));
+
+    let mut lent_source = String::new();
+    let mut opened = false;
+    assert_eq!(
+      session.poll_output(&mut |got, out| {
+        assert_eq!(got, op);
+        let Output::Failed(failed) = out else {
+          panic!("expected Output::Failed, got {out:?}");
+        };
+        opened = failed.source_opened();
+        lent_source.push_str(failed.source());
+        Flow::Continue
+      }),
+      1
+    );
+    assert!(opened);
+    assert_eq!(lent_source, QUERY);
+  }
+}
