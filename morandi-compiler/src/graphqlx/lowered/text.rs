@@ -92,6 +92,8 @@ pub(super) struct Work {
   pub(super) member_comparisons: u64,
   /// Custom-scalar literals parsed while lowering defaults.
   pub(super) literal_parses: u64,
+  /// Open default literals parsed while lowering or comparing defaults.
+  pub(super) open_parses: u64,
 }
 
 /// What the first application of a directive says for one string argument.
@@ -186,6 +188,7 @@ pub(super) fn write_counted(
     applications: writer.work.applications,
     member_comparisons: writer.defaults.comparisons,
     literal_parses: writer.defaults.literal_parses,
+    open_parses: writer.defaults.open_parses,
   };
   writer.reports.finish()?;
   Ok((
@@ -746,12 +749,13 @@ impl<'l, 'a> Writer<'l, 'a> {
       .map_or(&[], |members: &Vec<FlatMember>| members.as_slice());
     let mut first = true;
     for member in members {
+      let at = model.type_expr(member.at).location();
       let Some(place) = lowered.member_place(member) else {
+        self.unsupported(at, "this union member has no GraphQL type");
         continue;
       };
       self.push(if first { " = " } else { " | " })?;
       first = false;
-      let at = model.type_expr(member.at).location();
       self.word(&lowered.named.types[place].name, at)?;
     }
     self.push("\n")

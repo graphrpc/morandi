@@ -543,7 +543,7 @@
 //! model keeps for that. Defaults of arguments and input fields, input unions, and input maps are
 //! lowered alongside the rest; where a default's written type names a type parameter,
 //! [`Lowering::lower`] refuses spellings GraphQL cannot read, names that are not a value of the
-//! target enum, and values of a union or map.
+//! target enum, values of a union, and non-empty map values (an empty `map!{}` lowers to `[]`).
 //!
 //! | GraphQLx addition | In standard GraphQL | What [`Model`] keeps for it |
 //! |---|---|---|

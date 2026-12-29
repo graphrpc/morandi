@@ -411,9 +411,10 @@ pub enum DiagnosticKind {
   /// [`Lowering::lower`](crate::graphqlx::Lowering::lower) alone reports it.
   LoweredNameCollision,
   /// The name that a lowering makes for a type, or for the field of a union's member in an input, is
-  /// longer than 255 octets, or there is none, for that field or the object around a union's member
-  /// whose own name gives none. Reported at the definition of a type with no type argument, at the
-  /// member for such a field or object, and else at the occurrence that reaches the type first.
+  /// longer than 255 octets, begins with `__` (reserved for GraphQL introspection), or there is
+  /// none, for that field or the object around a union's member whose own name gives none. Reported
+  /// at the definition of a type with no type argument, at the member for such a field or object,
+  /// and else at the occurrence that reaches the type first.
   /// [`Lowering::lower`](crate::graphqlx::Lowering::lower) alone reports it.
   InvalidGraphqlName,
   /// What GraphQL has no words for: a type of more than 15 lists and `!`s, at the occurrence; an

@@ -152,7 +152,6 @@ impl Visitor for MemberTypeKind {
   fn begin(&mut self, cx: &mut Cx<'_>) {
     self.judged = false;
     self.silence = Silence::of(cx);
-    let _ = cx.positions();
     self.fits = Fits::default();
     self.verdicts = BTreeMap::new();
     self.base_named = BTreeMap::new();

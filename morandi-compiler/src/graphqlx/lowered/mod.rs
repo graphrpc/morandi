@@ -10,13 +10,14 @@ use super::{
   analysis::Analysis,
   builtin::{ALIASES, BuiltinAlias, BuiltinName, Target},
   diagnostic::Diagnostics,
-  id::{DefId, MemberId, PoolRange, TyId, TypeExprId},
+  id::{DefId, MemberId, PoolRange, Sym, TyId, TypeExprId},
   model::{
-    Def, Member, Model, NamedTy, Origin, Path, TyKind, TypeExpr, TypeExprKind, TypeParamRef,
+    Def, DefKind, Member, Model, NamedTy, Origin, Path, TyKind, TypeExpr, TypeExprKind,
+    TypeParamRef,
   },
 };
 
-use closed::RowId;
+use closed::{Head, RowId, Rows};
 use names::{Around, Called, Named, Of, Position};
 use text::{Mark, Text};
 use walk::{FlatMember, MapEntry};
@@ -66,16 +67,21 @@ const MAX_TEXT_BYTES: u32 = 1 << 26;
 /// | an entry of `HashMap<string, i32>` | `StringIntEntry`, and in an input `StringIntEntryInput` |
 /// | `u64`, `bytes`, which GraphQL has not | `U64`, `Bytes` |
 ///
-/// Two types of one name are refused, as is a made-up name of more than 255 octets.
+/// Two types of one name are refused, as is a made-up name that exceeds 255 octets or begins with
+/// `__` (reserved for GraphQL introspection).
 ///
 /// # Budgets
 ///
 /// A small schema can have very many types, since a generic definition is copied for each of its
 /// instantiations. [`with_max_rows`](Self::with_max_rows) bounds what is made of it. A row is spent
-/// for each closed type put together, and for each of its arguments; for each type reached; and for
+/// for each closed type put together, and for each of its arguments; for each type reached; for
 /// each field, argument, input field, `implements` entry and member of a union that is looked at,
 /// in each type that has it, an interface among a union's members counting once for each object,
-/// and what lies in a union in a union once for each of the two. Past it the answer is a
+/// and what lies in a union in a union once for each of the two; and for interface discovery: once
+/// on entering discovery for each interface named in a position, once for each candidate
+/// `implements` entry scanned for that interface's definition (plus closing the declared interface
+/// and implementing object), and once for each implementing object brought into the schema. Past it
+/// the answer is a
 /// [`ResourceLimit`](super::DiagnosticKind::ResourceLimit). Instantiations copy the descriptions
 /// of their definitions, so the text can be far larger than its source:
 /// [`with_max_text_bytes`](Self::with_max_text_bytes) bounds it, with the same answer.
@@ -87,11 +93,12 @@ const MAX_TEXT_BYTES: u32 = 1 << 26;
 /// What GraphQL has no words for is an
 /// [`UnsupportedInGraphql`](super::DiagnosticKind::UnsupportedInGraphql): a type of more than 15
 /// lists and `!`s; an argument or input field left out that is non-null and has no default; a field
-/// left out of a type though an interface that the type declares shows it; and a `TypeRef`. So is
-/// the default of an argument or an input field where GraphQL would not give a resolver the very
-/// value that GraphQLx does: one that sets a field left out, one of a custom scalar that GraphQL
-/// cannot spell, and, where the member's type names a type parameter, one that holds a name that is
-/// no enum's value, or a value of a union or a map. Two members of a union that an input holds may
+/// left out of a type though an interface that the type declares shows it; an introspection type
+/// among a union's members; and a `TypeRef`. So is the default of an argument or an input field
+/// where GraphQL would not give a resolver the very value that GraphQLx does: one that sets a field
+/// left out, one of a custom scalar that GraphQL cannot spell, and, where the member's type names a
+/// type parameter, one that holds a name that is no enum's value, a value of a union, or a
+/// non-empty map (an empty `map!{}` lowers to `[]`). Two members of a union that an input holds may
 /// not have one name there, which [`union_member_key`] gives. The default of an output field or of
 /// a definition is no error: GraphQL has none, and nothing is written.
 ///
@@ -199,10 +206,11 @@ impl<F: Fn(Member<'_>) -> bool> Lowering<F> {
     self
   }
 
-  /// The most simultaneously open brackets admitted when re-parsing a default literal (a custom
-  /// scalar's, or one whose written type names a type parameter): the parser's own default (24)
-  /// unless set, on the same scale as `SyntacticLimits::with_max_nesting_depth`. Raise this to
-  /// match when the analysis itself was parsed under a wider nesting ceiling.
+  /// The most simultaneously open brackets admitted inside a default literal when it is re-parsed
+  /// (a custom scalar's, or one whose written type names a type parameter), excluding any enclosing
+  /// definition: `[[1]]` uses 2, `[1]` uses 1, and a scalar uses 0. Defaults to the parser's own
+  /// default (24). Raise this to match when the analysis itself was parsed under a wider nesting
+  /// ceiling.
   #[inline]
   #[must_use]
   pub fn with_max_nesting_depth(mut self, max: usize) -> Self {
@@ -295,16 +303,11 @@ impl<F: Fn(Member<'_>) -> bool> Lowering<F> {
         at.get_or_insert(occurrence.location());
       }
     }
-    self
-      .types
-      .iter()
-      .map(|&ty: &TyId| walk::Further {
+    written
+      .into_iter()
+      .map(|(ty, at): (TyId, Option<Location>)| walk::Further {
         ty,
-        at: written
-          .get(&ty)
-          .copied()
-          .flatten()
-          .unwrap_or_else(|| defined(model, ty)),
+        at: at.unwrap_or_else(|| defined(model, ty)),
       })
       .collect()
   }
@@ -387,10 +390,7 @@ impl Lowered<'_> {
   /// of its entry for a map, which is a list of them. A `NonZero` is called as what it holds is.
   /// `None` for a list and a set, which have no name, and for a type that no root reaches there.
   pub fn name_of(&self, ty: ClosedType<'_>, side: Side) -> Option<&str> {
-    let mut ty = ty.row_in(&self.named.closed.rows)?;
-    if self.named.closed.rows.def(ty) == Some(self.model.builtins().non_zero()) {
-      ty = self.named.closed.rows.args(ty).first()?.ty;
-    }
+    let ty = ty.row_in(&self.named.closed.rows)?;
     Some(match *self.named.called.get(&Position { ty, side })? {
       Called::Type(at) => &*self.named.types.get(at)?.name,
       Called::Specified(name) => name,
@@ -739,8 +739,9 @@ pub enum Side {
 /// The name of the field that stands for `member`, one of a union's
 /// [`union_members`](crate::graphqlx::Def::union_members), in the `@oneOf` input object that an
 /// input union is in GraphQL: `{ byName: { … } }` is a value of `ByName`. `None` for a member that
-/// names a type parameter, whose name is each instantiation's own, one that did not resolve, and one
-/// whose name would be no GraphQL Name, `_1` among them.
+/// names a type parameter, whose name is each instantiation's own, a member that resolves to a union
+/// (which flattens into its own members), one that did not resolve, and one whose name would be no
+/// GraphQL Name, `_1` among them.
 ///
 /// It is the member's name in lowerCamelCase, as the schema writes the member: the last segment of
 /// its path, an alias of a `use` or a type alias as it is, whatever a generator calls the type. Then
@@ -768,7 +769,20 @@ pub enum Side {
 /// | `[[Point]]` | `pointListList` |
 /// | `Page<User>` | `pageUser` |
 pub fn union_member_key(model: &Model, member: TypeExprId) -> Option<String> {
-  member_key(model, member, |_: TypeParamRef| None, usize::MAX).ok()
+  if let TyKind::Named(NamedTy { def, .. }) = model.ty(model.type_expr(member).ty()).kind()
+    && model.def(def).kind() == DefKind::Union
+  {
+    return None;
+  }
+  member_key(
+    model,
+    member,
+    |_: TypeParamRef| None,
+    None,
+    usize::MAX,
+    None,
+  )
+  .ok()
 }
 
 /// Why a union's member has no key.
@@ -780,46 +794,88 @@ enum NoKey {
   TooLong,
 }
 
+/// Cached normalized word forms of identifier segments and closed-row names, capped at the
+/// caller's maximum key length so each distinct name is scanned at most once across a lowering.
+#[derive(Default)]
+struct KeyCache {
+  /// Normalized segments for written identifier symbols.
+  syms: BTreeMap<Sym, Result<String, NoKey>>,
+  /// Normalized segments for closed type rows substituted via type parameters.
+  rows: BTreeMap<RowId, Result<String, NoKey>>,
+  /// Input bytes scanned by `push_words` while building cached segments in tests.
+  #[cfg(test)]
+  scanned_bytes: u64,
+}
+
 /// [`union_member_key`] of `member`, with what `argument` answers in place of each type parameter,
-/// when it has `most` octets at most. A name in it that is longer is not read.
-fn member_key<'n>(
-  model: &'n Model,
+/// when the generated key has `most` octets at most. When `cache` is provided, each identifier
+/// segment and substituted row is normalized at most once across calls, measuring normalized
+/// output length rather than unnormalized intermediate type names.
+fn member_key(
+  model: &Model,
   member: TypeExprId,
-  argument: impl Fn(TypeParamRef) -> Option<&'n str>,
+  argument: impl Fn(TypeParamRef) -> Option<RowId>,
+  rows: Option<&Rows>,
   most: usize,
+  mut cache: Option<&mut KeyCache>,
 ) -> Result<String, NoKey> {
   let mut key = String::new();
   // `None` stands after a list's element.
   let mut pending: Vec<Option<TypeExprId>> = vec![Some(member)];
   while let Some(next) = pending.pop() {
-    let name = match next {
-      None => "List",
+    let capitalize = !key.is_empty();
+    match next {
+      None => push_words(&mut key, "List", most, capitalize)?,
       Some(part) => {
         let part = model.type_expr(part);
         match part.kind() {
           TypeExprKind::List(element) => {
             pending.extend([None, Some(element)]);
-            continue;
           }
           TypeExprKind::Named(_) | TypeExprKind::Alias(_) => {
-            let name = part
+            let sym = part
               .path()
-              .and_then(|path: Path<'n>| path.segments().last().copied())
+              .and_then(|path: Path<'_>| path.segments().last().copied())
               .ok_or(NoKey::NoName)?;
             pending.extend(part.written_args().iter().rev().copied().map(Some));
-            written_scalar(model, part).unwrap_or_else(|| model.name(name))
+            if let Some(scalar) = written_scalar(model, part) {
+              push_words(&mut key, scalar, most, capitalize)?;
+            } else if let Some(cache) = cache.as_deref_mut() {
+              let KeyCache {
+                syms,
+                #[cfg(test)]
+                scanned_bytes,
+                ..
+              } = cache;
+              let normalized = syms.entry(sym).or_insert_with(|| {
+                let raw = model.name(sym);
+                #[cfg(test)]
+                {
+                  *scanned_bytes = scanned_bytes.saturating_add(raw.len() as u64);
+                }
+                normalize_words(raw, most)
+              });
+              let segment = normalized.as_ref().map_err(|&why: &NoKey| why)?;
+              push_normalized(&mut key, segment, most)?;
+            } else {
+              push_words(&mut key, model.name(sym), most, capitalize)?;
+            }
           }
-          TypeExprKind::Param(param) => argument(param).ok_or(NoKey::NoName)?,
+          TypeExprKind::Param(param) => {
+            let row = argument(param).ok_or(NoKey::NoName)?;
+            let rows = rows.ok_or(NoKey::NoName)?;
+            if let Some(cache) = cache.as_deref_mut() {
+              let segment = normalized_row(model, rows, row, most, cache)?;
+              push_normalized(&mut key, segment, most)?;
+            } else {
+              let mut local = KeyCache::default();
+              let segment = normalized_row(model, rows, row, most, &mut local)?;
+              push_normalized(&mut key, segment, most)?;
+            }
+          }
           TypeExprKind::Unresolved => return Err(NoKey::NoName),
         }
       }
-    };
-    if name.len() > most {
-      return Err(NoKey::TooLong);
-    }
-    push_words(&mut key, name);
-    if key.len() > most {
-      return Err(NoKey::TooLong);
     }
   }
   if key.starts_with(|first: char| first.is_ascii_alphabetic()) {
@@ -827,6 +883,111 @@ fn member_key<'n>(
   } else {
     Err(NoKey::NoName)
   }
+}
+
+/// Returns the cached PascalCase normalized key segment for closed type `target` (capped at
+/// `most` octets), computing it bottom-up across `rows` so unnormalized intermediate type names
+/// never cause false `TooLong` or `NoName` rejections.
+fn normalized_row<'c>(
+  model: &Model,
+  rows: &Rows,
+  target: RowId,
+  most: usize,
+  cache: &'c mut KeyCache,
+) -> Result<&'c str, NoKey> {
+  if !cache.rows.contains_key(&target) {
+    let mut stack: Vec<(RowId, bool)> = vec![(target, false)];
+    while let Some((row, ready)) = stack.pop() {
+      if cache.rows.contains_key(&row) {
+        continue;
+      }
+      if !ready {
+        stack.push((row, true));
+        for arg in rows.args(row).iter().rev() {
+          if !cache.rows.contains_key(&arg.ty) {
+            stack.push((arg.ty, false));
+          }
+        }
+        continue;
+      }
+      let built = build_row_segment(model, rows, row, most, cache);
+      cache.rows.insert(row, built);
+    }
+  }
+  cache
+    .rows
+    .get(&target)
+    .ok_or(NoKey::NoName)?
+    .as_deref()
+    .map_err(|&why: &NoKey| why)
+}
+
+/// Builds the PascalCase normalized key segment for `row` after every child row in
+/// `rows.args(row)` is cached in `cache.rows`.
+fn build_row_segment(
+  model: &Model,
+  rows: &Rows,
+  row: RowId,
+  most: usize,
+  cache: &mut KeyCache,
+) -> Result<String, NoKey> {
+  let mut out = String::new();
+  match rows.head(row) {
+    Head::List => {
+      let Some(&arg) = rows.args(row).first() else {
+        return Err(NoKey::NoName);
+      };
+      let child = cache
+        .rows
+        .get(&arg.ty)
+        .ok_or(NoKey::NoName)?
+        .as_deref()
+        .map_err(|&why: &NoKey| why)?;
+      push_row_part(&mut out, child, arg.non_null, most)?;
+      push_row_part(&mut out, "List", false, most)?;
+    }
+    Head::Def(def) => {
+      let of = model.def(def);
+      let args = rows.args(row);
+      if args.is_empty()
+        && let Some(scalar) = graphql_scalar(of)
+      {
+        push_words(&mut out, scalar, most, true)?;
+      } else {
+        let raw = of.name();
+        #[cfg(test)]
+        {
+          cache.scanned_bytes = cache.scanned_bytes.saturating_add(raw.len() as u64);
+        }
+        push_words(&mut out, raw, most, true)?;
+      }
+      for arg in args {
+        let child = cache
+          .rows
+          .get(&arg.ty)
+          .ok_or(NoKey::NoName)?
+          .as_deref()
+          .map_err(|&why: &NoKey| why)?;
+        push_row_part(&mut out, child, arg.non_null, most)?;
+      }
+    }
+  }
+  Ok(out)
+}
+
+/// Appends a normalized row part and optional `"NonNull"` suffix to `out`, stopping if `out`
+/// would exceed `most` octets.
+fn push_row_part(out: &mut String, part: &str, non_null: bool, most: usize) -> Result<(), NoKey> {
+  let extra = if non_null { "NonNull".len() } else { 0 };
+  let added = part.len().saturating_add(extra);
+  if out.len().saturating_add(added) > most {
+    return Err(NoKey::TooLong);
+  }
+  out.push_str(part);
+  if non_null {
+    out.push_str("NonNull");
+  }
+  Ok(())
 }
 
 /// GraphQL's own name of `def`, when it is one of the five scalars that GraphQL names: `Int` for
@@ -928,8 +1089,43 @@ pub fn list_name(element: NamePart<'_>) -> String {
   name
 }
 
-/// Appends the words of `name` to `key`, as [`union_member_key`] reads and writes them.
-fn push_words(key: &mut String, name: &str) {
+/// Normalizes one identifier segment into PascalCase words (first non-`_` letter uppercased),
+/// stopping with `Err(NoKey::TooLong)` if the normalized output would exceed `most` octets.
+fn normalize_words(name: &str, most: usize) -> Result<String, NoKey> {
+  let mut out = String::new();
+  push_words(&mut out, name, most, true)?;
+  Ok(out)
+}
+
+/// Appends a PascalCase normalized segment from [`normalize_words`] to `key`, lowercasing its
+/// first character when `key` is still empty.
+fn push_normalized(key: &mut String, segment: &str, most: usize) -> Result<(), NoKey> {
+  if segment.is_empty() {
+    return Ok(());
+  }
+  if key.len().saturating_add(segment.len()) > most {
+    return Err(NoKey::TooLong);
+  }
+  if key.is_empty() {
+    let mut chars = segment.chars();
+    if let Some(first) = chars.next() {
+      key.push(first.to_ascii_lowercase());
+      key.push_str(chars.as_str());
+    }
+  } else {
+    key.push_str(segment);
+  }
+  Ok(())
+}
+
+/// Appends the words of `name` to `key`, as [`union_member_key`] reads and writes them, stopping
+/// with `Err(NoKey::TooLong)` if `key` would exceed `most` octets.
+fn push_words(
+  key: &mut String,
+  name: &str,
+  most: usize,
+  mut capitalize_first: bool,
+) -> Result<(), NoKey> {
   let mut letters = name.chars().peekable();
   let (mut starts, mut upper) = (true, false);
   while let Some(letter) = letters.next() {
@@ -943,13 +1139,19 @@ fn push_words(key: &mut String, name: &str) {
     } else if letter.is_ascii_lowercase() {
       upper = false;
     }
-    if starts && !key.is_empty() {
-      key.push(letter.to_ascii_uppercase());
+    let out = if starts && capitalize_first {
+      letter.to_ascii_uppercase()
     } else {
-      key.push(letter.to_ascii_lowercase());
+      letter.to_ascii_lowercase()
+    };
+    if key.len().saturating_add(out.len_utf8()) > most {
+      return Err(NoKey::TooLong);
     }
+    key.push(out);
+    capitalize_first = true;
     starts = false;
   }
+  Ok(())
 }
 
 #[cfg(test)]

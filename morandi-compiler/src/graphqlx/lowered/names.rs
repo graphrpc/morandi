@@ -29,11 +29,13 @@ use crate::graphqlx::{
 };
 
 use super::{
-  NamePart, NoKey, Side,
+  KeyCache, NamePart, NoKey, Side,
   closed::{Arg, Closed, ClosedType, Closer, Head, Passed, RowId, Rows},
   graphql_scalar, instance_name, list_name, member_key,
   reports::Reports,
-  walk::{Declared, FlatMember, Held, MapEntry, Node, Reached, RootType, Use},
+  walk::{
+    Declared, FlatMember, Held, MapEntry, Node, Reached, RootType, Use, diverging_occurrences,
+  },
 };
 
 /// How many octets a name that a lowering makes has at most: what the name of a file may have,
@@ -131,6 +133,9 @@ pub(super) struct Named<'a> {
   pub(super) roots: [Option<RootType>; 3],
   /// What each row is called as a part of a name; `None` for a name that is too long.
   pub(super) parts: Vec<Option<Cow<'a, str>>>,
+  /// Input bytes scanned while normalizing member-key segments in tests.
+  #[cfg(test)]
+  pub(super) key_scan_bytes: u64,
 }
 
 /// Where a closed type was reached first on each side.
@@ -170,6 +175,11 @@ struct Namer<'a> {
   wrappers: BTreeMap<Around, usize>,
   /// What the field of each member is called.
   keys: BTreeMap<Around, String>,
+  /// Cached normalized word forms of identifier segments and substituted row names, capped at
+  /// `LONGEST` octets.
+  key_cache: KeyCache,
+  /// Occurrence trails built while flattening each union, used to label colliding nested members.
+  flat_trails: BTreeMap<RowId, Vec<(TypeExprId, Option<u32>)>>,
   /// The reports.
   reports: Reports,
 }
@@ -186,6 +196,7 @@ pub(super) fn name<'a>(
     asked,
     implementing,
     flat,
+    flat_trails,
     ways,
     wrapped,
     entries,
@@ -203,6 +214,8 @@ pub(super) fn name<'a>(
     called: BTreeMap::new(),
     wrappers: BTreeMap::new(),
     keys: BTreeMap::new(),
+    key_cache: KeyCache::default(),
+    flat_trails,
     reports: Reports::new(ceiling),
   };
   let members = match namer.members(flat, &implementing) {
@@ -215,6 +228,7 @@ pub(super) fn name<'a>(
   namer.definitions(&wrapped, &members);
   namer.entries(&entries);
   namer.scalars();
+  namer.non_zeros();
   let by_name = namer.claim();
   let Namer {
     closer,
@@ -223,9 +237,12 @@ pub(super) fn name<'a>(
     called,
     wrappers,
     keys,
+    key_cache,
     reports,
     ..
   } = namer;
+  #[cfg(not(test))]
+  let _ = key_cache;
   reports.finish()?;
   Ok(Named {
     closed: closer.finish(),
@@ -241,6 +258,8 @@ pub(super) fn name<'a>(
     implements,
     roots,
     parts,
+    #[cfg(test)]
+    key_scan_bytes: key_cache.scanned_bytes,
   })
 }
 
@@ -375,11 +394,17 @@ impl<'a> Namer<'a> {
             .copied()
             .collect();
           let (rows, parts) = (self.closer.rows(), &self.parts);
-          objects.sort_by_key(|object: &RowId| {
-            (
-              rows.def(*object),
-              parts.get(object.index()).and_then(Option::as_deref),
-            )
+          objects.sort_by(|left: &RowId, right: &RowId| {
+            rows
+              .def(*left)
+              .cmp(&rows.def(*right))
+              .then_with(|| {
+                parts
+                  .get(left.index())
+                  .and_then(Option::as_deref)
+                  .cmp(&parts.get(right.index()).and_then(Option::as_deref))
+              })
+              .then_with(|| rows.cmp_structural(*left, *right))
           });
           slot.insert(objects);
         }
@@ -433,7 +458,10 @@ impl<'a> Namer<'a> {
     for (def, rows) in found {
       let mut rows: Vec<(RowId, Reach)> = rows.into_iter().collect();
       rows.sort_by(|a: &(RowId, Reach), b: &(RowId, Reach)| {
-        self.part(a.0).cmp(&self.part(b.0)).then(a.0.cmp(&b.0))
+        self
+          .part(a.0)
+          .cmp(&self.part(b.0))
+          .then_with(|| self.closer.rows().cmp_structural(a.0, b.0))
       });
       let union = model.def(def).kind() == DefKind::Union;
       for (row, reach) in rows {
@@ -518,17 +546,21 @@ impl<'a> Namer<'a> {
   }
 
   /// The key of `member`, a member that the union `union` writes.
-  fn key(&self, union: RowId, member: TypeExprId) -> Result<String, NoKey> {
-    let (rows, parts) = (self.closer.rows(), &self.parts);
+  fn key(&mut self, union: RowId, member: TypeExprId) -> Result<String, NoKey> {
+    let rows = self.closer.rows();
     member_key(
       self.model,
       member,
       // A type parameter is called as its argument is.
       |param: TypeParamRef| {
-        let arg = rows.args(union).get(param.index() as usize)?;
-        parts.get(arg.ty.index())?.as_deref()
+        rows
+          .args(union)
+          .get(param.index() as usize)
+          .map(|arg: &Arg| arg.ty)
       },
+      Some(rows),
       LONGEST,
+      Some(&mut self.key_cache),
     )
   }
 
@@ -558,7 +590,14 @@ impl<'a> Namer<'a> {
         }
         Slot::Occupied(slot) => *slot.get(),
       };
-      let Some(report) = self.reports.start(DiagnosticKind::LoweredNameCollision, at) else {
+      let (earlier, later) = match self.flat_trails.get(&union) {
+        Some(trail) => diverging_occurrences(trail, first.trail, member.trail),
+        None => (first.at, member.at),
+      };
+      let Some(report) = self.reports.start(
+        DiagnosticKind::LoweredNameCollision,
+        model.type_expr(later).location(),
+      ) else {
         continue;
       };
       let message = format!(
@@ -572,7 +611,7 @@ impl<'a> Namer<'a> {
         report
           .message(message)
           .label(
-            model.type_expr(first.at).location(),
+            model.type_expr(earlier).location(),
             "the other member is here",
           )
           .help("write one of them by a type alias, whose name its field then has"),
@@ -654,7 +693,13 @@ impl<'a> Namer<'a> {
     }
     named.sort_by(
       |a: &(String, MapEntry, Location), b: &(String, MapEntry, Location)| {
-        a.0.cmp(&b.0).then(a.1.cmp(&b.1))
+        let rows = self.closer.rows();
+        a.0
+          .cmp(&b.0)
+          .then_with(|| rows.cmp_structural(a.1.key, b.1.key))
+          .then_with(|| rows.cmp_structural(a.1.value.ty, b.1.value.ty))
+          .then(a.1.value.non_null.cmp(&b.1.value.non_null))
+          .then(a.1.side.cmp(&b.1.side))
       },
     );
     let mut places: BTreeMap<MapEntry, usize> = BTreeMap::new();
@@ -727,6 +772,33 @@ impl<'a> Namer<'a> {
     }
   }
 
+  /// Records what each reached `NonZero` is called on the side that reached it: what its inner
+  /// type is called on that side.
+  fn non_zeros(&mut self) {
+    let non_zero = self.model.builtins().non_zero();
+    let rows = self.closer.rows();
+    for node in &self.nodes {
+      if rows.def(node.ty) != Some(non_zero) {
+        continue;
+      }
+      let Some(inner) = rows.args(node.ty).first().map(|arg: &Arg| arg.ty) else {
+        continue;
+      };
+      if let Some(&called) = self.called.get(&Position {
+        ty: inner,
+        side: node.side,
+      }) {
+        self.called.insert(
+          Position {
+            ty: node.ty,
+            side: node.side,
+          },
+          called,
+        );
+      }
+    }
+  }
+
   /// Gives each name to the first type that has it, and reports each other. Answers the places of
   /// the types by their names.
   fn claim(&mut self) -> Vec<usize> {
@@ -735,6 +807,9 @@ impl<'a> Namer<'a> {
     let mut claimed: BTreeMap<&str, Option<usize>> =
       SPECIFIED.iter().map(|name: &&str| (*name, None)).collect();
     for (at, ty) in types.iter().enumerate() {
+      if ty.name.starts_with("__") {
+        continue;
+      }
       let earlier = match claimed.entry(&ty.name) {
         Slot::Vacant(slot) => {
           slot.insert(Some(at));
@@ -770,11 +845,33 @@ impl<'a> Namer<'a> {
     by_name
   }
 
-  /// Adds a type, and answers its place.
+  /// Adds a type, and answers its place. Refuses a made name that begins with `__`, which GraphQL
+  /// reserves for introspection.
   fn push(&mut self, name: Cow<'a, str>, at: Location, of: Of) -> usize {
+    if name.starts_with("__") {
+      self.reserved(at, of, &name);
+    }
     let place = self.types.len();
     self.types.push(Type { name, at, of });
     place
+  }
+
+  /// Reports that the name `name` made for `of`, at `at`, begins with `__`, which GraphQL
+  /// reserves for introspection.
+  fn reserved(&mut self, at: Location, of: Of, name: &str) {
+    let Some(report) = self.reports.start(DiagnosticKind::InvalidGraphqlName, at) else {
+      return;
+    };
+    let what = self.what(of);
+    let name = Excerpt(name.as_bytes());
+    self.reports.keep(
+      report
+        .message(format!(
+          "the name `{name}` that is made for {what} begins with `__`, which GraphQL reserves for \
+           introspection"
+        ))
+        .help("rename the definition or its argument so the made name does not begin with `__`"),
+    );
   }
 
   /// Says that `ty` is the type at `place` on each side that `reach` has.

@@ -157,7 +157,6 @@ impl Visitor for DeprecatedRequired {
   fn begin(&mut self, cx: &mut Cx<'_>) {
     self.judged = false;
     self.silence = Silence::of(cx);
-    let _ = cx.positions();
     self.verdicts = BTreeMap::new();
     self.derived = Derived::default();
   }

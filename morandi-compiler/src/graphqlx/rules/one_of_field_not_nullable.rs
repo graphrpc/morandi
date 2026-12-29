@@ -126,7 +126,6 @@ impl Visitor for OneOfFieldNotNullable {
   fn begin(&mut self, cx: &mut Cx<'_>) {
     self.one_of = false;
     self.silence = Silence::of(cx);
-    let _ = cx.positions();
     self.verdicts = BTreeMap::new();
     self.derived = Derived::default();
   }

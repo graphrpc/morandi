@@ -1,7 +1,12 @@
 //! What the lowering refuses of the types that a schema reaches: what GraphQL has no words for. A
 //! default is judged as it is written, in `values`.
 
-use std::{borrow::Cow, collections::BTreeMap, format, string::String};
+use std::{
+  borrow::Cow,
+  collections::{BTreeMap, BTreeSet},
+  format,
+  string::String,
+};
 
 use tokora::diagnostic::Location;
 
@@ -9,8 +14,8 @@ use crate::{
   graphqlx::{
     code::DiagnosticKind,
     diagnostic::Excerpt,
-    id::MemberId,
-    model::{Collection, Model},
+    id::{MemberId, TypeExprId},
+    model::{Collection, Model, Origin},
   },
   schema::MAX_WRAPPERS,
 };
@@ -231,6 +236,28 @@ impl Checks<'_> {
           None,
           None,
         );
+      }
+    }
+    let mut compat_members: BTreeSet<(RowId, TypeExprId)> = BTreeSet::new();
+    for members in reached.flat.values() {
+      for member in members {
+        let Some(def) = self.rows.def(member.ty) else {
+          continue;
+        };
+        let of = self.model.def(def);
+        if of.origin() == Origin::Compat && compat_members.insert((member.union, member.at)) {
+          let message = format!(
+            "`{}` is a GraphQL introspection type and cannot be a union member",
+            Excerpt(of.name().as_bytes())
+          );
+          refuse(
+            reports,
+            self.model.type_expr(member.at).location(),
+            message.into(),
+            Some("remove the introspection type from the union"),
+            None,
+          );
+        }
       }
     }
   }

@@ -8,7 +8,7 @@
 //! A row's arguments are made before it, so its number is above those of its parts: what is read
 //! off the parts of a type is found for every row in one loop upwards.
 
-use core::fmt;
+use core::{cmp::Ordering, fmt};
 use std::{collections::BTreeMap, vec, vec::Vec};
 
 use crate::graphqlx::{
@@ -106,6 +106,41 @@ impl Rows {
   pub(super) fn args(&self, row: RowId) -> &[Arg] {
     let PoolRange { start, end } = self.row(row).args;
     &self.args[start as usize..end as usize]
+  }
+
+  /// Compares two closed types structurally by their definitions, arguments and significant
+  /// nullability, independent of the traversal order that assigned their row IDs.
+  pub(super) fn cmp_structural(&self, mut a: RowId, mut b: RowId) -> Ordering {
+    loop {
+      if a == b {
+        return Ordering::Equal;
+      }
+      let ord = self.head(a).cmp(&self.head(b));
+      if ord != Ordering::Equal {
+        return ord;
+      }
+      let args_a = self.args(a);
+      let args_b = self.args(b);
+      let ord = args_a.len().cmp(&args_b.len());
+      if ord != Ordering::Equal {
+        return ord;
+      }
+      let mut next = None;
+      for (left, right) in args_a.iter().zip(args_b) {
+        if left.ty != right.ty {
+          next = Some((left.ty, right.ty));
+          break;
+        }
+        let ord = left.non_null.cmp(&right.non_null);
+        if ord != Ordering::Equal {
+          return ord;
+        }
+      }
+      match next {
+        Some((left, right)) => (a, b) = (left, right),
+        None => return Ordering::Equal,
+      }
+    }
   }
 
   /// The record of `row`. A row is told only by the rows that made it, so it is one of them.
@@ -465,8 +500,15 @@ impl<'a> Closer<'a> {
 }
 
 /// A type with no type parameter in it. A lowering makes types that the program writes nowhere, so
-/// the model has no [`TyId`] for each. Two that GraphQL does not tell apart are one and equal, when
-/// they are of one lowering.
+/// the model has no [`TyId`] for each.
+///
+/// Within one lowering, two `ClosedType` values compare equal when they have the same GraphQLx
+/// definition identity and arguments after normalizing insignificant nullability (for example,
+/// `Page<User>` and `Page<User!>` when `Page` only reads `T!` are equal). Equality preserves
+/// GraphQLx definition identity even when two scalars lower to the same GraphQL scalar — `u8` and
+/// `i32` remain unequal though both lower to `Int`, and generated names such as `BoxU8` and
+/// `BoxInt` keep the distinction — so callers cannot use `ClosedType` equality to deduplicate
+/// GraphQL scalar types.
 ///
 /// It is written as GraphQLx writes it, `Page<User>`: a `!` where it tells two types apart, and a
 /// very large one cut short.

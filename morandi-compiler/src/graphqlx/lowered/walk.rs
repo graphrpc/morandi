@@ -38,7 +38,7 @@
 //! build says that nothing grows, and there the budget ends the walk.
 
 use std::{
-  collections::{BTreeMap, BTreeSet},
+  collections::{BTreeMap, BTreeSet, btree_map::Entry as Slot},
   format,
   string::ToString,
   vec::Vec,
@@ -108,6 +108,8 @@ pub(super) struct FlatMember {
   /// The way to it, a run of [`Reached::ways`]: its place among the members of the union
   /// flattened, or that of the union through which it comes, and so on down.
   pub(super) way: PoolRange,
+  /// Its node index in [`Reached::flat_trails`] for the outer flattened union.
+  pub(super) trail: u32,
 }
 
 /// An entry of a map: one for every map of one key and one value.
@@ -169,6 +171,8 @@ pub(super) struct Reached<'a> {
   pub(super) implementing: BTreeMap<RowId, BTreeSet<RowId>>,
   /// The members of each reached union, as [`FlatMember`] has them.
   pub(super) flat: BTreeMap<RowId, Vec<FlatMember>>,
+  /// Occurrence trails built while flattening each union, indexed by trail node number.
+  pub(super) flat_trails: BTreeMap<RowId, Vec<(TypeExprId, Option<u32>)>>,
   /// The ways to the members of the unions, a run for each.
   pub(super) ways: Vec<u32>,
   /// The members that a reached union needs a wrapper for in a result, by the union that writes
@@ -233,6 +237,9 @@ struct Level {
   def: DefId,
   /// The next of its members.
   next: usize,
+  /// The index in `flatten`'s occurrence trail for the member that entered this level; `None` for
+  /// the flattened union itself.
+  trail: Option<u32>,
 }
 
 /// The walk over one analysis.
@@ -264,6 +271,11 @@ struct Walk<'a, 'l, F> {
   implementing: BTreeMap<RowId, BTreeSet<RowId>>,
   /// The members of each union flattened.
   flat: BTreeMap<RowId, Vec<FlatMember>>,
+  /// Nested unions reached more than once while flattening a union: the repeated closed union row,
+  /// the first occurrence that reached it, and the later occurrence.
+  flat_twins: BTreeMap<RowId, Vec<(RowId, TypeExprId, TypeExprId)>>,
+  /// Occurrence trails built while flattening each union, indexed by trail node number.
+  flat_trails: BTreeMap<RowId, Vec<(TypeExprId, Option<u32>)>>,
   /// The ways to those members.
   ways: Vec<u32>,
   /// The wrappers met.
@@ -307,6 +319,8 @@ pub(super) fn walk<'a, F: Fn(Member<'_>) -> bool>(
     asked: BTreeMap::new(),
     implementing: BTreeMap::new(),
     flat: BTreeMap::new(),
+    flat_twins: BTreeMap::new(),
+    flat_trails: BTreeMap::new(),
     ways: Vec::new(),
     wrapped: BTreeMap::new(),
     map_entries: BTreeMap::new(),
@@ -326,6 +340,7 @@ pub(super) fn walk<'a, F: Fn(Member<'_>) -> bool>(
     asked,
     implementing,
     flat,
+    flat_trails,
     ways,
     wrapped,
     map_entries,
@@ -345,6 +360,7 @@ pub(super) fn walk<'a, F: Fn(Member<'_>) -> bool>(
     asked,
     implementing,
     flat,
+    flat_trails,
     ways,
     wrapped,
     entries: map_entries,
@@ -685,13 +701,22 @@ impl<'a, F: Fn(Member<'_>) -> bool> Walk<'a, '_, F> {
   /// Two members may be one type in GraphQL, though the analysis tells them apart. In a result they
   /// are one, and in an input they are refused, since a value would not say which of them it is.
   fn union(&mut self, ty: RowId, side: Side) -> Result<(), Passed> {
-    let mut met: BTreeMap<RowId, TypeExprId> = BTreeMap::new();
+    let members = self.flatten(ty)?;
+    if side == Side::Input
+      && let Some(twins) = self.flat_twins.get(&ty).cloned()
+    {
+      for (member, first, later) in twins {
+        self.report_twin(ty, member, self.model.type_expr(later).location(), first);
+      }
+    }
+    let mut met: BTreeMap<RowId, (TypeExprId, u32)> = BTreeMap::new();
     for FlatMember {
       ty: member,
       union,
       at,
+      trail: leaf_node,
       ..
-    } in self.flatten(ty)?
+    } in members
     {
       let lead = Lead {
         at: self.model.type_expr(at).location(),
@@ -706,13 +731,17 @@ impl<'a, F: Fn(Member<'_>) -> bool> Walk<'a, '_, F> {
         }
         continue;
       }
-      if let Some(&first) = met.get(&member) {
+      if let Some(&(first, first_node)) = met.get(&member) {
         if side == Side::Input {
-          self.report_twin(ty, member, lead.at, first);
+          let (earlier, later) = match self.flat_trails.get(&ty) {
+            Some(trail) => diverging_occurrences(trail, first_node, leaf_node),
+            None => (first, at),
+          };
+          self.report_twin(ty, member, self.model.type_expr(later).location(), earlier);
         }
         continue;
       }
-      met.insert(member, at);
+      met.insert(member, (at, leaf_node));
       if side == Side::Output && kind != Some(DefKind::Object) {
         self.wrapped.entry(union).or_default().insert(at, member);
       }
@@ -731,11 +760,18 @@ impl<'a, F: Fn(Member<'_>) -> bool> Walk<'a, '_, F> {
     }
     let model: &'a Model = self.model;
     let mut found: Vec<FlatMember> = Vec::new();
-    let mut entered: BTreeSet<RowId> = BTreeSet::from([union]);
+    let mut trail: Vec<(TypeExprId, Option<u32>)> = Vec::new();
+    let mut entered: BTreeMap<RowId, Option<u32>> = BTreeMap::from([(union, None)]);
+    let mut twins: Vec<(RowId, TypeExprId, TypeExprId)> = Vec::new();
     let mut levels: Vec<Level> = Vec::new();
-    levels.extend(self.level(union));
+    levels.extend(self.level(union, None));
     while let Some(level) = levels.last_mut() {
-      let Level { union, def, next } = *level;
+      let Level {
+        union,
+        def,
+        next,
+        trail: level_trail,
+      } = *level;
       let Some(&at) = model.def(def).union_members().get(next) else {
         levels.pop();
         continue;
@@ -758,31 +794,56 @@ impl<'a, F: Fn(Member<'_>) -> bool> Walk<'a, '_, F> {
           start,
           end: dense(self.ways.len()),
         };
-        found.push(FlatMember { ty, union, at, way });
+        let leaf_node = dense(trail.len());
+        trail.push((at, level_trail));
+        found.push(FlatMember {
+          ty,
+          union,
+          at,
+          way,
+          trail: leaf_node,
+        });
         continue;
       }
       let lead = Lead {
         at: self.at,
         within: Some(def),
       };
-      if entered.insert(ty)
-        && let Some(level) = self.level(ty)
-        && self.judged(ty, level.def, lead)?
-      {
-        levels.push(level);
+      let node = dense(trail.len());
+      trail.push((at, level_trail));
+      match entered.entry(ty) {
+        Slot::Vacant(slot) => {
+          slot.insert(Some(node));
+          if let Some(level) = self.level(ty, Some(node))
+            && self.judged(ty, level.def, lead)?
+          {
+            levels.push(level);
+          }
+        }
+        Slot::Occupied(slot) => {
+          if let Some(first_node) = *slot.get() {
+            let (earlier, later) = diverging_occurrences(&trail, first_node, node);
+            twins.push((ty, earlier, later));
+          }
+        }
       }
     }
+    if !twins.is_empty() {
+      self.flat_twins.insert(union, twins);
+    }
+    self.flat_trails.insert(union, trail);
     self.flat.insert(union, found.clone());
     Ok(found)
   }
 
   /// The members of `union`, from the first on.
-  fn level(&self, union: RowId) -> Option<Level> {
+  fn level(&self, union: RowId, trail: Option<u32>) -> Option<Level> {
     let def = self.closer.rows().def(union)?;
     Some(Level {
       union,
       def,
       next: 0,
+      trail,
     })
   }
 
@@ -871,5 +932,25 @@ impl<'a, F: Fn(Member<'_>) -> bool> Walk<'a, '_, F> {
         )
         .help("keep one of the two: they differ by a `!` that GraphQL does not tell apart"),
     );
+  }
+}
+
+/// Walks two occurrence trails from a colliding member toward the outer union, returning the
+/// deepest pair of distinct member occurrences.
+pub(super) fn diverging_occurrences(
+  trail: &[(TypeExprId, Option<u32>)],
+  mut a: u32,
+  mut b: u32,
+) -> (TypeExprId, TypeExprId) {
+  loop {
+    let (at_a, parent_a) = trail[a as usize];
+    let (at_b, parent_b) = trail[b as usize];
+    if at_a != at_b {
+      return (at_a, at_b);
+    }
+    match (parent_a, parent_b) {
+      (Some(pa), Some(pb)) => (a, b) = (pa, pb),
+      _ => return (at_a, at_b),
+    }
   }
 }

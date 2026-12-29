@@ -121,9 +121,6 @@ impl Visitor for UnionMembers {
     let model = cx.model();
     self.silence = Silence::of(cx);
     self.generic = model.unions().any_generic();
-    if self.generic {
-      let _ = cx.positions();
-    }
     self.fits = Fits::default();
     self.verdicts = BTreeMap::new();
     self.derived = Derived::default();
