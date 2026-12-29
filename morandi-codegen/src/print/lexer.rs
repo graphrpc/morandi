@@ -2,12 +2,11 @@
 //! tokens, which [`print`](super) compares exactly.
 //!
 //! A text is tokenized by `rustc_lexer`, as rust-analyzer publishes it (`ra-ap-rustc_lexer`
-//! 0.174.0, from rust-lang/rust `ea088e0a3dd50c494b4589c3c121d7469dceec8f`, whose `src/lib.rs`
-//! is the same as `compiler/rustc_lexer/src/lib.rs` of rustc 1.100.1), and each token is checked
-//! as `rustc_parse`'s lexer checks it, `compiler/rustc_parse/src/lexer/mod.rs` of rustc 1.100.1
-//! (`20ddd01716a87c0fcf06ae4752d85a4abc15bcdf`), under Rust 2024: a token it refuses refuses the
-//! text. A literal's contents are checked by `rustc-literal-escaper` 0.0.8, the version rustc
-//! 1.100.1 uses, in the mode rustc uses for its kind.
+//! 0.192.0, from rust-lang/rust `3e298fb584504446fb68c1a92369b39ae1013aae`), and each token is
+//! checked as `rustc_parse`'s lexer checks it, `compiler/rustc_parse/src/lexer/mod.rs` of rustc
+//! 1.100.1 (`20ddd01716a87c0fcf06ae4752d85a4abc15bcdf`), under Rust 2024: a token it refuses
+//! refuses the text. A literal's contents are checked by `rustc-literal-escaper` 0.0.8, the
+//! version rustc 1.100.1 uses, in the mode rustc uses for its kind.
 //!
 //! The flat sequence is what a procedural macro reads: a group's delimiters as tokens of their own,
 //! identifiers by their spelling, raw ones raw, a lifetime as one token, literals by their source
@@ -152,6 +151,9 @@ pub(crate) fn lex(text: &str) -> Option<Vec<(Flat, usize)>> {
       // `CannotBeRawIdent`.
       TokenKind::RawIdent if !can_be_raw(source.get(2..)?) => return None,
       TokenKind::RawIdent => Flat::Ident(source.to_owned()),
+      // Forced keyword (`k#name`): unknown prefix in rustc 1.100 and unstable (`E0658`) in rustc
+      // 1.101+ under Rust 2024; the generator writes none and refuses user text that holds one.
+      TokenKind::ForcedKeywordIdent => return None,
       // "lifetimes cannot start with a number".
       TokenKind::Lifetime {
         starts_with_number: true,
