@@ -413,16 +413,16 @@ fn lowering_budgets_and_warnings_and_stdout_errors_are_honored() {
   let schema = Schema::new(&generator, &root, &[]);
 
   // Tight nesting depth ceiling refuses `[[1]]`, raising it succeeds.
-  let tight = Lowering::new().with_max_nesting_depth(2);
+  let tight = Lowering::new().with_max_nesting_depth(1);
   let failed = prepare_graphql(&schema, &Limits::new(), &Options::new(), &tight)
-    .expect_err("nesting depth 2 refuses `[[1]]`");
+    .expect_err("nesting depth 1 refuses `[[1]]`");
   let text = failed.to_string();
   assert!(text.contains("morandi::graphqlx::resource-limit"), "{text}");
   assert!(text.contains("with_max_nesting_depth"), "{text}");
 
-  let loose = Lowering::new().with_max_nesting_depth(3);
+  let loose = Lowering::new().with_max_nesting_depth(2);
   let prepared = prepare_graphql(&schema, &Limits::new(), &Options::new(), &loose)
-    .expect("nesting depth 3 accepts `[[1]]`");
+    .expect("nesting depth 2 accepts `[[1]]`");
   assert!(prepared.sdl().contains("v: [[Int]] = [[1]]"));
 
   // Truncated diagnostic ceiling still produces a non-empty failure message.

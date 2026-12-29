@@ -457,15 +457,22 @@ const KINDS: &[Kind] = &[
   kind(10, "", "f64", "1e300", "1e300", "1e300"),
   kind(10, "", "f64", "-0.0", "-0.0", "-0.0"),
   kind(10, "", "f64", "1e16", "1e16", "1e16"),
-  kind(11, "", "f32", "0.1", "0.1", "0.1"),
+  kind(
+    11,
+    "",
+    "f32",
+    "0.1",
+    "0.10000000149011612",
+    "0.10000000149011612",
+  ),
   kind(11, "", "f32", "16777217", "16777216.0", "16777216.0"),
   kind(
     11,
     "",
     "f32",
     "1.0000000596046448",
-    "1.0000001",
-    "1.0000001",
+    "1.0000001192092896",
+    "1.0000001192092896",
   ),
   kind(
     12,
@@ -693,8 +700,8 @@ const KINDS: &[Kind] = &[
     "",
     "f32",
     "1152921573326323713",
-    "1.1529216e18",
-    "1.1529216e18",
+    "1.1529216420458004e18",
+    "1.1529216420458004e18",
   ),
   kind(
     44,
@@ -816,14 +823,14 @@ fn a_default_is_the_same_value_in_graphql() {
     assert_eq!(of_argument(lowered.sdl()), Some(is.text), "{row}");
     let gets = given_argument(&built(&lowered), "a").expect("a default");
     assert_eq!(gets.to_string(), is.gets, "{row}");
-    // A reader makes the very `f32` of the double.
+    // A reader receives the exact widened double for an `f32`.
     if let ("f32", Tree::Float(float)) = (kind.ty, &gets) {
       let exact: f32 = kind
         .default
         .replace('_', "")
         .parse()
         .expect("a float of Rust");
-      assert_eq!((*float as f32).to_bits(), exact.to_bits(), "{row}");
+      assert_eq!(float.to_bits(), f64::from(exact).to_bits(), "{row}");
     }
   }
 }
@@ -1016,7 +1023,10 @@ fn opens() -> Vec<Open> {
       "f64",
       "T",
       "1.0000000596046448",
-      vec![at("f64", "1.0000000596046448"), at("f32", "1.0000001")],
+      vec![
+        at("f64", "1.0000000596046448"),
+        at("f32", "1.0000001192092896"),
+      ],
     ),
     open(
       4,
@@ -1074,7 +1084,7 @@ fn opens() -> Vec<Open> {
       vec![
         at("[u64]", r#"["1", "2"]"#),
         at("[[i32]]", "[[1], [2]]"),
-        not_at("bytes"),
+        at("bytes", r#""AQI=""#),
       ],
     ),
     open(12, "", "i32", "[T]", "5", vec![at("u64", r#"["5"]"#)]),
@@ -1165,7 +1175,7 @@ fn opens() -> Vec<Open> {
       "T",
       "1152921573326323713",
       vec![
-        at("f32", "1.1529216e18"),
+        at("f32", "1.1529216420458004e18"),
         at("f64", "1.1529215733263237e18"),
       ],
     ),
@@ -1762,8 +1772,8 @@ fn agrees(expected: &Held, given: &Tree) -> bool {
       (Held::Untold, _) | (Held::Null, Tree::Null) => {}
       (Held::Int(int), Tree::Int(given)) if int == given => {}
       (Held::Float(float), Tree::Float(given)) if float.to_bits() == given.to_bits() => {}
-      (Held::Single(float), Tree::Float(given)) if float.to_bits() == (*given as f32).to_bits() => {
-      }
+      (Held::Single(float), Tree::Float(given))
+        if f64::from(*float).to_bits() == given.to_bits() => {}
       (Held::Text(text), Tree::String(given)) | (Held::Name(text), Tree::Name(given))
         if text == given => {}
       (Held::Boolean(is), Tree::Boolean(given)) if is == given => {}

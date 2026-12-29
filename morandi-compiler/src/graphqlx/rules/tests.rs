@@ -318,6 +318,7 @@ fn a_set_calls_each_rule_in_field_order_and_keeps_what_each_reports() {
 #[cfg(feature = "std")]
 #[test]
 fn positions_table_is_built_once_for_all_five_rules_and_not_when_unrequested() {
+  use super::{DeprecatedRequired, MemberTypeKind, OneOfFieldNotNullable, UnionMembers};
   use crate::graphqlx::{DiagnosticKind, SourceFile, code::schema, positions};
 
   let source = "\
@@ -373,5 +374,23 @@ type Query {
   let before = positions::constructions();
   let _ = visit(&analysis, Packages::Supplied, &mut Pair::default());
   let _ = visit(&analysis, Packages::Supplied, &mut ());
+  assert_eq!(positions::constructions() - before, 0);
+
+  // Over a schema with no type occurrences or applications, the four rules that read `Positions`
+  // lazily on first use build none. (`TypeRefMisuse::begin` always builds `Reach::of` over every
+  // package's definitions, so a walk that includes `TypeRefMisuse` builds `Positions` once.)
+  let unused_root = Package::new("app", Layout::Flat, Tier::Std).with_files([SourceFile::new(
+    "schema.graphqlx",
+    "scalar S\nenum E { A }\n",
+  )]);
+  let unused = analyze(&unused_root, &[], &Limits::new(), &Options::new());
+  let mut lazy_four = (
+    DeprecatedRequired::default(),
+    MemberTypeKind::default(),
+    OneOfFieldNotNullable::default(),
+    UnionMembers::default(),
+  );
+  let before = positions::constructions();
+  let _ = visit(&unused, Packages::Supplied, &mut lazy_four);
   assert_eq!(positions::constructions() - before, 0);
 }

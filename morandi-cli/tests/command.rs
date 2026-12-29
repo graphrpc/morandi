@@ -697,7 +697,7 @@ fn graphql_budgets_in_manifest_are_honored() {
   // `max-nesting-depth`
   scratch.write(
     MANIFEST,
-    &format!("{PACKAGE}{GRAPHQL}max-nesting-depth = 2\n"),
+    &format!("{PACKAGE}{GRAPHQL}max-nesting-depth = 1\n"),
   );
   let (code, _, err) = scratch.run(Command::Generate);
   assert_eq!(code, 1, "{err}");
@@ -712,7 +712,7 @@ fn graphql_budgets_in_manifest_are_honored() {
       "{PACKAGE}{GRAPHQL}\
        max-rows = 1000\n\
        max-text-bytes = 65536\n\
-       max-nesting-depth = 3\n"
+       max-nesting-depth = 2\n"
     ),
   );
   let (code, _, err) = scratch.run(Command::Generate);
