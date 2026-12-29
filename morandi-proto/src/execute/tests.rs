@@ -8323,3 +8323,129 @@ fn nested_lists_rollbacks_stay_under_three_times_slot_ceiling() {
   };
   assert!(xs_is_null, "outer list `xs` should be nulled");
 }
+
+/// Once cumulative rollbacks have exceeded `max_response_slots`, a later sibling object expansion
+/// is refused on entry without collecting or allocating its child positions.
+#[test]
+fn sibling_object_expansion_is_refused_once_rollback_budget_is_spent() {
+  const MAX_SLOTS: u32 = 20;
+  const WIDE_FIELDS: usize = 19;
+
+  #[derive(Clone, Copy, Debug)]
+  enum SiblingVal {
+    Root,
+    Wide,
+    Sibling,
+  }
+
+  struct SiblingSpace {
+    sibling_children_resolved: usize,
+  }
+
+  impl Values for SiblingSpace {
+    type Value = SiblingVal;
+
+    fn is_null(&self, _: &SiblingVal) -> bool {
+      false
+    }
+
+    fn as_bool(&self, _: &SiblingVal) -> Option<bool> {
+      None
+    }
+
+    fn as_str<'a>(&'a self, _: &'a SiblingVal) -> Option<&'a str> {
+      None
+    }
+
+    fn list_len(&self, _: &SiblingVal) -> Option<usize> {
+      None
+    }
+
+    fn list_item(&mut self, _: &SiblingVal, _: usize) -> SiblingVal {
+      unreachable!("query has no lists")
+    }
+
+    fn type_name<'a>(&'a self, _: &'a SiblingVal) -> Option<&'a str> {
+      None
+    }
+
+    fn coerce_leaf(&mut self, value: SiblingVal, _: Leaf<'_>) -> Option<SiblingVal> {
+      Some(value)
+    }
+
+    fn variable(&mut self, _: &str) -> Option<SiblingVal> {
+      None
+    }
+  }
+
+  let mut sdl = std::string::String::from(
+    "type Query { first: Wide second: Wide sibling: Small } type Small { a: Int b: Int } type Wide {",
+  );
+  let mut wide_sel = std::string::String::new();
+  for i in 0..WIDE_FIELDS {
+    sdl.push_str(&std::format!(" f{i}: Int"));
+    wide_sel.push_str(&std::format!(" f{i}"));
+  }
+  sdl.push_str(" }");
+  let query =
+    std::format!("{{ first {{ {wide_sel} }} second {{ {wide_sel} }} sibling {{ a b }} }}");
+
+  let (schema, document) = compile_against(&sdl, &query);
+  // Root (1) + `first`, `second`, `sibling` (3) = 4 slots.
+  // `first` tries to allocate 19 children -> pushes 16 (reaching 20), fails on child 16, rolls
+  // back 16 (`given_back = 16 <= 20`).
+  // `second` tries to allocate 19 children -> pushes 16 (reaching 20), fails on child 16, rolls
+  // back 16 (`given_back = 32 > 20`).
+  // `sibling` only needs 2 children (which would fit in live slots 4 + 2 = 6 <= 20), so only the
+  // object-expansion rollback cap refuses it on entry.
+  let limits = Limits::new().with_max_response_slots(NonZeroU32::new(MAX_SLOTS).unwrap());
+  let mut space = SiblingSpace {
+    sibling_children_resolved: 0,
+  };
+  let mut executor = Executor::with_limits(&schema, &document, limits);
+  executor
+    .start(&mut space, None, SiblingVal::Root)
+    .expect("operation starts cleanly");
+
+  while let Some(req) = executor.poll_resolve(&mut space) {
+    let id = req.id();
+    match req.name() {
+      "first" | "second" => executor.handle_resolved(&mut space, id, SiblingVal::Wide),
+      "sibling" => executor.handle_resolved(&mut space, id, SiblingVal::Sibling),
+      "a" | "b" => {
+        space.sibling_children_resolved += 1;
+        executor.handle_resolved(&mut space, id, SiblingVal::Root);
+      }
+      other => panic!("unexpected field {other}"),
+    }
+  }
+
+  assert_eq!(
+    space.sibling_children_resolved, 0,
+    "sibling object must not expand once rollback budget is spent"
+  );
+  assert_eq!(executor.split_ref().1.given_back, 32);
+  assert_eq!(executor.split_ref().1.slots.len(), 4);
+
+  let response = executor.poll_response().expect("response is ready");
+  let slot_errors: Vec<_> = response
+    .errors()
+    .filter(|err| {
+      err.kind() == Kind::ExecutorBudget && err.resource() == Some(crate::Resource::ResponseSlots)
+    })
+    .collect();
+  assert_eq!(response.error_count(), 3);
+  assert_eq!(slot_errors.len(), 3);
+  let Node::Object(fields) = response.data() else {
+    panic!("expected root object");
+  };
+  let values: Vec<_> = fields.map(|(k, v)| (k, matches!(v, Node::Null))).collect();
+  assert_eq!(
+    values,
+    [
+      (crate::Segment::Field("first"), true),
+      (crate::Segment::Field("second"), true),
+      (crate::Segment::Field("sibling"), true),
+    ]
+  );
+}
