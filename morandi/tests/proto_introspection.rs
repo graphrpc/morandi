@@ -1441,8 +1441,8 @@ fn a_position_refusal_under_types_nulls_data() {
       .as_array()
       .expect("a list")
       .len(),
-    23,
-    "ten document types, eight meta types and five built-in scalars"
+    22,
+    "ten document types, eight meta types and four referenced built-in scalars (`Float` omitted)"
   );
 }
 
@@ -1732,4 +1732,66 @@ fn the_introspection_query_is_graphql_jss_own() {
 #[test]
 fn the_introspection_query_is_valid_here() {
   assert_valid(SPEC_SDL, INTROSPECTION_QUERY);
+}
+
+#[test]
+fn introspection_omits_unreferenced_built_in_scalars() {
+  let sdl = "type Query { greeting: String }";
+  let answer = run(
+    sdl,
+    r#"{
+      __schema { types { name } }
+      float: __type(name: "Float") { name }
+      int: __type(name: "Int") { name }
+      id: __type(name: "ID") { name }
+      string: __type(name: "String") { name }
+      boolean: __type(name: "Boolean") { name }
+    }"#,
+  );
+  assert!(answer.errors.is_empty(), "{:?}", answer.errors);
+  let names: Vec<&str> = answer.data["__schema"]["types"]
+    .as_array()
+    .expect("types list")
+    .iter()
+    .map(|t| t["name"].as_str().expect("type name"))
+    .collect();
+  for omitted in ["Int", "Float", "ID"] {
+    assert!(
+      !names.contains(&omitted),
+      "unreferenced built-in scalar `{omitted}` must be omitted from __Schema.types: {names:?}"
+    );
+  }
+  for included in ["Query", "String", "Boolean", "__Schema", "__Type"] {
+    assert!(
+      names.contains(&included),
+      "expected `{included}` in __Schema.types: {names:?}"
+    );
+  }
+  assert_eq!(answer.data["float"], JsonValue::Null);
+  assert_eq!(answer.data["int"], JsonValue::Null);
+  assert_eq!(answer.data["id"], JsonValue::Null);
+  assert_eq!(answer.data["string"]["name"], json!("String"));
+  assert_eq!(answer.data["boolean"]["name"], json!("Boolean"));
+
+  // Explicitly declaring an unreferenced built-in scalar in SDL still omits it from introspection,
+  // while an unreferenced custom scalar remains visible.
+  let explicit = run(
+    "type Query { greeting: String } scalar ID scalar Custom",
+    r#"{
+      __schema { types { name } }
+      id: __type(name: "ID") { name }
+      custom: __type(name: "Custom") { name }
+    }"#,
+  );
+  assert!(explicit.errors.is_empty(), "{:?}", explicit.errors);
+  let explicit_names: Vec<&str> = explicit.data["__schema"]["types"]
+    .as_array()
+    .expect("types list")
+    .iter()
+    .map(|t| t["name"].as_str().expect("type name"))
+    .collect();
+  assert!(!explicit_names.contains(&"ID"));
+  assert!(explicit_names.contains(&"Custom"));
+  assert_eq!(explicit.data["id"], JsonValue::Null);
+  assert_eq!(explicit.data["custom"]["name"], json!("Custom"));
 }

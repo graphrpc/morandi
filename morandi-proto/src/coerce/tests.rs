@@ -3056,12 +3056,25 @@ fn id_coerces_any_integer_and_refuses_floats() {
       "-999999999999999999999999999999",
     ),
   ];
-  let refused_floats: &[&str] = &["4.0", "1e2", "1E2", "1.5", "-0.0", "0e0", "1e0", "1.0"];
+  // Draft §3.5 classifies JSON numbers with an empty fractional part as integer inputs, so
+  // integral decimal/exponent JSON numbers coerce to canonical base-10 `ID` strings, while
+  // GraphQL float literals (even `4.0` or `1e2`) remain floats and are refused.
+  let json_integral: &[(&str, &str)] = &[
+    ("4.0", "4"),
+    ("1e2", "100"),
+    ("1E2", "100"),
+    ("-0.0", "0"),
+    ("0e0", "0"),
+    ("1e0", "1"),
+    ("1.0", "1"),
+  ];
+  let json_non_integral: &[&str] = &["1.5", "4.5", "1e-1"];
+  let refused_float_literals: &[&str] = &["4.0", "1e2", "1E2", "1.5", "-0.0", "0e0", "1e0", "1.0"];
 
   // JSON variable path.
   let var_doc = parse_doc("query ($id: ID) { f(id: $id) }");
   let var_op = get_operation(&var_doc, None).unwrap();
-  for &(spelling, expected) in accepted {
+  for &(spelling, expected) in accepted.iter().chain(json_integral.iter()) {
     let vars_json = std::format!(r#"{{"id":{spelling}}}"#);
     let tape = read_json(&vars_json, DEFAULT_MAX_DEPTH).unwrap();
     let mut build = TestBuild::new();
@@ -3073,13 +3086,13 @@ fn id_coerces_any_integer_and_refuses_floats() {
       "JSON ID {spelling}"
     );
   }
-  for &spelling in refused_floats {
+  for &spelling in json_non_integral {
     let vars_json = std::format!(r#"{{"id":{spelling}}}"#);
     let tape = read_json(&vars_json, DEFAULT_MAX_DEPTH).unwrap();
     let mut build = TestBuild::new();
     assert!(
       coerce_variable_values(&schema, var_op, &tape.root(), &mut build).is_err(),
-      "JSON float spelling {spelling} must be refused for ID"
+      "non-integral JSON number {spelling} must be refused for ID"
     );
   }
 
@@ -3114,7 +3127,7 @@ fn id_coerces_any_integer_and_refuses_floats() {
       Some(&TestVal::Str(expected.to_string()))
     );
   }
-  for &spelling in refused_floats {
+  for &spelling in refused_float_literals {
     let lit_src = std::format!("{{ f(id: {spelling}) }}");
     let lit_doc = parse_doc(&lit_src);
     let lit_op = get_operation(&lit_doc, None).unwrap();
@@ -3249,7 +3262,7 @@ fn id_coerces_any_integer_and_refuses_floats() {
       }
     }
   }
-  for bad in ["01", "-01", "+1", "", "-", "4.0", "1e2", "NaN"] {
+  for bad in ["01", "-01", "+1", "", "-", "1.", ".5", "1e", "4.5", "NaN"] {
     assert!(
       coerce_variable_values(&schema, var_op, &BadNum::Root(bad), &mut build).is_err(),
       "malformed number spelling {bad:?} must be refused for ID"
@@ -3805,4 +3818,92 @@ fn coerced_entry_int_distinguishes_absent_null_non_int_and_int() {
   assert_eq!(coerced.entry_int("c"), Some(None));
   assert_eq!(coerced.entry_int("d"), None);
   assert_eq!(coerced.entry_int("missing"), None);
+}
+
+#[test]
+fn json_integral_numbers_coerce_as_id_variables_while_float_literals_fail() {
+  let schema = build_schema("type Query { item(id: ID!): String }");
+  let doc = parse_doc("query Q($id: ID!) { item(id: $id) }");
+  let op = get_operation(&doc, None).unwrap();
+
+  for (json, expected) in [
+    (r#"{"id": 4.0}"#, "4"),
+    (r#"{"id": 4e0}"#, "4"),
+    (r#"{"id": 1.5e1}"#, "15"),
+    (r#"{"id": 1.5e3}"#, "1500"),
+    (r#"{"id": -0.0}"#, "0"),
+    (r#"{"id": -0e5}"#, "0"),
+    (r#"{"id": -1.5e2}"#, "-150"),
+    (r#"{"id": 0.005e3}"#, "5"),
+    (r#"{"id": 100e-2}"#, "1"),
+    (r#"{"id": 1000.00e-2}"#, "10"),
+    (r#"{"id": 1050.00e-1}"#, "105"),
+    (r#"{"id": 1.005e3}"#, "1005"),
+    (r#"{"id": 1e20}"#, "100000000000000000000"),
+    (r#"{"id": 9007199254740993.0}"#, "9007199254740993"),
+  ] {
+    let tape = read_json(json, DEFAULT_MAX_DEPTH).unwrap();
+    let mut build = TestBuild::new();
+    let coerced = coerce_variable_values(&schema, op, &tape.root(), &mut build)
+      .unwrap_or_else(|e| panic!("expected {json} to coerce as ID, got: {e:?}"));
+    assert_eq!(
+      coerced.get("id"),
+      Some(&TestVal::Str(expected.to_string())),
+      "for JSON input {json}"
+    );
+  }
+
+  for non_integral in [
+    r#"{"id": 4.5}"#,
+    r#"{"id": 1e-1}"#,
+    r#"{"id": 1e-400}"#,
+    r#"{"id": 105e-2}"#,
+    r#"{"id": 2147483647.0000000000000001}"#,
+  ] {
+    let tape = read_json(non_integral, DEFAULT_MAX_DEPTH).unwrap();
+    let mut build = TestBuild::new();
+    let err = coerce_variable_values(&schema, op, &tape.root(), &mut build)
+      .expect_err(&std::format!("expected {non_integral} to fail ID coercion"));
+    assert!(
+      err.errors()[0].message().contains("ID cannot represent"),
+      "unexpected error for {non_integral}: {}",
+      err.errors()[0].message()
+    );
+  }
+
+  // Huge integral exponent must hit the coercion byte budget rather than allocating gigabytes.
+  let huge_tape = read_json(r#"{"id": 1e999999999}"#, DEFAULT_MAX_DEPTH).unwrap();
+  let mut build = TestBuild::new();
+  let huge_err = coerce_variable_values(&schema, op, &huge_tape.root(), &mut build)
+    .expect_err("huge integral exponent must be refused by byte budget");
+  assert!(
+    huge_err.errors()[0].message().contains("byte budget"),
+    "expected byte budget refusal, got: {}",
+    huge_err.errors()[0].message()
+  );
+
+  // GraphQL float literal `4.0` remains a float and must still be refused for `ID!`.
+  let lit_doc = parse_doc("{ item(id: 4.0) }");
+  let lit_op = get_operation(&lit_doc, None).unwrap();
+  let Selection::Field(field) = &lit_op.unwrap_shorthand_ref().selections()[0] else {
+    unreachable!();
+  };
+  let lit = field.arguments().unwrap().arguments()[0].value();
+  let q_id = schema
+    .root(morandi_compiler::schema::RootOperation::Query)
+    .unwrap();
+  let item_field = schema
+    .fields_of(q_id)
+    .iter()
+    .find(|f| schema.name_bytes(f.name()) == b"item")
+    .unwrap();
+  let id_arg = &schema.inputs(item_field.args())[0];
+  let empty = Coerced::<TestVal>::new();
+  let mut build = TestBuild::new();
+  let lit_err = coerce_literal(&schema, id_arg.ty(), lit, &empty, &mut build)
+    .expect_err("GraphQL float literal 4.0 must remain refused for ID");
+  assert!(
+    lit_err.message().contains("ID cannot represent"),
+    "unexpected literal error: {lit_err}"
+  );
 }

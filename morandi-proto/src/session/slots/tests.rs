@@ -679,8 +679,8 @@ fn brands_never_repeat_across_tables() {
   assert_eq!(brands.len(), tables.len(), "eight tables, eight brands");
 
   let counter = BrandCounter::new(7);
-  let first = Slots::<Value>::branded(1, &counter);
-  let second = Slots::<Value>::branded(1, &counter);
+  let first = Slots::<Value>::branded(1, Slots::<Value>::LIMIT, &counter);
+  let second = Slots::<Value>::branded(1, Slots::<Value>::LIMIT, &counter);
   assert_ne!(first.brand, second.brand);
   assert_eq!(counter.load(Relaxed), 9, "each table took one brand");
 }
@@ -691,13 +691,13 @@ fn brands_never_repeat_across_tables() {
 #[should_panic = "session: every session brand of this process has been handed out"]
 fn the_session_brand_counter_fails_closed_instead_of_wrapping() {
   let counter = BrandCounter::new(u64::MAX - 1);
-  let _last = Slots::<Value>::branded(1, &counter);
+  let _last = Slots::<Value>::branded(1, Slots::<Value>::LIMIT, &counter);
   assert_eq!(
     counter.load(Relaxed),
     u64::MAX,
     "the last value itself is never handed out"
   );
-  let _ = Slots::<Value>::branded(1, &counter);
+  let _ = Slots::<Value>::branded(1, Slots::<Value>::LIMIT, &counter);
 }
 
 // Neither id has a `Default`, which would mint the first id a session hands out. With both impls

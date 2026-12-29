@@ -3319,31 +3319,31 @@ fn repeated_introspection_query(copies: usize, extra_root: &str) -> String {
 
 #[test]
 fn standard_introspection_passes_default_policy_on_minimal_eight_type_and_perf_schemas() {
-  // 1. Single-field schema.
+  // 1. Single-field schema (`Int`, `Float`, `ID` unreferenced -> 11 introspected types).
   let minimal = schema_from("type Query { a: String }");
   let prepared_min = PreparedCost::new(&minimal, CostPolicy::new());
-  assert_eq!(prepared_min.max_introspection_complexity().get(), 28_016);
+  assert_eq!(prepared_min.max_introspection_complexity().get(), 22_118);
   let shape_min = measure_prepared(&minimal, &prepared_min, STANDARD_INTROSPECTION_QUERY, "{}")
     .expect("standard introspection query must pass on single-field schema");
-  assert_eq!(shape_min.complexity(), 14_008);
-  assert_eq!(shape_min.introspection_complexity(), 14_008);
+  assert_eq!(shape_min.complexity(), 11_059);
+  assert_eq!(shape_min.introspection_complexity(), 11_059);
   let shape_min_7 = measure_prepared(&minimal, &prepared_min, INTROSPECTION_QUERY_DEPTH_7, "{}")
     .expect("7-level introspection query must pass on single-field schema");
-  assert_eq!(shape_min_7.complexity(), 11_485);
-  assert_eq!(shape_min_7.introspection_complexity(), 11_485);
+  assert_eq!(shape_min_7.complexity(), 9_064);
+  assert_eq!(shape_min_7.introspection_complexity(), 9_064);
 
-  // 2. Eight-type schema from issue #344.
+  // 2. Eight-type schema (`Float` unreferenced -> 20 introspected types).
   let eight = schema_from(EIGHT_TYPE_SDL);
   let prepared_eight = PreparedCost::new(&eight, CostPolicy::new());
-  assert_eq!(prepared_eight.max_introspection_complexity().get(), 80_046);
+  assert_eq!(prepared_eight.max_introspection_complexity().get(), 76_292);
   let shape_eight = measure_prepared(&eight, &prepared_eight, STANDARD_INTROSPECTION_QUERY, "{}")
     .expect("standard introspection query must pass on eight-type schema");
-  assert_eq!(shape_eight.complexity(), 40_023);
-  assert_eq!(shape_eight.introspection_complexity(), 40_023);
+  assert_eq!(shape_eight.complexity(), 38_146);
+  assert_eq!(shape_eight.introspection_complexity(), 38_146);
   let shape_eight_7 = measure_prepared(&eight, &prepared_eight, INTROSPECTION_QUERY_DEPTH_7, "{}")
     .expect("7-level introspection query must pass on eight-type schema");
-  assert_eq!(shape_eight_7.complexity(), 32_030);
-  assert_eq!(shape_eight_7.introspection_complexity(), 32_030);
+  assert_eq!(shape_eight_7.complexity(), 30_527);
+  assert_eq!(shape_eight_7.introspection_complexity(), 30_527);
 
   // 3. Large schemas matching the perf lane's `execute_introspection` and `schema_valid` shapes.
   let n_intro = if cfg!(miri) { 16usize } else { 128 };
@@ -3408,8 +3408,8 @@ fn standard_introspection_passes_default_policy_on_minimal_eight_type_and_perf_s
 #[test]
 fn repeated_introspection_aliases_add_up_under_single_introspection_ceiling() {
   for (sdl, expected_single) in [
-    ("type Query { a: String }", 14_008u64),
-    (EIGHT_TYPE_SDL, 40_023u64),
+    ("type Query { a: String }", 11_059u64),
+    (EIGHT_TYPE_SDL, 38_146u64),
   ] {
     let s = schema_from(sdl);
     let prepared = PreparedCost::new(&s, CostPolicy::new());
@@ -3465,7 +3465,7 @@ fn ordinary_and_introspection_ceilings_are_enforced_independently() {
   let standard = measure_prepared(&s, &prepared, STANDARD_INTROSPECTION_QUERY, "{}")
     .expect("standard query passes on COST_SDL")
     .introspection_complexity();
-  assert_eq!(standard, 26_627);
+  assert_eq!(standard, 25_248);
   assert_eq!(prepared.max_introspection_complexity().get(), standard * 2);
 
   // Ordinary at exact ceiling (10_000) beside full `__schema` passes.
@@ -3623,7 +3623,7 @@ fn introspection_ceiling_override_getter_and_disabled_interaction() {
   assert_eq!(
     measure_prepared(&minimal, &low_prepared, STANDARD_INTROSPECTION_QUERY, "{}"),
     Err(CostRefusal::IntrospectionComplexity {
-      estimated: 14_008,
+      estimated: 11_059,
       max: 500,
     })
   );
@@ -3637,11 +3637,11 @@ fn introspection_ceiling_override_getter_and_disabled_interaction() {
     )
     .unwrap()
     .introspection_complexity(),
-    29
+    23
   );
 
   // Raising the override admits 3x the standard query.
-  let high_cap = NonZeroU64::new(14_008 * 3).unwrap();
+  let high_cap = NonZeroU64::new(11_059 * 3).unwrap();
   let high_prepared = PreparedCost::new(
     &minimal,
     CostPolicy::new().with_max_introspection_complexity(high_cap),
@@ -3652,7 +3652,7 @@ fn introspection_ceiling_override_getter_and_disabled_interaction() {
     measure_prepared(&minimal, &high_prepared, &thrice, "{}")
       .unwrap()
       .introspection_complexity(),
-    14_008 * 3
+    11_059 * 3
   );
 
   // `with_introspection(false)` refuses introspection even with a high override.
@@ -3873,7 +3873,7 @@ fn cost_reads_field_spelling_once_for_introspection_and_lookup() {
   let op = get_operation(&document, None).expect("document has one operation");
   let vars: Coerced<()> = Coerced::new();
 
-  let expected_intro_cost = 1u64 + 2u64 * (s.types().len() as u64);
+  let expected_intro_cost = 1u64 + 2u64 * IntrospectionSizes::of(&s).types();
   let refusal = measure(&s, &prepared, &document, op, &vars)
     .expect_err("root `__schema` read once exceeds introspection ceiling 3");
   assert_eq!(
@@ -3881,6 +3881,109 @@ fn cost_reads_field_spelling_once_for_introspection_and_lookup() {
     CostRefusal::IntrospectionComplexity {
       estimated: expected_intro_cost,
       max: 3,
+    }
+  );
+}
+
+#[test]
+fn introspection_sizes_omits_unreferenced_built_in_scalars() {
+  // Only `Query`, 8 meta types, `String`, and `Boolean` (11 total): `Int`, `Float`, `ID` omitted.
+  let minimal = schema_from("type Query { greeting: String }");
+  assert_eq!(IntrospectionSizes::of(&minimal).types(), 11);
+
+  // Referencing `Int` in a field adds `Int` (12 total), leaving `Float` and `ID` omitted.
+  let with_int = schema_from("type Query { greeting: String n: Int }");
+  assert_eq!(IntrospectionSizes::of(&with_int).types(), 12);
+
+  // Referencing `Float` in a directive argument adds `Float` (12 total).
+  let with_dir_float =
+    schema_from("type Query { greeting: String } directive @tag(weight: Float) on FIELD");
+  assert_eq!(IntrospectionSizes::of(&with_dir_float).types(), 12);
+
+  // Explicitly declaring a built-in scalar (`scalar Float` / `scalar ID`) without referencing it
+  // still omits it from introspection per draft §3.5 (11 total); an unreferenced custom scalar
+  // remains visible (12 total).
+  let with_explicit_float = schema_from("type Query { greeting: String } scalar Float");
+  assert_eq!(IntrospectionSizes::of(&with_explicit_float).types(), 11);
+  let with_explicit_id = schema_from("type Query { greeting: String } scalar ID");
+  assert_eq!(IntrospectionSizes::of(&with_explicit_id).types(), 11);
+  let with_custom_scalar = schema_from("type Query { greeting: String } scalar Date");
+  assert_eq!(IntrospectionSizes::of(&with_custom_scalar).types(), 12);
+}
+
+#[test]
+fn saturated_aggregate_complexity_is_refused() {
+  use core::num::{NonZeroU32, NonZeroU64};
+
+  let s = schema_from("type Query { items(first: Int): [Query] }");
+  let cap = NonZeroU64::new(u64::MAX - 1).unwrap();
+  let policy = CostPolicy::new()
+    .with_max_depth(NonZeroU32::new(64).unwrap())
+    .with_max_complexity(cap)
+    .with_max_introspection_complexity(cap);
+  let prepared = PreparedCost::new(&s, policy);
+
+  // Construct an ordinary branch with subtotal just over `u64::MAX / 2` (and strictly `< u64::MAX`)
+  // and a root introspection branch with subtotal also just over `u64::MAX / 2` (and `< u64::MAX`).
+  //
+  // Ordinary: 9 aliases of `items(first: 1000) { items(first: 1000) { ... 6 levels } }`:
+  // 1000^6 = 10^18; 10 aliases of 10^18 + inner = ~1.001e19 (> 9.22e18 = u64::MAX / 2, < 1.84e19).
+  let ordinary_branch = "{ items(first: 1000) { items(first: 1000) { items(first: 1000) { \
+                         items(first: 1000) { items(first: 1000) { items(first: 1000) { __typename } } } } } } }";
+  let regular_only = measure_prepared(&s, &prepared, ordinary_branch, "{}")
+    .expect("single branch fits under u64::MAX - 1")
+    .complexity();
+  assert!(regular_only > 1_000_000_000_000_000_000);
+  let ordinary_reps = (u64::MAX / 2 / regular_only) + 1;
+  assert!(regular_only.checked_mul(ordinary_reps).is_some());
+  assert!(regular_only * ordinary_reps > u64::MAX / 2);
+  assert!(regular_only * ordinary_reps < u64::MAX);
+
+  // Introspection: build a shallow fragment-doubling DAG on `__Type` (`depth = 3`) whose
+  // `__schema { types { ...I{k} } }` cost lands strictly between `u64::MAX / 2` and `u64::MAX`.
+  // `cost::measure` adds fragment spreads linearly in the DAG (`I{k}` spreads `I{k-1}` twice ->
+  // cost doubles per level -> ~60 shallow fragments reach ~10^18 at depth 3).
+  let mut intro_frags = std::string::String::from("fragment I0 on __Type { name } ");
+  let mut chosen_level = 0usize;
+  let mut intro_cost = 0u64;
+  for k in 1..=62 {
+    intro_frags.push_str(&std::format!(
+      "fragment I{k} on __Type {{ ...I{prev} ...I{prev} }} ",
+      prev = k - 1
+    ));
+    let probe = std::format!("{{ __schema {{ types {{ ...I{k} }} }} }} {intro_frags}");
+    let cost = measure_prepared(&s, &prepared, &probe, "{}")
+      .expect("probe fits under u64::MAX - 1")
+      .introspection_complexity();
+    if cost > u64::MAX / 2 && cost < u64::MAX {
+      chosen_level = k;
+      intro_cost = cost;
+      break;
+    }
+  }
+  assert!(
+    intro_cost > u64::MAX / 2 && intro_cost < u64::MAX,
+    "expected introspection subtotal between u64::MAX/2 and u64::MAX, got {intro_cost}"
+  );
+
+  let mut combined = std::string::String::from("{ ");
+  for i in 0..ordinary_reps {
+    combined.push_str(&std::format!(
+      "r{i}: items(first: 1000) {{ items(first: 1000) {{ items(first: 1000) {{ \
+       items(first: 1000) {{ items(first: 1000) {{ items(first: 1000) {{ __typename }} }} }} }} }} }} "
+    ));
+  }
+  combined.push_str(&std::format!(
+    "__schema {{ types {{ ...I{chosen_level} }} }} }} {intro_frags}"
+  ));
+
+  let err = measure_prepared(&s, &prepared, &combined, "{}")
+    .expect_err("saturated aggregate regular + introspection complexity must be refused");
+  assert_eq!(
+    err,
+    CostRefusal::Complexity {
+      estimated: u64::MAX,
+      max: cap.get(),
     }
   );
 }

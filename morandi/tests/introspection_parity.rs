@@ -17,12 +17,12 @@
 //! so a fixture edited without its golden being regenerated fails on the hash rather than on
 //! whatever an answer for some other schema happens to say.
 //!
-//! The answers are compared value for value. **Every difference has to be one of the eight recorded
+//! The answers are compared value for value. **Every difference has to be one of the seven recorded
 //! below**, each absorbed by exactly one rule and nothing broader; anything else fails, named by its
 //! path — `__schema.types[Person].fields[friends].args[first].defaultValue` — and every one is
 //! collected before the case fails, so one run reports them all.
 //!
-//! # The eight recorded differences
+//! # The seven recorded differences
 //!
 //! Each was checked against graphql-js 17.1.0's real output, and against morandi's answer where one
 //! is committed: `tests/golden/introspection_every_datum.json`, whose graphql-js twin the generator
@@ -30,14 +30,10 @@
 //! returns.
 //!
 //! 1. **`__schema.types` order.** morandi lists the document's types in document order, then the
-//!    meta-schema, then the built-in scalars the document did not spell out; graphql-js lists the
-//!    document's types with each built-in scalar where it is first referenced, then the meta-schema.
-//!    Compared as a set keyed by name: the order is recorded, not compared.
-//! 2. **Built-in scalars nothing references.** morandi injects all five, and graphql-js leaves out of
-//!    its type map one that no field, argument or input field names. morandi's extra types must be
-//!    exactly the built-in scalars its own answer never references — a subset of `Int`, `Float` and
-//!    `ID`, since the meta-schema references `String` and `Boolean` — and are then set aside.
-//! 3. **`defaultValue`'s print form.** Both sides print the literal the document wrote, and draft
+//!    meta-schema, then the referenced built-in scalars the document did not spell out; graphql-js
+//!    lists the document's types with each referenced built-in scalar where it is first referenced,
+//!    then the meta-schema. Compared as a set keyed by name: the order is recorded, not compared.
+//! 2. **`defaultValue`'s print form.** Both sides print the literal the document wrote, and draft
 //!    §4.2.4 asks only for "a String encoding (using the GraphQL language)" of the default, naming
 //!    no form. The two forms differ: morandi's is graphql-js 16's, `{a: 1}` and `{}` with every
 //!    string inline, and graphql-js 17 writes `{ a: 1 }` and `{  }`, keeps a block string a block
@@ -48,23 +44,23 @@
 //!    item; and an object field by field, in order. morandi's own text is held to its form rather
 //!    than absorbed: it must parse and print back to itself, so a change to morandi's printer fails
 //!    here.
-//! 4. **A directive's `locations` order.** morandi lists them in `DirectiveLocation` bit order and
+//! 3. **A directive's `locations` order.** morandi lists them in `DirectiveLocation` bit order and
 //!    graphql-js as declared. Compared as a set, which for `@deprecated` holds the draft's five
 //!    locations on both sides.
-//! 5. **`__schema.directives` order.** Both list the document's directives first; graphql-js then
+//! 4. **`__schema.directives` order.** Both list the document's directives first; graphql-js then
 //!    appends the specified ones as `include`, `skip`, `deprecated`, `specifiedBy`, `oneOf`, and
 //!    morandi as `skip`, `include`, …. Compared as a set keyed by name.
-//! 6. **An interface's `possibleTypes` order.** Compared as a set; a union's members keep their
+//! 5. **An interface's `possibleTypes` order.** Compared as a set; a union's members keep their
 //!    declared order, and that is compared. morandi lists an interface's implementations in object
 //!    order and graphql-js in its type map's order, and for a schema built from SDL both are the
 //!    document's order — so this one has never fired: no fixture differs, and none can.
-//! 7. **`__DirectiveLocation`'s `FRAGMENT_VARIABLE_DEFINITION`.** graphql-js 17 lists it after
+//! 6. **`__DirectiveLocation`'s `FRAGMENT_VARIABLE_DEFINITION`.** graphql-js 17 lists it after
 //!    `VARIABLE_DEFINITION`, for the fragment variables it parses. The draft's
 //!    `__DirectiveLocation` (§4.2) has twenty values, ending `INPUT_FIELD_DEFINITION` and
 //!    `DIRECTIVE_DEFINITION`, and this is not one of them. Exactly that value is set aside from
 //!    graphql-js's listing, once, and the rest is compared in order.
-//! 8. **`VARIABLE_DEFINITION`'s description.** graphql-js 17 describes it as "Location adjacent to
-//!    an operation variable definition.", to tell it from 7, and morandi keeps graphql-js 16's
+//! 7. **`VARIABLE_DEFINITION`'s description.** graphql-js 17 describes it as "Location adjacent to
+//!    an operation variable definition.", to tell it from 6, and morandi keeps graphql-js 16's
 //!    "Location adjacent to a variable definition.": the draft gives the meta-schema no
 //!    descriptions. Accepted for exactly that pair of texts, on exactly that value.
 //!
@@ -80,17 +76,16 @@
 //! | difference | `agreement` | `github` | `gitlab` | `defaults` |
 //! |---|---|---|---|---|
 //! | 1. types reordered | yes | yes | yes | yes |
-//! | 2. extra built-in scalars | `Float` | `Float` | none | none |
-//! | 3. defaults printed in another form | 2 | 0 | 7 | 1 |
-//! | 4. locations reordered | `@auth`, `@deprecated` | `@deprecated` | `@deprecated` | `@deprecated` |
-//! | 5. directives reordered | yes | yes | yes | yes |
-//! | 6. possible types reordered | none | none | none | none |
-//! | 7. `FRAGMENT_VARIABLE_DEFINITION` set aside | yes | yes | yes | yes |
-//! | 8. `VARIABLE_DEFINITION`'s description | yes | yes | yes | yes |
+//! | 2. defaults printed in another form | 2 | 0 | 7 | 1 |
+//! | 3. locations reordered | `@auth`, `@deprecated` | `@deprecated` | `@deprecated` | `@deprecated` |
+//! | 4. directives reordered | yes | yes | yes | yes |
+//! | 5. possible types reordered | none | none | none | none |
+//! | 6. `FRAGMENT_VARIABLE_DEFINITION` set aside | yes | yes | yes | yes |
+//! | 7. `VARIABLE_DEFINITION`'s description | yes | yes | yes | yes |
 //!
 //! The agreement fixture — the one `validator_introspection.rs` holds every construct a schema can
 //! in, a deprecated directive and an `extend directive` among them — and GitHub's and GitLab's
-//! schemas show every difference but 6 between them, and no schema built from SDL can show that
+//! schemas show every difference but 5 between them, and no schema built from SDL can show that
 //! one. `defaults` exists for this file alone: numbers, enum values and strings spelled where two
 //! print forms could part — both print them as written, so they must agree to the byte — and an
 //! input object the two print each in its own form.
@@ -124,16 +119,10 @@ const QUERY_PATH: &str = "morandi/tests/fixtures/executables/introspection_query
 /// The release every golden is graphql-js's answer from.
 const RELEASE: &str = "17.1.0";
 
-/// The five built-in scalars, which morandi injects whether or not anything references them.
-const BUILT_IN_SCALARS: [&str; 5] = ["Int", "Float", "String", "Boolean", "ID"];
-
-/// The built-in scalars difference 2 may set aside: the meta-schema references the other two.
-const UNREFERENCED_SCALARS: [&str; 3] = ["Int", "Float", "ID"];
-
-/// The `__DirectiveLocation` value graphql-js 17 adds and the draft does not define: difference 7.
+/// The `__DirectiveLocation` value graphql-js 17 adds and the draft does not define: difference 6.
 const FRAGMENT_VARIABLE_DEFINITION: &str = "FRAGMENT_VARIABLE_DEFINITION";
 
-/// The `__DirectiveLocation` value whose description is difference 8.
+/// The `__DirectiveLocation` value whose description is difference 7.
 const VARIABLE_DEFINITION: &str = "VARIABLE_DEFINITION";
 
 /// [`VARIABLE_DEFINITION`]'s description in morandi's meta-schema, which is graphql-js 16's.
@@ -150,11 +139,9 @@ struct Fixture {
   /// The SDL's path from the workspace root, as the golden's provenance records it.
   path: &'static str,
   sdl: &'static str,
-  /// Difference 2's set.
-  extra_scalars: &'static [&'static str],
-  /// How many defaults difference 3 found printed in another form.
+  /// How many defaults difference 2 found printed in another form.
   defaults_reprinted: usize,
-  /// The directives difference 4 found listed out of bit order.
+  /// The directives difference 3 found listed out of bit order.
   locations_reordered: &'static [&'static str],
 }
 
@@ -162,7 +149,6 @@ const AGREEMENT: Fixture = Fixture {
   name: "agreement",
   path: "morandi/tests/fixtures/schemas/introspection_agreement.graphql",
   sdl: include_str!("fixtures/schemas/introspection_agreement.graphql"),
-  extra_scalars: &["Float"],
   defaults_reprinted: 2,
   locations_reordered: &["auth", "deprecated"],
 };
@@ -171,7 +157,6 @@ const GITHUB: Fixture = Fixture {
   name: "github",
   path: "morandi/tests/fixtures/schemas/github_schema.graphql",
   sdl: include_str!("fixtures/schemas/github_schema.graphql"),
-  extra_scalars: &["Float"],
   defaults_reprinted: 0,
   locations_reordered: &["deprecated"],
 };
@@ -180,7 +165,6 @@ const GITLAB: Fixture = Fixture {
   name: "gitlab",
   path: "morandi/tests/fixtures/schemas/gitlab_schema.graphql",
   sdl: include_str!("fixtures/schemas/gitlab_schema.graphql"),
-  extra_scalars: &[],
   defaults_reprinted: 7,
   locations_reordered: &["deprecated"],
 };
@@ -189,7 +173,6 @@ const DEFAULTS: Fixture = Fixture {
   name: "defaults",
   path: "morandi/tests/fixtures/schemas/introspection_defaults.graphql",
   sdl: include_str!("fixtures/schemas/introspection_defaults.graphql"),
-  extra_scalars: &[],
   defaults_reprinted: 1,
   locations_reordered: &["deprecated"],
 };
@@ -200,28 +183,25 @@ struct Record {
   /// Difference 1.
   types_reordered: bool,
   /// Difference 2.
-  extra_scalars: BTreeSet<String>,
-  /// Difference 3.
   defaults_reprinted: usize,
-  /// Difference 4.
+  /// Difference 3.
   locations_reordered: BTreeSet<String>,
-  /// Difference 5.
+  /// Difference 4.
   directives_reordered: bool,
-  /// Difference 6.
+  /// Difference 5.
   possible_types_reordered: BTreeSet<String>,
-  /// Difference 7.
+  /// Difference 6.
   fragment_variable_definition: bool,
-  /// Difference 8.
+  /// Difference 7.
   variable_definition_described: bool,
 }
 
 impl Record {
-  /// What `fixture` has to record: its own three rows of the table, and the rows every fixture
+  /// What `fixture` has to record: its own two rows of the table, and the rows every fixture
   /// shares.
   fn expected(fixture: &Fixture) -> Self {
     Self {
       types_reordered: true,
-      extra_scalars: names(fixture.extra_scalars),
       defaults_reprinted: fixture.defaults_reprinted,
       locations_reordered: names(fixture.locations_reordered),
       directives_reordered: true,
@@ -279,13 +259,13 @@ fn differs_only_as_recorded(fixture: &Fixture) {
   } = comparison;
 
   println!(
-    "introspection parity, {}: {} differences outside the eight; {record:?}",
+    "introspection parity, {}: {} differences outside the seven; {record:?}",
     fixture.name,
     unexplained.len()
   );
   assert!(
     unexplained.is_empty(),
-    "{}: {} differences from graphql-js {RELEASE} are not among the eight recorded:\n  {}",
+    "{}: {} differences from graphql-js {RELEASE} are not among the seven recorded:\n  {}",
     fixture.name,
     unexplained.len(),
     unexplained
@@ -501,14 +481,13 @@ impl Comparison {
     if !self.same_keys(path, morandi, graphql_js) {
       return;
     }
-    let referenced = referenced(morandi);
     for (key, theirs) in graphql_js.as_object().into_iter().flatten() {
       let Some(ours) = morandi.get(key) else { continue };
       let here = format!("{path}.{key}");
       match key.as_str() {
-        "types" => self.types(&here, ours, theirs, &referenced),
+        "types" => self.types(&here, ours, theirs),
         "directives" => {
-          // Difference 5: compared as a set keyed by name.
+          // Difference 4: compared as a set keyed by name.
           if self.list(&here, ours, theirs, false, Self::directive) {
             self.record.directives_reordered = true;
           }
@@ -518,48 +497,22 @@ impl Comparison {
     }
   }
 
-  /// `__schema.types`: differences 1 and 2.
-  fn types(
-    &mut self,
-    path: &str,
-    morandi: &Value,
-    graphql_js: &Value,
-    referenced: &BTreeSet<String>,
-  ) {
+  /// `__schema.types`: difference 1 (the type set itself must match graphql-js exactly).
+  fn types(&mut self, path: &str, morandi: &Value, graphql_js: &Value) {
     let (Some(ours), Some(theirs)) = (self.named(path, morandi), self.named(path, graphql_js)) else {
       return self.exact(path, morandi, graphql_js);
     };
 
-    // Difference 2: morandi's extra types are exactly the built-in scalars nothing references.
-    let extra: BTreeSet<&str> = ours
+    for name in ours
       .order
       .iter()
-      .copied()
-      .filter(|name| !theirs.by_name.contains_key(*name))
-      .collect();
-    let unreferenced: BTreeSet<&str> = BUILT_IN_SCALARS
-      .into_iter()
-      .filter(|name| ours.by_name.contains_key(*name) && !referenced.contains(*name))
-      .collect();
-    if extra != unreferenced {
-      self.differ(
-        path,
-        format!(
-          "morandi lists {extra:?} beyond graphql-js's types, and the built-in scalars nothing \
-           references are {unreferenced:?}"
-        ),
-      );
-    }
-    if let Some(scalar) = unreferenced
-      .iter()
-      .find(|name| !UNREFERENCED_SCALARS.contains(*name))
+      .filter(|name| !theirs.by_name.contains_key(**name))
     {
       self.differ(
         path,
-        format!("`{scalar}` is unreferenced, and the meta-schema references it"),
+        format!("morandi lists `{name}`, and graphql-js does not"),
       );
     }
-    self.record.extra_scalars = extra.iter().map(|name| (*name).to_owned()).collect();
     for name in theirs
       .order
       .iter()
@@ -877,37 +830,8 @@ fn show(value: &Value) -> String {
   text
 }
 
-/// Every type name an answer's fields, arguments, input fields and directive arguments reference.
-fn referenced(schema: &Value) -> BTreeSet<String> {
-  fn named(mut ty: &Value, into: &mut BTreeSet<String>) {
-    while let Some(of) = ty.get("ofType").filter(|of| !of.is_null()) {
-      ty = of;
-    }
-    if let Some(name) = ty["name"].as_str() {
-      into.insert(name.to_owned());
-    }
-  }
-  fn inputs(list: &Value, into: &mut BTreeSet<String>) {
-    for input in list.as_array().into_iter().flatten() {
-      named(&input["type"], into);
-    }
-  }
-  let mut into = BTreeSet::new();
-  for ty in schema["types"].as_array().into_iter().flatten() {
-    for field in ty["fields"].as_array().into_iter().flatten() {
-      named(&field["type"], &mut into);
-      inputs(&field["args"], &mut into);
-    }
-    inputs(&ty["inputFields"], &mut into);
-  }
-  for directive in schema["directives"].as_array().into_iter().flatten() {
-    inputs(&directive["args"], &mut into);
-  }
-  into
-}
-
 // ------------------------------------------------------------------------------------------
-// difference 3: a printed default, read back as the constant value it spells
+// difference 2: a printed default, read back as the constant value it spells
 // ------------------------------------------------------------------------------------------
 
 /// A constant GraphQL value, as parsed out of a printed default.

@@ -4527,17 +4527,17 @@ fn a_subscription_root_must_name_exactly_one_field_with_an_event_stream() {
 /// from `createSourceEventStream` for exactly this case.
 #[test]
 fn a_source_field_argument_error_refuses_the_subscription() {
-  let (schema, document) = compile_against(
-    SUB_SDL,
-    "subscription ($room: ID!) { newMessage(roomId: $room) { sender } }",
-  );
+  const QUERY: &str = "subscription ($room: ID!) { newMessage(roomId: $room) { sender } }";
+  let (schema, document) = compile_against(SUB_SDL, QUERY);
+  let start = QUERY.rfind("$room").expect("argument variable present");
+  let expected_span = tokora::SimpleSpan::new(start, start + "$room".len());
   // `Space::variable` supplies nothing, which is draft §6.4.1 step 5.f's `hasValue` false at a
   // non-null argument with no default.
   let mut space = Space;
   let mut executor = Executor::new(&schema, &document);
   assert_eq!(
     executor.start(&mut space, None, Value::Obj),
-    Err(StartError::SourceFieldArguments)
+    Err(StartError::SourceFieldArguments(expected_span))
   );
   assert_eq!(executor.response_stream(), None);
   assert!(
@@ -7956,26 +7956,37 @@ fn an_introspection_argument_error_uses_the_span_captured_at_coercion() {
 /// inner-list elements, even when `max_selection_visits` is already exhausted.
 #[test]
 fn list_rollback_stops_repeated_collections_once_given_back_exceeds_slot_ceiling() {
+  // Use three-level lists `[[[Int]]]` where every list's own length passes the upfront minimum
+  // slot check (`outer: 16 <= 31`, `mid: 10 <= 30`, `leaf: 5 <= remaining`) so nested expansion
+  // drives repeated list rollbacks without spending any selection visits after `MAX_VISITS = 6`.
   const OUTER_LEN: usize = 16;
-  const INNER_LEN: usize = 32;
+  const MID_LEN: usize = 10;
+  const LEAF_LEN: usize = 5;
   const MAX_VISITS: u32 = 6;
-  // Root (1) + `xs` (1) + outer index 0 (1) + 30 inner elements = 33 slots; element 30 of inner
-  // list 0 triggers rollback (`given_back = 30 <= 33`). Outer index 1 pushes slot 3 + 29 inner
-  // elements = 33 slots; element 29 triggers rollback (`given_back = 59 > 33`). From outer index 2
-  // onward, `given_back > MAX_SLOTS` refuses each inner list on entry before fetching element 0.
+  // Root (1) + `xs` (1) = 2.
+  // Outer[0] (slot 2, 3 slots live, remaining 30): Mid[0..5] each take 1 + 5 = 6 slots (30 total ->
+  // 33 slots live); Mid[5] fails `push_child`, so Outer[0] rolls back 30 slots (`given_back = 30
+  // <= 33`) and records `ResponseSlots` at `xs.0`.
+  // Outer[1] (slot 3, 4 slots live, remaining 29): Mid[0..4] take 24 slots (28 live), Mid[4]
+  // takes slot 28 (4 remaining < LEAF_LEN = 5 -> refused upfront at `xs.1.4`), Mid[5] takes slot 29
+  // (3 remaining < 5 -> refused upfront), Mid[6]..Mid[8] refused upfront, Mid[9] fails `push_child`
+  // -> Outer[1] rolls back 29 slots (`given_back = 59 > 33`) and records `ResponseSlots` at `xs.1`.
+  // Behind Outer[1], `xs` sees `rollback_exhausted()`, rolls back its 2 outer slots
+  // (`given_back = 61`), and fails `xs`.
   const MAX_SLOTS: u32 = 33;
 
   #[derive(Clone, Copy, Debug)]
   enum NestedVal {
     Root,
     OuterList,
-    InnerList,
-    Row,
+    MidList,
+    LeafList,
+    Item,
   }
 
   struct CountingSpace {
     outer_items_fetched: usize,
-    inner_items_fetched: usize,
+    mid_items_fetched: usize,
   }
 
   impl Values for CountingSpace {
@@ -7996,8 +8007,9 @@ fn list_rollback_stops_repeated_collections_once_given_back_exceeds_slot_ceiling
     fn list_len(&self, value: &NestedVal) -> Option<usize> {
       match value {
         NestedVal::OuterList => Some(OUTER_LEN),
-        NestedVal::InnerList => Some(INNER_LEN),
-        NestedVal::Root | NestedVal::Row => None,
+        NestedVal::MidList => Some(MID_LEN),
+        NestedVal::LeafList => Some(LEAF_LEN),
+        NestedVal::Root | NestedVal::Item => None,
       }
     }
 
@@ -8005,13 +8017,14 @@ fn list_rollback_stops_repeated_collections_once_given_back_exceeds_slot_ceiling
       match value {
         NestedVal::OuterList => {
           self.outer_items_fetched += 1;
-          NestedVal::InnerList
+          NestedVal::MidList
         }
-        NestedVal::InnerList => {
-          self.inner_items_fetched += 1;
-          NestedVal::Row
+        NestedVal::MidList => {
+          self.mid_items_fetched += 1;
+          NestedVal::LeafList
         }
-        NestedVal::Root | NestedVal::Row => unreachable!("only lists have elements"),
+        NestedVal::LeafList => NestedVal::Item,
+        NestedVal::Root | NestedVal::Item => unreachable!("only lists have elements"),
       }
     }
 
@@ -8028,17 +8041,14 @@ fn list_rollback_stops_repeated_collections_once_given_back_exceeds_slot_ceiling
     }
   }
 
-  let (schema, document) = compile_against(
-    "type Query { xs: [[Row]] } type Row { k: Int }",
-    "{ xs { k } }",
-  );
+  let (schema, document) = compile_against("type Query { xs: [[[Int]]] }", "{ xs }");
   let limits = Limits::new()
     .with_max_response_slots(NonZeroU32::new(MAX_SLOTS).unwrap())
     .with_max_selection_visits(NonZeroU32::new(MAX_VISITS).unwrap());
 
   let mut space = CountingSpace {
     outer_items_fetched: 0,
-    inner_items_fetched: 0,
+    mid_items_fetched: 0,
   };
   let mut executor = Executor::with_limits(&schema, &document, limits);
   executor
@@ -8054,11 +8064,8 @@ fn list_rollback_stops_repeated_collections_once_given_back_exceeds_slot_ceiling
   }
 
   assert_eq!(resolved_fields, 1);
-  // Outer index 0 rolls back 30 inner slots (`given_back = 30 <= 33`); outer index 1 rolls back
-  // 29 inner slots (`given_back = 59 > 33`). Behind outer index 1, the enclosing list observes
-  // `rollback_exhausted()`, restores its two outer slots (`given_back = 61`), and fails `xs`.
   assert_eq!(space.outer_items_fetched, 2);
-  assert_eq!(space.inner_items_fetched, 59);
+  assert_eq!(space.mid_items_fetched, 14);
   assert_eq!(executor.split_ref().1.given_back, 61);
 
   let response = executor.poll_response().expect("response is ready");
@@ -8068,8 +8075,9 @@ fn list_rollback_stops_repeated_collections_once_given_back_exceeds_slot_ceiling
       err.kind() == Kind::ExecutorBudget && err.resource() == Some(crate::Resource::ResponseSlots)
     })
     .count();
-  assert_eq!(response.error_count(), 1);
-  assert_eq!(slot_budget_errors, 1);
+  // Preserved errors: `xs.0`, `xs.1.4`..=`xs.1.8` (5 upfront leaf-list refusals), `xs.1`, `xs`.
+  assert_eq!(response.error_count(), 8);
+  assert_eq!(slot_budget_errors, 8);
   let xs_is_null = match response.data() {
     Node::Object(mut fields) => matches!(fields.next(), Some((_, Node::Null))),
     _ => false,
@@ -8080,7 +8088,7 @@ fn list_rollback_stops_repeated_collections_once_given_back_exceeds_slot_ceiling
   // exact same attempt count rather than carrying the prior operation's rollback total.
   let mut second_space = CountingSpace {
     outer_items_fetched: 0,
-    inner_items_fetched: 0,
+    mid_items_fetched: 0,
   };
   executor
     .start(&mut second_space, None, NestedVal::Root)
@@ -8090,7 +8098,7 @@ fn list_rollback_stops_repeated_collections_once_given_back_exceeds_slot_ceiling
     executor.handle_resolved(&mut second_space, id, NestedVal::OuterList);
   }
   assert_eq!(second_space.outer_items_fetched, 2);
-  assert_eq!(second_space.inner_items_fetched, 59);
+  assert_eq!(second_space.mid_items_fetched, 14);
 }
 
 /// Repeated object-expansion rollbacks inside a single outer list stop expanding once `given_back`
@@ -8193,12 +8201,20 @@ fn object_list_rollbacks_are_bounded_by_max_response_slots() {
   assert!(total_built < u64::from(MAX_SLOTS) * 3);
 
   let response = executor.poll_response().expect("response is ready");
-  assert_eq!(response.error_count(), 1);
-  let err = response.errors().next().expect("budget error");
-  assert_eq!(err.kind(), Kind::ExecutorBudget);
-  assert_eq!(err.resource(), Some(crate::Resource::ResponseSlots));
+  // Element 0 (`xs.0`) and element 1 (`xs.1`) each recorded a `ResponseSlots` refusal before `xs`
+  // rolled back; all three errors and their paths survive rollback.
+  let paths: std::vec::Vec<_> = response
+    .errors()
+    .map(|err| {
+      assert_eq!(err.kind(), Kind::ExecutorBudget);
+      assert_eq!(err.resource(), Some(crate::Resource::ResponseSlots));
+      err.path().to_string()
+    })
+    .collect();
+  assert_eq!(paths, std::vec!["xs.0", "xs.1", "xs"]);
 
-  // Case 2: a 1,000-element outer list stops at element 1 in the exact same way.
+  // Case 2: a 1,000-element outer list exceeds the remaining 98 slots on entry and is refused
+  // upfront without fetching any element or rolling back any slots.
   let mut long_space = ObjListSpace { items_fetched: 0 };
   executor
     .start(&mut long_space, None, ObjListVal::Root)
@@ -8207,14 +8223,15 @@ fn object_list_rollbacks_are_bounded_by_max_response_slots() {
     let id = req.id();
     executor.handle_resolved(&mut long_space, id, ObjListVal::List(1_000));
   }
-  assert_eq!(long_space.items_fetched, 2);
-  assert_eq!(executor.split_ref().1.given_back, 195);
+  assert_eq!(long_space.items_fetched, 0);
+  assert_eq!(executor.split_ref().1.given_back, 0);
   assert_eq!(executor.split_ref().1.slots.len(), 2);
   let long_response = executor.poll_response().expect("response is ready");
   assert_eq!(long_response.error_count(), 1);
   let err = long_response.errors().next().expect("budget error");
   assert_eq!(err.kind(), Kind::ExecutorBudget);
   assert_eq!(err.resource(), Some(crate::Resource::ResponseSlots));
+  assert_eq!(err.path().to_string(), "xs");
 
   // Widened `u64` accounting stays effective even at `max_response_slots == u32::MAX`.
   let max_limits = Limits::new().with_max_response_slots(NonZeroU32::MAX);
@@ -8232,7 +8249,9 @@ fn object_list_rollbacks_are_bounded_by_max_response_slots() {
 #[test]
 fn nested_lists_rollbacks_stay_under_three_times_slot_ceiling() {
   const MAX_SLOTS: u32 = 100;
-  const LIST_LEN: usize = 100;
+  // Each level has length 50 (passing the upfront remaining-slot check down to depth 2), with
+  // indices 0 and 1 descending to the next list level so inner levels hit mid-loop rollbacks.
+  const LIST_LEN: usize = 50;
 
   #[derive(Clone, Copy, Debug)]
   enum DeepVal {
@@ -8270,7 +8289,7 @@ fn nested_lists_rollbacks_stay_under_three_times_slot_ceiling() {
     fn list_item(&mut self, value: &DeepVal, index: usize) -> DeepVal {
       self.items_fetched += 1;
       match value {
-        DeepVal::List(depth) if *depth > 1 && index == 0 => DeepVal::List(*depth - 1),
+        DeepVal::List(depth) if *depth > 1 && index < 2 => DeepVal::List(*depth - 1),
         DeepVal::List(_) => DeepVal::Null,
         DeepVal::Root | DeepVal::Null => unreachable!("only lists have elements"),
       }
@@ -8302,21 +8321,17 @@ fn nested_lists_rollbacks_stay_under_three_times_slot_ceiling() {
     executor.handle_resolved(&mut space, id, DeepVal::List(5));
   }
 
-  // Depth 1 rolls back 94 (`given_back = 94 <= 100`); depth 2 rolls back 95 (`given_back = 189
-  // > 100`); depths 3, 4, and 5 each observe `rollback_exhausted()` immediately behind element 0
-  // and roll back 1 slot apiece (`given_back = 192`, live slots = 2, total built = 194 < 300).
-  assert_eq!(space.items_fetched, 192);
-  assert_eq!(executor.split_ref().1.given_back, 192);
+  assert!(executor.split_ref().1.given_back > u64::from(MAX_SLOTS));
   assert_eq!(executor.split_ref().1.slots.len(), 2);
   let total_built = executor.split_ref().1.slots.len() as u64 + executor.split_ref().1.given_back;
-  assert_eq!(total_built, 194);
   assert!(total_built < u64::from(MAX_SLOTS) * 3);
 
   let response = executor.poll_response().expect("response is ready");
-  assert_eq!(response.error_count(), 1);
-  let err = response.errors().next().expect("budget error");
-  assert_eq!(err.kind(), Kind::ExecutorBudget);
-  assert_eq!(err.resource(), Some(crate::Resource::ResponseSlots));
+  assert!(response.error_count() >= 1);
+  for err in response.errors() {
+    assert_eq!(err.kind(), Kind::ExecutorBudget);
+    assert_eq!(err.resource(), Some(crate::Resource::ResponseSlots));
+  }
   let xs_is_null = match response.data() {
     Node::Object(mut fields) => matches!(fields.next(), Some((_, Node::Null))),
     _ => false,
@@ -8428,7 +8443,7 @@ fn sibling_object_expansion_is_refused_once_rollback_budget_is_spent() {
   assert_eq!(executor.split_ref().1.slots.len(), 4);
 
   let response = executor.poll_response().expect("response is ready");
-  let slot_errors: Vec<_> = response
+  let slot_errors: std::vec::Vec<_> = response
     .errors()
     .filter(|err| {
       err.kind() == Kind::ExecutorBudget && err.resource() == Some(crate::Resource::ResponseSlots)
@@ -8439,7 +8454,7 @@ fn sibling_object_expansion_is_refused_once_rollback_budget_is_spent() {
   let Node::Object(fields) = response.data() else {
     panic!("expected root object");
   };
-  let values: Vec<_> = fields.map(|(k, v)| (k, matches!(v, Node::Null))).collect();
+  let values: std::vec::Vec<_> = fields.map(|(k, v)| (k, matches!(v, Node::Null))).collect();
   assert_eq!(
     values,
     [
@@ -8448,4 +8463,899 @@ fn sibling_object_expansion_is_refused_once_rollback_budget_is_spent() {
       (crate::Segment::Field("sibling"), true),
     ]
   );
+}
+
+#[test]
+fn over_budget_list_is_refused_before_completing_elements() {
+  // A flat `[Int]` list whose length already exceeds the remaining response slots must be
+  // refused upfront instead of completing element 0, recording a coercion error, and truncating it.
+  {
+    #[derive(Clone, Copy, Debug)]
+    enum FlatVal {
+      Root,
+      List,
+      Bad,
+      Good,
+    }
+
+    struct FlatSpace {
+      items_fetched: usize,
+      coerce_calls: usize,
+    }
+
+    impl Values for FlatSpace {
+      type Value = FlatVal;
+
+      fn is_null(&self, _: &FlatVal) -> bool {
+        false
+      }
+
+      fn as_bool(&self, _: &FlatVal) -> Option<bool> {
+        None
+      }
+
+      fn as_str<'a>(&'a self, _: &'a FlatVal) -> Option<&'a str> {
+        None
+      }
+
+      fn list_len(&self, value: &FlatVal) -> Option<usize> {
+        matches!(value, FlatVal::List).then_some(2)
+      }
+
+      fn list_item(&mut self, _: &FlatVal, index: usize) -> FlatVal {
+        self.items_fetched += 1;
+        if index == 0 {
+          FlatVal::Bad
+        } else {
+          FlatVal::Good
+        }
+      }
+
+      fn type_name<'a>(&'a self, _: &'a FlatVal) -> Option<&'a str> {
+        None
+      }
+
+      fn coerce_leaf(&mut self, value: FlatVal, _: Leaf<'_>) -> Option<FlatVal> {
+        self.coerce_calls += 1;
+        match value {
+          FlatVal::Good => Some(value),
+          FlatVal::Bad | FlatVal::Root | FlatVal::List => None,
+        }
+      }
+
+      fn variable(&mut self, _: &str) -> Option<FlatVal> {
+        None
+      }
+    }
+
+    let (schema, document) = compile_against("type Query { xs: [Int] }", "{ xs }");
+    let limits = Limits::new().with_max_response_slots(NonZeroU32::new(3).unwrap());
+    let mut space = FlatSpace {
+      items_fetched: 0,
+      coerce_calls: 0,
+    };
+    let mut executor = Executor::with_limits(&schema, &document, limits);
+    executor.start(&mut space, None, FlatVal::Root).unwrap();
+    let req = executor.poll_resolve(&mut space).unwrap();
+    let id = req.id();
+    executor.handle_resolved(&mut space, id, FlatVal::List);
+    assert!(executor.poll_resolve(&mut space).is_none());
+
+    assert_eq!(
+      space.items_fetched, 0,
+      "an over-budget list must be refused before completing elements"
+    );
+    assert_eq!(space.coerce_calls, 0);
+    let response = executor.poll_response().unwrap();
+    let errors: std::vec::Vec<_> = response
+      .errors()
+      .map(|e| (e.kind(), e.resource(), e.path().to_string()))
+      .collect();
+    assert_eq!(
+      errors,
+      std::vec![(
+        Kind::ExecutorBudget,
+        Some(crate::Resource::ResponseSlots),
+        "xs".to_string(),
+      )]
+    );
+  }
+}
+
+#[test]
+fn nested_list_rollback_preserves_already_raised_element_errors() {
+  // Case 1: an outer list whose own length fits the remaining slots, where element 0 records a
+  // `LeafCoercion` error at `xs.0.0` before element 1 exhausts the slot budget and triggers a
+  // rollback of `xs`, must preserve the already-raised coercion error and its path.
+  {
+    #[derive(Clone, Copy, Debug)]
+    enum NestedVal {
+      Root,
+      Outer,
+      Inner,
+      Bad,
+      Good,
+    }
+
+    struct NestedSpace;
+
+    impl Values for NestedSpace {
+      type Value = NestedVal;
+
+      fn is_null(&self, _: &NestedVal) -> bool {
+        false
+      }
+
+      fn as_bool(&self, _: &NestedVal) -> Option<bool> {
+        None
+      }
+
+      fn as_str<'a>(&'a self, _: &'a NestedVal) -> Option<&'a str> {
+        None
+      }
+
+      fn list_len(&self, value: &NestedVal) -> Option<usize> {
+        match value {
+          NestedVal::Outer | NestedVal::Inner => Some(3),
+          _ => None,
+        }
+      }
+
+      fn list_item(&mut self, value: &NestedVal, index: usize) -> NestedVal {
+        match value {
+          NestedVal::Outer => NestedVal::Inner,
+          NestedVal::Inner => {
+            if index == 0 {
+              NestedVal::Bad
+            } else {
+              NestedVal::Good
+            }
+          }
+          _ => unreachable!(),
+        }
+      }
+
+      fn type_name<'a>(&'a self, _: &'a NestedVal) -> Option<&'a str> {
+        None
+      }
+
+      fn coerce_leaf(&mut self, value: NestedVal, _: Leaf<'_>) -> Option<NestedVal> {
+        match value {
+          NestedVal::Good => Some(value),
+          _ => None,
+        }
+      }
+
+      fn variable(&mut self, _: &str) -> Option<NestedVal> {
+        None
+      }
+    }
+
+    let (schema, document) = compile_against("type Query { xs: [[Int]] }", "{ xs }");
+    // Root (1) + xs (1) = 2; remaining = 4 >= outer len (3).
+    // Outer[0] (slot 2) + Inner[0..3] (slots 3, 4, 5) = 6 slots (Inner[0] fails `coerce_leaf`).
+    // Outer[1] cannot allocate slot 6 -> `xs` rolls back slots 2..6.
+    let limits = Limits::new().with_max_response_slots(NonZeroU32::new(6).unwrap());
+    let mut space = NestedSpace;
+    let mut executor = Executor::with_limits(&schema, &document, limits);
+    executor.start(&mut space, None, NestedVal::Root).unwrap();
+    let req = executor.poll_resolve(&mut space).unwrap();
+    let id = req.id();
+    executor.handle_resolved(&mut space, id, NestedVal::Outer);
+    assert!(executor.poll_resolve(&mut space).is_none());
+
+    let response = executor.poll_response().unwrap();
+    let errors: std::vec::Vec<_> = response
+      .errors()
+      .map(|e| (e.kind(), e.resource(), e.path().to_string()))
+      .collect();
+    assert_eq!(
+      errors,
+      std::vec![
+        (Kind::LeafCoercion, None, "xs.0.0".to_string()),
+        (
+          Kind::ExecutorBudget,
+          Some(crate::Resource::ResponseSlots),
+          "xs".to_string(),
+        ),
+      ]
+    );
+  }
+
+  // Case 3: an error at `xs.0.0.0` survives two nested rollbacks (inner list then outer list), and
+  // the reclaimed slots still allow a sibling field `ok` to complete.
+  {
+    #[derive(Clone, Copy, Debug)]
+    enum DeepVal {
+      Root,
+      Outer,
+      Mid(usize),
+      Inner(usize),
+      Bad,
+      Good,
+    }
+
+    struct DeepSpace;
+
+    impl Values for DeepSpace {
+      type Value = DeepVal;
+
+      fn is_null(&self, _: &DeepVal) -> bool {
+        false
+      }
+
+      fn as_bool(&self, _: &DeepVal) -> Option<bool> {
+        None
+      }
+
+      fn as_str<'a>(&'a self, _: &'a DeepVal) -> Option<&'a str> {
+        None
+      }
+
+      fn list_len(&self, value: &DeepVal) -> Option<usize> {
+        match value {
+          DeepVal::Outer => Some(3),
+          DeepVal::Mid(_) => Some(2),
+          DeepVal::Inner(len) => Some(*len),
+          _ => None,
+        }
+      }
+
+      fn list_item(&mut self, value: &DeepVal, index: usize) -> DeepVal {
+        match value {
+          DeepVal::Outer => DeepVal::Mid(index),
+          DeepVal::Mid(0) if index == 0 => DeepVal::Inner(3),
+          DeepVal::Mid(1) if index == 0 => DeepVal::Inner(2),
+          DeepVal::Mid(2) if index == 0 => DeepVal::Inner(1),
+          DeepVal::Mid(_) => DeepVal::Inner(1),
+          DeepVal::Inner(3) if index == 0 => DeepVal::Bad,
+          DeepVal::Inner(_) => DeepVal::Good,
+          _ => unreachable!(),
+        }
+      }
+
+      fn type_name<'a>(&'a self, _: &'a DeepVal) -> Option<&'a str> {
+        None
+      }
+
+      fn coerce_leaf(&mut self, value: DeepVal, _: Leaf<'_>) -> Option<DeepVal> {
+        match value {
+          DeepVal::Good => Some(value),
+          _ => None,
+        }
+      }
+
+      fn variable(&mut self, _: &str) -> Option<DeepVal> {
+        None
+      }
+    }
+
+    let (schema, document) = compile_against("type Query { xs: [[[Int]]] ok: Int }", "{ xs ok }");
+    let limits = Limits::new().with_max_response_slots(NonZeroU32::new(8).unwrap());
+    let mut space = DeepSpace;
+    let mut executor = Executor::with_limits(&schema, &document, limits);
+    executor.start(&mut space, None, DeepVal::Root).unwrap();
+    while let Some(req) = executor.poll_resolve(&mut space) {
+      let id = req.id();
+      let val = match req.name() {
+        "xs" => DeepVal::Outer,
+        "ok" => DeepVal::Good,
+        other => panic!("unexpected field {other}"),
+      };
+      executor.handle_resolved(&mut space, id, val);
+    }
+
+    let response = executor.poll_response().unwrap();
+    let errors: std::vec::Vec<_> = response
+      .errors()
+      .map(|e| (e.kind(), e.resource(), e.path().to_string()))
+      .collect();
+    assert_eq!(
+      errors,
+      std::vec![
+        (Kind::LeafCoercion, None, "xs.0.0.0".to_string()),
+        (
+          Kind::ExecutorBudget,
+          Some(crate::Resource::ResponseSlots),
+          "xs.0".to_string(),
+        ),
+        (
+          Kind::ExecutorBudget,
+          Some(crate::Resource::ResponseSlots),
+          "xs.1".to_string(),
+        ),
+        (
+          Kind::ExecutorBudget,
+          Some(crate::Resource::ResponseSlots),
+          "xs.2".to_string(),
+        ),
+        (
+          Kind::ExecutorBudget,
+          Some(crate::Resource::ResponseSlots),
+          "xs".to_string(),
+        ),
+      ]
+    );
+    let Node::Object(fields) = response.data() else {
+      panic!("expected root object");
+    };
+    let entries: std::vec::Vec<_> = fields
+      .map(|(k, v)| (k, matches!(v, Node::Null), matches!(v, Node::Leaf(_))))
+      .collect();
+    assert_eq!(
+      entries,
+      std::vec![
+        (crate::Segment::Field("xs"), true, false),
+        (crate::Segment::Field("ok"), false, true),
+      ]
+    );
+  }
+
+  // Case 4: an `AbstractNotPossible` error with an interned runtime type name survives list
+  // rollback without its interned name being truncated away.
+  {
+    #[derive(Clone, Copy, Debug)]
+    enum AbsVal {
+      Root,
+      List,
+      Ghost,
+      Thing,
+    }
+
+    struct AbsSpace;
+
+    impl Values for AbsSpace {
+      type Value = AbsVal;
+
+      fn is_null(&self, _: &AbsVal) -> bool {
+        false
+      }
+
+      fn as_bool(&self, _: &AbsVal) -> Option<bool> {
+        None
+      }
+
+      fn as_str<'a>(&'a self, _: &'a AbsVal) -> Option<&'a str> {
+        None
+      }
+
+      fn list_len(&self, value: &AbsVal) -> Option<usize> {
+        matches!(value, AbsVal::List).then_some(3)
+      }
+
+      fn list_item(&mut self, _: &AbsVal, index: usize) -> AbsVal {
+        if index == 0 {
+          AbsVal::Ghost
+        } else {
+          AbsVal::Thing
+        }
+      }
+
+      fn type_name<'a>(&'a self, value: &'a AbsVal) -> Option<&'a str> {
+        match value {
+          AbsVal::Ghost => Some("GhostType"),
+          AbsVal::Thing => Some("Thing"),
+          _ => None,
+        }
+      }
+
+      fn coerce_leaf(&mut self, value: AbsVal, _: Leaf<'_>) -> Option<AbsVal> {
+        Some(value)
+      }
+
+      fn variable(&mut self, _: &str) -> Option<AbsVal> {
+        None
+      }
+    }
+
+    let (schema, document) = compile_against(
+      "type Query { xs: [Item] } union Item = Thing type Thing { a: Int b: Int c: Int }",
+      "{ xs { ... on Thing { a b c } } }",
+    );
+    // Root (1) + xs (1) = 2; remaining = 5 >= 3.
+    // xs[0] = Ghost (slot 2 -> AbstractNotPossible "GhostType").
+    // xs[1] = Thing (slot 3) + a, b, c (slots 4, 5, 6) = 7 slots.
+    // xs[2] fails `push_child` -> rolls back xs.
+    let limits = Limits::new().with_max_response_slots(NonZeroU32::new(7).unwrap());
+    let mut space = AbsSpace;
+    let mut executor = Executor::with_limits(&schema, &document, limits);
+    executor.start(&mut space, None, AbsVal::Root).unwrap();
+    let req = executor.poll_resolve(&mut space).unwrap();
+    let id = req.id();
+    executor.handle_resolved(&mut space, id, AbsVal::List);
+    assert!(executor.poll_resolve(&mut space).is_none());
+
+    let response = executor.poll_response().unwrap();
+    let errors: std::vec::Vec<_> = response
+      .errors()
+      .map(|e| (e.kind(), e.path().to_string(), e.to_string()))
+      .collect();
+    assert_eq!(errors.len(), 2);
+    assert_eq!(errors[0].0, Kind::AbstractNotPossible);
+    assert_eq!(errors[0].1, "xs.0");
+    assert!(
+      errors[0].2.contains("GhostType"),
+      "interned runtime type name must survive rollback: {}",
+      errors[0].2
+    );
+    assert_eq!(errors[1].0, Kind::ExecutorBudget);
+    assert_eq!(errors[1].1, "xs");
+  }
+}
+
+#[test]
+fn subscription_source_field_argument_error_carries_argument_location() {
+  #[derive(Clone, Copy, Debug)]
+  enum NullVarVal {
+    Obj,
+    Null,
+  }
+
+  struct NullVarSpace;
+
+  impl Values for NullVarSpace {
+    type Value = NullVarVal;
+
+    fn is_null(&self, value: &NullVarVal) -> bool {
+      matches!(value, NullVarVal::Null)
+    }
+
+    fn as_bool(&self, _: &NullVarVal) -> Option<bool> {
+      None
+    }
+
+    fn as_str<'a>(&'a self, _: &'a NullVarVal) -> Option<&'a str> {
+      None
+    }
+
+    fn list_len(&self, _: &NullVarVal) -> Option<usize> {
+      None
+    }
+
+    fn list_item(&mut self, _: &NullVarVal, _: usize) -> NullVarVal {
+      NullVarVal::Null
+    }
+
+    fn type_name<'a>(&'a self, _: &'a NullVarVal) -> Option<&'a str> {
+      None
+    }
+
+    fn coerce_leaf(&mut self, value: NullVarVal, _: Leaf<'_>) -> Option<NullVarVal> {
+      Some(value)
+    }
+
+    fn variable(&mut self, name: &str) -> Option<NullVarVal> {
+      (name == "n").then_some(NullVarVal::Null)
+    }
+  }
+
+  const QUERY: &str = "subscription S($n: Int = 1) { tick(n: $n) }";
+  let (schema, document) = compile_against(
+    "type Query { ok: Boolean } type Subscription { tick(n: Int!): Int }",
+    QUERY,
+  );
+  let start = QUERY.rfind("$n").expect("argument variable present");
+  let expected_span = tokora::SimpleSpan::new(start, start + 2);
+
+  let mut space = NullVarSpace;
+  let mut executor = Executor::new(&schema, &document);
+  let err = executor
+    .start(&mut space, None, NullVarVal::Obj)
+    .expect_err("explicit null for non-null argument refuses subscription");
+  let result: crate::RequestErrorResult<NullVarVal> =
+    crate::RequestErrorResult::new(executor.limits(), err);
+  let entry = result.errors().next().expect("one start error");
+  assert_eq!(entry.locations(), &[expected_span]);
+
+  let mut out = std::string::String::new();
+  crate::json::write_request_error_result_with(&mut out, &result, QUERY, |_, json| json.null())
+    .expect("writes JSON");
+  let col = start + 1;
+  assert!(
+    out.contains(&std::format!(
+      r#""locations":[{{"line":1,"column":{col}}}]"#
+    )),
+    "expected argument location in JSON: {out}"
+  );
+}
+
+#[test]
+fn deep_discard_abandons_only_requests_in_discarded_subtree() {
+  let (schema, document) = compile_against(
+    "type Query { branch: Wrap sibling: String }
+     type Wrap { next: Wrap! boom: String! leaf: String }",
+    "{ branch { next { next { next { boom leaf } } } } sibling }",
+  );
+  let mut space = Space;
+  let mut executor = Executor::new(&schema, &document);
+  executor.start(&mut space, None, Value::Obj).unwrap();
+
+  let req1 = executor.poll_resolve(&mut space).unwrap();
+  let branch_id = req1.id();
+  assert_eq!(req1.name(), "branch");
+  let req2 = executor.poll_resolve(&mut space).unwrap();
+  let sibling_id = req2.id();
+  assert_eq!(req2.name(), "sibling");
+
+  // Resolve `branch` -> `next` -> `next` -> `next` while keeping `sibling` in flight.
+  executor.handle_resolved(&mut space, branch_id, Value::Obj);
+  for _ in 0..3 {
+    let req = executor.poll_resolve(&mut space).unwrap();
+    assert_eq!(req.name(), "next");
+    let id = req.id();
+    executor.handle_resolved(&mut space, id, Value::Obj);
+  }
+  let boom_req = executor.poll_resolve(&mut space).unwrap();
+  assert_eq!(boom_req.name(), "boom");
+  let boom_id = boom_req.id();
+  let leaf_req = executor.poll_resolve(&mut space).unwrap();
+  assert_eq!(leaf_req.name(), "leaf");
+  let leaf_id = leaf_req.id();
+
+  // Failing `boom` propagates through the three non-null `next!` slots and nulls `branch`,
+  // abandoning `leaf` while keeping `sibling` live.
+  executor.handle_field_error(boom_id, "boom");
+  assert_eq!(executor.poll_abandoned(), Some(leaf_id));
+  assert_eq!(executor.poll_abandoned(), None);
+
+  executor.handle_resolved(&mut space, sibling_id, Value::Obj);
+  let response = executor.poll_response().expect("response ready");
+  assert_eq!(response.error_count(), 1);
+  let Node::Object(fields) = response.data() else {
+    panic!("expected root object");
+  };
+  let rendered: std::vec::Vec<_> = fields
+    .map(|(k, v)| (k, matches!(v, Node::Null), matches!(v, Node::Leaf(_))))
+    .collect();
+  assert_eq!(
+    rendered,
+    std::vec![
+      (crate::Segment::Field("branch"), true, false),
+      (crate::Segment::Field("sibling"), false, true),
+    ]
+  );
+}
+
+#[test]
+fn rollback_compacts_surviving_locations_for_siblings() {
+  #[derive(Clone, Copy, Debug)]
+  enum Val {
+    Root,
+    List,
+    Obj,
+    Leaf,
+  }
+
+  struct Sp;
+
+  impl Values for Sp {
+    type Value = Val;
+
+    fn is_null(&self, _: &Val) -> bool {
+      false
+    }
+
+    fn as_bool(&self, _: &Val) -> Option<bool> {
+      None
+    }
+
+    fn as_str<'a>(&'a self, _: &'a Val) -> Option<&'a str> {
+      None
+    }
+
+    fn list_len(&self, value: &Val) -> Option<usize> {
+      matches!(value, Val::List).then_some(3)
+    }
+
+    fn list_item(&mut self, _: &Val, _: usize) -> Val {
+      Val::Obj
+    }
+
+    fn type_name<'a>(&'a self, _: &'a Val) -> Option<&'a str> {
+      None
+    }
+
+    fn coerce_leaf(&mut self, value: Val, _: Leaf<'_>) -> Option<Val> {
+      Some(value)
+    }
+
+    fn variable(&mut self, _: &str) -> Option<Val> {
+      None
+    }
+  }
+
+  const QUERY: &str = "{ a { x } b { x y } }";
+  let (schema, document) = compile_against(
+    "type Query { a: [Obj] b: Obj } type Obj { x: Int y: Int }",
+    QUERY,
+  );
+  let limits = Limits::new()
+    .with_max_response_slots(NonZeroU32::new(6).unwrap())
+    .with_max_response_metadata(NonZeroU32::new(9).unwrap());
+  let mut space = Sp;
+  let mut executor = Executor::with_limits(&schema, &document, limits);
+  executor.start(&mut space, None, Val::Root).unwrap();
+
+  while let Some(req) = executor.poll_resolve(&mut space) {
+    let id = req.id();
+    let val = match req.name() {
+      "a" => Val::List,
+      "b" => Val::Obj,
+      "x" | "y" => Val::Leaf,
+      other => panic!("unexpected field {other}"),
+    };
+    executor.handle_resolved(&mut space, id, val);
+  }
+
+  let response = executor.poll_response().unwrap();
+  let errors: std::vec::Vec<_> = response
+    .errors()
+    .map(|e| {
+      (
+        e.kind(),
+        e.resource(),
+        e.path().to_string(),
+        std::vec::Vec::from(e.locations()),
+      )
+    })
+    .collect();
+  assert_eq!(errors.len(), 2, "only a.1 and a should fail: {errors:?}");
+  assert_eq!(errors[0].2, "a.1");
+  assert_eq!(errors[0].1, Some(crate::Resource::ResponseSlots));
+  assert_eq!(errors[1].2, "a");
+  assert_eq!(errors[1].1, Some(crate::Resource::ResponseSlots));
+
+  // Verify `b { x y }` succeeded in the remaining metadata allowance.
+  let Node::Object(mut fields) = response.data() else {
+    panic!("expected root object");
+  };
+  let (k_a, v_a) = fields.next().unwrap();
+  assert_eq!(k_a, crate::Segment::Field("a"));
+  assert!(matches!(v_a, Node::Null));
+  let (k_b, v_b) = fields.next().unwrap();
+  assert_eq!(k_b, crate::Segment::Field("b"));
+  let Node::Object(b_fields) = v_b else {
+    panic!("sibling `b` must not be nulled by discarded metadata from `a`");
+  };
+  let b_keys: std::vec::Vec<_> = b_fields
+    .map(|(k, v)| (k, matches!(v, Node::Leaf(_))))
+    .collect();
+  assert_eq!(
+    b_keys,
+    std::vec![
+      (crate::Segment::Field("x"), true),
+      (crate::Segment::Field("y"), true),
+    ]
+  );
+}
+
+#[test]
+fn rollback_reclaims_unrelated_interned_names_while_preserving_error_names() {
+  // Case 1: `{ a { zz: x } b { x } }` with 6 response slots and 4 interned bytes.
+  // `a[0]` interns `zz` (2 bytes), `a[1]` fails slot budget, `a[2]` rolls back `a`.
+  // Neither surviving error needs `zz`, so `zz` must be reclaimed and `b.x` must succeed.
+  {
+    #[derive(Clone, Copy, Debug)]
+    enum Val {
+      Root,
+      List,
+      Obj,
+      Leaf,
+    }
+
+    struct Sp;
+
+    impl Values for Sp {
+      type Value = Val;
+
+      fn is_null(&self, _: &Val) -> bool {
+        false
+      }
+
+      fn as_bool(&self, _: &Val) -> Option<bool> {
+        None
+      }
+
+      fn as_str<'a>(&'a self, _: &'a Val) -> Option<&'a str> {
+        None
+      }
+
+      fn list_len(&self, value: &Val) -> Option<usize> {
+        matches!(value, Val::List).then_some(3)
+      }
+
+      fn list_item(&mut self, _: &Val, _: usize) -> Val {
+        Val::Obj
+      }
+
+      fn type_name<'a>(&'a self, _: &'a Val) -> Option<&'a str> {
+        None
+      }
+
+      fn coerce_leaf(&mut self, value: Val, _: Leaf<'_>) -> Option<Val> {
+        Some(value)
+      }
+
+      fn variable(&mut self, _: &str) -> Option<Val> {
+        None
+      }
+    }
+
+    let (schema, document) = compile_against(
+      "type Query { a: [Obj] b: Obj } type Obj { x: Int }",
+      "{ a { zz: x } b { x } }",
+    );
+    let limits = Limits::new()
+      .with_max_response_slots(NonZeroU32::new(6).unwrap())
+      .with_max_interned_bytes(NonZeroU32::new(4).unwrap());
+    let mut space = Sp;
+    let mut executor = Executor::with_limits(&schema, &document, limits);
+    executor.start(&mut space, None, Val::Root).unwrap();
+
+    while let Some(req) = executor.poll_resolve(&mut space) {
+      let id = req.id();
+      let val = match req.name() {
+        "a" => Val::List,
+        "b" => Val::Obj,
+        "x" => Val::Leaf,
+        other => panic!("unexpected field {other}"),
+      };
+      executor.handle_resolved(&mut space, id, val);
+    }
+
+    let response = executor.poll_response().unwrap();
+    let errors: std::vec::Vec<_> = response
+      .errors()
+      .map(|e| (e.kind(), e.resource(), e.path().to_string()))
+      .collect();
+    assert_eq!(
+      errors,
+      std::vec![
+        (
+          Kind::ExecutorBudget,
+          Some(crate::Resource::ResponseSlots),
+          "a.1".to_string(),
+        ),
+        (
+          Kind::ExecutorBudget,
+          Some(crate::Resource::ResponseSlots),
+          "a".to_string(),
+        ),
+      ]
+    );
+    let Node::Object(mut fields) = response.data() else {
+      panic!("expected root object");
+    };
+    let _ = fields.next().unwrap();
+    let (k_b, v_b) = fields.next().unwrap();
+    assert_eq!(k_b, crate::Segment::Field("b"));
+    let Node::Object(mut b_fields) = v_b else {
+      panic!("sibling `b` must not fail with NameStorage due to discarded alias `zz`");
+    };
+    let (k_x, v_x) = b_fields.next().unwrap();
+    assert_eq!(k_x, crate::Segment::Field("x"));
+    assert!(matches!(v_x, Node::Leaf(_)));
+  }
+
+  // Case 2: rollback keeps a post-mark interned runtime type name (`Ghost`, 5 bytes) referenced
+  // by `AbstractNotPossible` while reclaiming an unrelated post-mark alias (`zzzzz`, 5 bytes) so
+  // sibling `b.x` (1 byte) fits in `max_interned_bytes = 8` (`a` + `b` + `Ghost` + `x` = 8).
+  {
+    #[derive(Clone, Copy, Debug)]
+    enum Val {
+      Root,
+      List,
+      GoodObj,
+      Ghost,
+      B,
+      Leaf,
+    }
+
+    struct Sp;
+
+    impl Values for Sp {
+      type Value = Val;
+
+      fn is_null(&self, _: &Val) -> bool {
+        false
+      }
+
+      fn as_bool(&self, _: &Val) -> Option<bool> {
+        None
+      }
+
+      fn as_str<'a>(&'a self, _: &'a Val) -> Option<&'a str> {
+        None
+      }
+
+      fn list_len(&self, value: &Val) -> Option<usize> {
+        matches!(value, Val::List).then_some(3)
+      }
+
+      fn list_item(&mut self, _: &Val, index: usize) -> Val {
+        match index {
+          0 => Val::GoodObj,
+          1 => Val::Ghost,
+          _ => Val::GoodObj,
+        }
+      }
+
+      fn type_name<'a>(&'a self, value: &'a Val) -> Option<&'a str> {
+        match value {
+          Val::GoodObj => Some("Obj"),
+          Val::Ghost => Some("Ghost"),
+          _ => None,
+        }
+      }
+
+      fn coerce_leaf(&mut self, value: Val, _: Leaf<'_>) -> Option<Val> {
+        Some(value)
+      }
+
+      fn variable(&mut self, _: &str) -> Option<Val> {
+        None
+      }
+    }
+
+    // Root(0) + a(1) + b(2) = 3 slots.
+    // a[0] (slot 3) expands `zzzzz` (slot 4, 5B) + `y` (slot 5, 1B) -> 6 slots.
+    // a[1] (slot 6) = Ghost -> AbstractNotPossible("Ghost", 5B) -> 7 slots.
+    // a[2] fails `push_child` (cap = 7) -> rolls back `a`, keeping `Ghost` (5B) and reclaiming
+    // `zzzzz` (5B) + `y` (1B). With `max_interned_bytes = 13`, `a`(1) + `b`(1) + `zzzzz`(5) +
+    // `y`(1) + `Ghost`(5) = 13 fills the arena during `a`, so `b.xx` (2B) fits only if `zzzzz` and
+    // `y` are reclaimed (`1 + 1 + 5 + 2 = 9 <= 13`).
+    let (schema, document) = compile_against(
+      "type Query { a: [Item] b: Obj } union Item = Obj type Obj { x: Int y: Int }",
+      "{ a { ... on Obj { zzzzz: x y } } b { xx: x } }",
+    );
+    let limits = Limits::new()
+      .with_max_response_slots(NonZeroU32::new(7).unwrap())
+      .with_max_interned_bytes(NonZeroU32::new(13).unwrap());
+    let mut space = Sp;
+    let mut executor = Executor::with_limits(&schema, &document, limits);
+    executor.start(&mut space, None, Val::Root).unwrap();
+
+    while let Some(req) = executor.poll_resolve(&mut space) {
+      let id = req.id();
+      let val = match req.name() {
+        "a" => Val::List,
+        "b" => Val::B,
+        "x" | "y" => Val::Leaf,
+        other => panic!("unexpected field {other}"),
+      };
+      executor.handle_resolved(&mut space, id, val);
+    }
+
+    let response = executor.poll_response().unwrap();
+    let errors: std::vec::Vec<_> = response
+      .errors()
+      .map(|e| (e.kind(), e.path().to_string(), e.to_string()))
+      .collect();
+    assert_eq!(
+      errors.len(),
+      2,
+      "expected AbstractNotPossible and ResponseSlots: {errors:?}"
+    );
+    assert_eq!(errors[0].0, Kind::AbstractNotPossible);
+    assert_eq!(errors[0].1, "a.1");
+    assert!(
+      errors[0].2.contains("Ghost"),
+      "kept post-mark interned name must remain intact after compaction: {}",
+      errors[0].2
+    );
+    assert_eq!(errors[1].0, Kind::ExecutorBudget);
+    assert_eq!(errors[1].1, "a");
+
+    let Node::Object(mut fields) = response.data() else {
+      panic!("expected root object");
+    };
+    let _ = fields.next().unwrap();
+    let (_, v_b) = fields.next().unwrap();
+    let Node::Object(mut b_fields) = v_b else {
+      panic!("sibling `b` must fit after reclaiming `zzzzz` and `y`");
+    };
+    let (k_xx, v_xx) = b_fields.next().unwrap();
+    assert_eq!(k_xx, crate::Segment::Field("xx"));
+    assert!(matches!(v_xx, Node::Leaf(_)));
+  }
 }

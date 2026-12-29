@@ -138,12 +138,13 @@ fn told(program: &Program<Clerk, K>, argument: &str, ty: &str, value: Variable) 
 fn a_value_becomes_what_the_schema_makes_of_it() {
   let program = program();
   let range = |min: i32| Variable::object([("min", min.into()), ("of", "tea".into())]);
-  let rows: [(&str, &str, Variable, &str); 21] = [
+  let rows: [(&str, &str, Variable, &str); 22] = [
     ("int", "Int", 3.into(), "3"),
     ("int", "Int", 3.0.into(), "3"),
     ("float", "Float", 2.into(), "2.0"),
     ("float", "Float", 0.1.into(), "0.1"),
     ("id", "ID", 7.into(), "7"),
+    ("id", "ID", 3.0.into(), "3"),
     ("id", "ID", u64::MAX.into(), "18446744073709551615"),
     ("id", "ID", "tea".into(), "tea"),
     ("text", "String", String::from("tea").into(), "tea"),
@@ -209,7 +210,7 @@ fn a_value_that_does_not_fit_refuses_the_request() {
       f64::NAN.into(),
       "Float cannot represent non-finite value: NaN.",
     ),
-    ("id", "ID", 3.0.into(), "ID cannot represent value: 3e0."),
+    ("id", "ID", 1.5.into(), "ID cannot represent value: 1.5e0."),
     (
       "text",
       "String",

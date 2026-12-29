@@ -2918,13 +2918,16 @@ fn subscription_source_creation_failures_surface_as_failed_output() {
   // Case 1: validated `subscription ($n: Int = 1) { ticks(n: $n) }` with explicit `{"n": null}`
   // passes §6.1 variable coercion and fails §6.2.3.1 step 8 with `SourceFieldArguments`.
   {
+    const SUB_QUERY: &str = "subscription ($n: Int = 1) { ticks(n: $n) }";
+    let start = SUB_QUERY.rfind("$n").expect("argument variable present");
+    let expected_span = tokora::SimpleSpan::new(start, start + 2);
     let vars = read_json(r#"{"n":null}"#, DEFAULT_MAX_DEPTH).expect("valid JSON");
     let vars_root = vars.root();
     let mut session: Session<&'static str, TestSpace, ()> = Session::new(SessionLimits::new(4));
 
     let op = session.reserve(Some(b"sub-null")).expect("room");
     let req = OpRequest::new(
-      build_holder(&schema, "subscription ($n: Int = 1) { ticks(n: $n) }"),
+      build_holder(&schema, SUB_QUERY),
       None,
       &vars_root,
       TestSpace::default(),
@@ -2954,14 +2957,21 @@ fn subscription_source_creation_failures_surface_as_failed_output() {
         };
         assert!(!failed.source_opened(), "no source was created");
         saw_error = failed.errors().error();
-        write_request_error_result_with(&mut failed_json, failed.errors(), "", write_val)
+        write_request_error_result_with(&mut failed_json, failed.errors(), SUB_QUERY, write_val)
           .expect("encodes request error result");
         Flow::Continue
       }),
       1
     );
-    assert_eq!(saw_error, Some(crate::StartError::SourceFieldArguments));
+    assert_eq!(
+      saw_error,
+      Some(crate::StartError::SourceFieldArguments(expected_span))
+    );
     assert!(failed_json.contains(r#""errors":[{"message":"#));
+    assert!(failed_json.contains(&std::format!(
+      r#""locations":[{{"line":1,"column":{}}}]"#,
+      start + 1
+    )));
     assert!(!failed_json.contains(r#""data""#));
     assert_eq!(session.live(), 0);
     assert_eq!(session.op_by_key(b"sub-null"), None);
@@ -5410,4 +5420,21 @@ fn poll_output_visitor_panic_contains_panicking_context_drop() {
     .reserve(Some(b"q-poison"))
     .expect("slot and key freed without double-panic abort");
   assert_eq!(reused.index(), op.index());
+}
+
+#[test]
+fn session_ops_vector_respects_slab_limit_without_over_doubling() {
+  let mut session: Session<&'static str, TestSpace, ()> = Session::new(SessionLimits::new(16));
+  session.slots.set_limit(5);
+
+  for _ in 0..5 {
+    session.reserve(None).expect("within limit");
+  }
+  assert!(
+    session.ops.capacity() <= 5,
+    "parallel ops vector must not double past the slab limit (got capacity {})",
+    session.ops.capacity()
+  );
+  assert_eq!(session.reserve(None), Err(ReserveRefusal::Full));
+  assert_eq!(session.ops.len(), 5);
 }

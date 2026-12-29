@@ -6287,7 +6287,7 @@ fn the_errors_entry_is_the_one_refusal_start_raised() {
       "subscription ($room: ID!) { newMessage(roomId: $room) }",
       None,
       Limits::default(),
-      StartError::SourceFieldArguments,
+      StartError::SourceFieldArguments(SimpleSpan::new(47, 52)),
     ),
     (
       chat,
@@ -6352,9 +6352,15 @@ fn one_request_error(result: &RequestErrorResult<J>, expected: StartError) {
     expected.to_string(),
     "§7.1.6's one `must` is `message`, and it has to be this refusal's"
   );
+  let expected_locations = expected.location();
+  assert_eq!(
+    entry.locations(),
+    expected_locations.as_slice(),
+    "a start refusal carries its span when associated with a document node"
+  );
   assert!(
-    entry.locations().is_empty() && entry.extensions().is_none(),
-    "a §6.1 refusal is associable to no point in the text, and has no driver input for a map"
+    entry.extensions().is_none(),
+    "a start refusal has no driver input for an extensions map"
   );
   assert!(errors.next().is_none(), "and there is no second entry");
   assert!(
