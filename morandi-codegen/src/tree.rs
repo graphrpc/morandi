@@ -2,6 +2,8 @@
 //! paths between them, and the tree itself, assembled once every hook has run.
 
 use std::collections::BTreeMap;
+#[cfg(feature = "resolver")]
+use std::collections::BTreeSet;
 
 use proc_macro2::{Literal, Span};
 use quote::ToTokens;
@@ -226,7 +228,49 @@ impl Tree {
     let made = values.chain(arguments);
     Index {
       entries: modules.chain(made).chain(items).collect(),
+      root: None,
     }
+  }
+
+  /// Every child module and emitted item name (without `r#`) in each module of this tree, built
+  /// once per run for O(log N) collision checks.
+  #[cfg(feature = "resolver")]
+  pub(crate) fn module_item_names(
+    &self,
+    model: &Model,
+    names: &Names,
+  ) -> BTreeMap<ModuleId, BTreeSet<String>> {
+    let mut out: BTreeMap<ModuleId, BTreeSet<String>> = BTreeMap::new();
+    for module in model.modules() {
+      if let Some(parent) = model.module(module).parent()
+        && let Some(name) = self.module_name(module)
+      {
+        out
+          .entry(parent)
+          .or_default()
+          .insert(name.unraw().to_string());
+      }
+    }
+    for (&def, name) in &self.items {
+      out
+        .entry(model.def(def).module())
+        .or_default()
+        .insert(name.unraw().to_string());
+    }
+    for ((def, _), name) in names.values() {
+      out
+        .entry(model.def(def).module())
+        .or_default()
+        .insert(name.unraw().to_string());
+    }
+    for (field, name) in names.all_arguments() {
+      let owner = model.def(model.member(field).owner());
+      out
+        .entry(owner.module())
+        .or_default()
+        .insert(name.unraw().to_string());
+    }
+    out
   }
 
   /// Assembles and prints the tree. Its root module holds the scope marker; then the
@@ -362,6 +406,8 @@ pub(crate) fn written(model: &Model, modules: &[Vec<Emitted>]) -> Vec<bool> {
 /// The tree's modules and items by the module they stand in and their name, `r#` taken off.
 pub(crate) struct Index {
   entries: BTreeMap<(Option<ModuleId>, String), Named>,
+  /// The tree's declared absolute root module path (`Plan::at`), when stated.
+  root: Option<Path>,
 }
 
 /// What a name of the tree is.
@@ -374,38 +420,72 @@ enum Named {
 }
 
 impl Index {
+  /// Records the tree's declared root module path so absolute paths under it resolve against the
+  /// tree's root.
+  pub(crate) fn with_root(mut self, root: Option<Path>) -> Self {
+    self.root = root;
+    self
+  }
+
   /// Whose item `path` names from the module `from`, `None` for the root: the inverse
-  /// of [`Tree::path_to`] for this tree's items, for any path that climbs with `self` and `super` or
-  /// starts at a name. A value enum's is its interface, with the instance it is of, which is 0 for
-  /// every other item. The last segment's arguments are not read. `None` for a path that starts with
-  /// `crate` or `::`, that climbs past the root, or that names no such item.
+  /// of [`Tree::path_to`] for this tree's items, for any path that climbs with `self` and `super`,
+  /// starts at a name, or begins with the tree's declared root path ([`with_root`](Self::with_root)).
+  /// A value enum's is its interface, with the instance it is of, which is 0 for every other item.
+  /// The last segment's arguments are not read. `None` for an unrecognized absolute path, one that
+  /// climbs past the root, or one that names no such item.
   pub(crate) fn whose_at(
     &self,
     model: &Model,
     from: Option<ModuleId>,
     path: &Path,
   ) -> Option<(Whose, u32)> {
-    if path.leading_colon.is_some() {
-      return None;
-    }
-    let mut at = from;
-    let mut segments = path.segments.iter().peekable();
-    segments.next_if(|segment| segment.ident == "self");
-    while segments
-      .next_if(|segment| segment.ident == "super")
-      .is_some()
-    {
-      at = model.module(at?).parent();
-    }
+    let (mut at, mut segments) = if let Some(rest) = self.strip_root(path) {
+      (None, rest.peekable())
+    } else {
+      if path.leading_colon.is_some() {
+        return None;
+      }
+      let mut at = from;
+      let mut segments = path.segments.iter().peekable();
+      segments.next_if(|segment| segment.ident == "self");
+      while segments
+        .next_if(|segment| segment.ident == "super")
+        .is_some()
+      {
+        at = model.module(at?).parent();
+      }
+      (at, segments)
+    };
     // `crate`, and a `self` or `super` after a name, are no name of the tree's.
     while let Some(segment) = segments.next() {
       let name = segment.ident.unraw().to_string();
       match *self.entries.get(&(at, name))? {
-        Named::Module(module) => at = Some(module),
+        Named::Module(module) => {
+          if !segment.arguments.is_none() {
+            return None;
+          }
+          at = Some(module);
+        }
         Named::Item(whose, at) => return segments.next().is_none().then_some((whose, at)),
       }
     }
     None
+  }
+
+  /// If `path` starts with `self.root`, returns the remaining segments below the root.
+  fn strip_root<'p>(&self, path: &'p Path) -> Option<syn::punctuated::Iter<'p, syn::PathSegment>> {
+    let root = self.root.as_ref()?;
+    if path.leading_colon.is_some() != root.leading_colon.is_some() {
+      return None;
+    }
+    let mut path_iter = path.segments.iter();
+    for root_seg in &root.segments {
+      let seg = path_iter.next()?;
+      if !seg.arguments.is_none() || seg.ident.unraw() != root_seg.ident.unraw() {
+        return None;
+      }
+    }
+    Some(path_iter)
   }
 }
 

@@ -1,5 +1,7 @@
 //! Plugins: generators that add items beside the layout owner's, and what they are handed.
 
+#[cfg(feature = "resolver")]
+use std::collections::BTreeSet;
 use std::{borrow::Cow, collections::BTreeMap, rc::Rc};
 
 use quote::ToTokens;
@@ -448,6 +450,16 @@ impl<'w, 'a> PluginCx<'w, 'a> {
   pub fn report(&mut self, diagnostic: Diagnostic) {
     self.cx.report(diagnostic);
   }
+
+  /// Whether `module` contains an emitted item or child module named `name` (without `r#`).
+  #[cfg(feature = "resolver")]
+  pub(crate) fn has_local_item(&self, module: ModuleId, name: &str) -> bool {
+    self
+      .layouts
+      .module_items
+      .get(&module)
+      .is_some_and(|names| names.contains(name))
+  }
 }
 
 /// The struct or the enum that the file holds for a definition, or for the arguments of a field.
@@ -643,6 +655,9 @@ pub(crate) struct Layouts<'w> {
   values: BTreeMap<(DefId, u32), Layout<'w>>,
   /// The struct of each field's arguments.
   arguments: BTreeMap<MemberId, Layout<'w>>,
+  /// Emitted item and child-module names per module, built once per run.
+  #[cfg(feature = "resolver")]
+  module_items: BTreeMap<ModuleId, BTreeSet<String>>,
 }
 
 /// One item, and the member each of its fields or variants came from, in order.
@@ -733,6 +748,8 @@ impl<'w> Layouts<'w> {
       by_def,
       values,
       arguments,
+      #[cfg(feature = "resolver")]
+      module_items: tables.tree().module_item_names(model, tables.names()),
     }
   }
 

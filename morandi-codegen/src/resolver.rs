@@ -368,6 +368,18 @@ impl Resolvers {
         "write a type for each use of it",
       ));
     }
+    if def.kind() == DefKind::Object && cx.place(def.id()).is_elsewhere() {
+      cx.report(report(
+        DiagnosticKind::Unsupported,
+        def.location(),
+        &format!(
+          "`{}` is held by another tree or crate, and no resolver answers one yet",
+          def.name()
+        ),
+        "generate the served object in this run instead of reusing it from another tree or crate",
+      ));
+      return false;
+    }
     !is_generic && cx.require(def.id(), def.location())
   }
 }
@@ -385,17 +397,32 @@ fn fields(def: Def<'_>) -> impl Iterator<Item = MemberId> {
 fn word(analysis: &Analysis, words: &Downstream) -> Option<DefId> {
   let (model, sources) = (analysis.model(), analysis.sources());
   let root = model.root_package();
-  model.defs().into_iter().find(|&id| {
-    let def = model.def(id);
-    let package = model.module(def.module()).package();
-    let is_ours = package == root || model.package(package).name() == words.package();
+  let in_file = |def: Def<'_>, package| {
     def.kind() == DefKind::Directive
       && def.name() == "resolve"
-      && is_ours
       && model.package(package).sources().into_iter().any(|source| {
         source.get() == def.location().source() && sources.source(source).path() == words.file()
       })
-  })
+  };
+  // Prefer a matching directive in the downstream's dependency package so a root file sharing
+  // `words.file()` cannot shadow it in Package form; fall back to the root package when no
+  // dependency package defines it (File form, including when an unrelated dependency shares the
+  // package name).
+  model
+    .defs()
+    .into_iter()
+    .find(|&id| {
+      let def = model.def(id);
+      let package = model.module(def.module()).package();
+      package != root && model.package(package).name() == words.package() && in_file(def, package)
+    })
+    .or_else(|| {
+      model.defs().into_iter().find(|&id| {
+        let def = model.def(id);
+        let package = model.module(def.module()).package();
+        package == root && in_file(def, package)
+      })
+    })
 }
 
 fn report(kind: DiagnosticKind, at: Location, message: &str, help: &str) -> Diagnostic {
@@ -535,5 +562,94 @@ impl Build {
       rust: out.join(file),
       graphql,
     })
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use morandi_compiler::graphqlx::{Layout, Limits, Options, Package, SourceFile, Tier};
+
+  use super::*;
+  use crate::generate_run;
+
+  #[test]
+  fn answers_without_any_resolver_trait_keeps_resolver_bound() {
+    for calls in [Calls::Shared, Calls::Local] {
+      let options = CodegenOptions::new().with_base_form(BaseForm::File);
+      let words = [&words(&options)];
+      let text = "type Query { item: Item }\n\
+                  type Item { name: String! }\n";
+      let root: Package<&str> = Package::new("schema", Layout::Flat, Tier::Std)
+        .with_files([SourceFile::new("shop.graphql", text)]);
+      let generator = Base::new(options);
+      let schema = Schema::new(&generator, &root, &[]).with_downstreams(&words);
+      let analysis = schema.analyze(&Limits::new(), &Options::new());
+      let mut plugin = Resolvers::new(&analysis, words[0]).with_calls(calls);
+      // Clear resolver methods so `root_items` emits `answers` with an empty `bounds` list.
+      plugin.ways.clear();
+      let output = generate_run(
+        Run::new(&generator)
+          .with_plan(plugin.plan(&analysis))
+          .with_plugins(&[&plugin]),
+        &analysis,
+        &schema.bind(&analysis),
+      )
+      .into_output();
+      let file = output
+        .file()
+        .unwrap_or_else(|| panic!("{:#?}", output.diagnostics()));
+      let compact: String = file.split_whitespace().collect();
+      assert!(compact.contains("pubfnanswers<__MorandiR>()"), "{file}");
+      assert!(
+        compact.contains("where__MorandiR:::morandi_resolver::Resolver"),
+        "{file}"
+      );
+      assert!(!compact.contains("QueryResolver"), "{file}");
+    }
+  }
+
+  #[test]
+  fn resolver_doc_example_shortening_scales_linearly_with_object_count() {
+    let measure = |count: usize| {
+      let mut text = String::from("type Query { root: Int! }\n");
+      for i in 0..count {
+        text.push_str(&format!("type Obj{i} {{ field: Int! @resolve }}\n"));
+      }
+      // Reach every object from Query so each gets a resolver trait.
+      let fields: String = (0..count).map(|i| format!(" o{i}: Obj{i}")).collect();
+      let text = text.replace("root: Int!", &fields);
+      let options = CodegenOptions::new().with_base_form(BaseForm::File);
+      let words = [&words(&options)];
+      let root: Package<&str> = Package::new("schema", Layout::Flat, Tier::Std)
+        .with_files([SourceFile::new("shop.graphql", text.as_str())]);
+      let generator = Base::new(options);
+      let schema = Schema::new(&generator, &root, &[]).with_downstreams(&words);
+      let analysis = schema.analyze(&Limits::new(), &Options::new());
+      let plugin = Resolvers::new(&analysis, words[0]);
+      let texts = schema.bind(&analysis);
+      let (output, steps) = write::counted_shorten_steps(|| {
+        generate_run(
+          Run::new(&generator)
+            .with_plan(plugin.plan(&analysis))
+            .with_plugins(&[&plugin]),
+          &analysis,
+          &texts,
+        )
+        .into_output()
+      });
+      assert!(
+        output.file().is_some(),
+        "unexpected errors: {:#?}",
+        output.diagnostics()
+      );
+      steps
+    };
+    let small = measure(32);
+    let large = measure(256);
+    // 8x objects should scale linearly in `shorten_examples` (~8x lookups), not quadratically (~64x).
+    assert!(
+      small > 0 && large <= small * 10,
+      "expected linear growth across 8x objects: small={small}, large={large}"
+    );
   }
 }

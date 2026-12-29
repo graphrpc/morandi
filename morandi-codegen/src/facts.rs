@@ -674,7 +674,7 @@ fn normalize_arguments(arguments: &PathArguments) -> PathArguments {
 }
 
 /// Unraw segment spellings of `path`.
-fn unraw_segments(path: &Path) -> Vec<String> {
+pub(crate) fn unraw_segments(path: &Path) -> Vec<String> {
   path
     .segments
     .iter()
@@ -703,7 +703,7 @@ fn build_path(segments: &[&str], last_args: PathArguments) -> Path {
 }
 
 /// Canonicalizes a Rust primitive written bare, under `core::primitive`, or under `std::primitive`.
-fn canonical_primitive<'a>(segments: &[&'a str]) -> Option<&'a str> {
+pub(crate) fn canonical_primitive<'a>(segments: &[&'a str]) -> Option<&'a str> {
   let name = match segments {
     [prim] => *prim,
     ["core" | "std", "primitive", prim] => *prim,
@@ -738,7 +738,7 @@ fn is_primitive(name: &str) -> bool {
 
 /// Canonicalizes each standard library path that is joined across prelude, `std`, `alloc` and
 /// `core`.
-fn canonical_stem(segments: &[&str]) -> Option<&'static [&'static str]> {
+pub(crate) fn canonical_stem(segments: &[&str]) -> Option<&'static [&'static str]> {
   Some(match segments {
     ["Vec"] | ["std" | "alloc", "vec", "Vec"] => &["alloc", "vec", "Vec"],
     ["String"] | ["std" | "alloc", "string", "String"] => &["alloc", "string", "String"],

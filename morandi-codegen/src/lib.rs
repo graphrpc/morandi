@@ -129,7 +129,9 @@
 //! # Constants
 //!
 //! A constant is a function that answers its value, and a `const` item too where the value's Rust
-//! expression is `const`: `const LIMIT: Int = 10` is `LIMIT` and `limit()`. Code that calls the function
+//! expression is `const` and its `SCREAMING_SNAKE_CASE` and `snake_case` names differ: `const LIMIT:
+//! Int = 10` is `LIMIT` and `limit()`, while a name without letters (such as `_1`, whose two
+//! spellings coincide) emits the `const fn` alone. Code that calls the function
 //! stays right when the value stops being `const`, as `[]` does when it becomes `[1]`. A constant's type
 //! has an outer `Option` only when its value is `null`, so such an edit changes the type. What uses a
 //! constant in the schema holds a copy of its value.

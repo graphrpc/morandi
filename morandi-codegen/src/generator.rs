@@ -74,7 +74,8 @@ pub trait Generator {
   }
 
   /// A constant's items: a function that answers its value, and a `const` item where the value's
-  /// expression is `const`.
+  /// expression is `const` and its `SCREAMING_SNAKE_CASE` and `snake_case` spellings differ (a name
+  /// without letters such as `_1` emits the function alone).
   ///
   /// A constant that has no Rust expression is an error only of the hook that asks for it: one that
   /// returns items of its own, or none, asks for none.

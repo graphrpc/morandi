@@ -50,6 +50,9 @@ pub(crate) struct RustAttrs {
   written_presence: BTreeMap<Place, bool>,
   /// The input fields and the arguments that tell absent from null.
   presence: BTreeSet<MemberId>,
+  /// Input objects marked `@oneOf` by their own package, recorded from the schema regardless of
+  /// any run plan.
+  one_of: BTreeSet<DefId>,
   /// Each place an `@rust` was read at: a second one there is refused.
   read: BTreeSet<Place>,
 }
@@ -106,6 +109,11 @@ impl RustAttrs {
     self.presence.contains(&member)
   }
 
+  /// Whether `def` is an input object marked `@oneOf` in its schema, regardless of the run's plan.
+  pub(crate) fn is_one_of(&self, def: DefId) -> bool {
+    self.one_of.contains(&def)
+  }
+
   /// Stage 1: judges every `@rust` a supplied package writes, wherever it stands, reporting what
   /// is refused, and reports each application of `@default` that the analysis read no default from.
   ///
@@ -125,15 +133,20 @@ impl RustAttrs {
       scalars: BTreeMap::new(),
       written_presence: BTreeMap::new(),
       presence: BTreeSet::new(),
+      one_of: BTreeSet::new(),
       read: BTreeSet::new(),
     };
-    if lookups.rust.is_none() && lookups.default.is_none() {
-      return attrs;
-    }
+    let has_base = lookups.rust.is_some() || lookups.default.is_some();
     let (model, sources) = (cx.model(), cx.sources());
     for id in model.defs() {
       let def = model.def(id);
       let one_of = is_one_of(model, sources, def);
+      if one_of {
+        attrs.one_of.insert(id);
+      }
+      if !has_base {
+        continue;
+      }
       let subject = Subject::of_def(def, one_of);
       for &application in def.applications() {
         attrs.read_application(
@@ -162,15 +175,17 @@ impl RustAttrs {
         attrs.settle_presence(model, id);
       }
     }
-    for &application in model.schema().applications() {
-      attrs.read_application(
-        cx,
-        lookups,
-        (model, sources),
-        None,
-        &Subject::Schema,
-        application,
-      );
+    if has_base {
+      for &application in model.schema().applications() {
+        attrs.read_application(
+          cx,
+          lookups,
+          (model, sources),
+          None,
+          &Subject::Schema,
+          application,
+        );
+      }
     }
     attrs
   }

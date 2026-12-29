@@ -6,13 +6,9 @@
 //!
 //! [`RustType`]: crate::RustType
 
-use morandi_compiler::graphqlx::{Collection, DefId, MemberId, Model, TyId, TyKind};
+use morandi_compiler::graphqlx::{Collection, MemberId, Model, TyId, TyKind};
 
-use crate::{
-  driver::Tables,
-  types::size,
-  walk::{Disposition, Kind},
-};
+use crate::{driver::Tables, types::size};
 
 /// How the schema reads a member's type, from the outside in.
 ///
@@ -39,7 +35,8 @@ pub enum Layer {
   Bytes,
   /// A type parameter of the member's definition: what its argument is.
   Param {
-    /// Whether it is written `T!`.
+    /// Whether this layer reads the parameter's non-null form, whether written `T!` or forced
+    /// non-null by an enclosing `@oneOf` field or `Presence` layer.
     non_null: bool,
   },
   /// One value of any other kind.
@@ -59,18 +56,10 @@ pub(crate) fn of(model: &Model, tables: &Tables, member: MemberId) -> Option<Lay
     return Some(Layer::Nullable(Box::new(present(model, ty)?)));
   }
   // The one field of a `@oneOf` that is written has a value.
-  if is_one_of(tables, view.owner()) {
+  if tables.rust_attrs().is_one_of(view.owner()) {
     return present(model, ty);
   }
   read(model, ty)
-}
-
-fn is_one_of(tables: &Tables, def: DefId) -> bool {
-  matches!(
-    tables.disposition(def),
-    Disposition::Emit(Kind::InputObject { one_of: true })
-      | Disposition::Extern(Kind::InputObject { one_of: true })
-  )
 }
 
 /// The layers of `ty`, its own nullness among them.

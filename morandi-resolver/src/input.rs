@@ -456,14 +456,16 @@ macro_rules! arguments {
       "`arguments!` reads a name twice",
     );
 
-    impl<K: $crate::Kind> $crate::Arguments<K> for $type {
-      fn describe() -> ::std::vec::Vec<$crate::Member<K>> {
-        ::std::vec![$($crate::Member::like($name, |args: &Self| &args.$field)),+]
+    impl<__MorandiK: $crate::Kind> $crate::Arguments<__MorandiK> for $type {
+      fn describe() -> ::std::vec::Vec<$crate::Member<__MorandiK>> {
+        ::std::vec![$($crate::Member::like($name, |__morandi_args: &Self| &__morandi_args.$field)),+]
       }
 
-      fn read(written: &$crate::Fields<K>) -> ::core::result::Result<Self, $crate::Failure> {
-        written.only(&[$($name),+])?;
-        ::core::result::Result::Ok(Self { $($field: written.get($name)?),+ })
+      fn read(
+        __morandi_written: &$crate::Fields<__MorandiK>,
+      ) -> ::core::result::Result<Self, $crate::Failure> {
+        __morandi_written.only(&[$($name),+])?;
+        ::core::result::Result::Ok(Self { $($field: __morandi_written.get($name)?),+ })
       }
     }
   };
@@ -481,24 +483,26 @@ macro_rules! input {
       "`input!` reads a name twice",
     );
 
-    impl<K: $crate::Kind> $crate::Input<K> for $type {
+    impl<__MorandiK: $crate::Kind> $crate::Input<__MorandiK> for $type {
       fn describe() -> $crate::Type {
         $crate::Type::Named($of)
       }
 
-      fn read(written: &$crate::Written<K>) -> ::core::result::Result<Self, $crate::Failure> {
-        match written {
-          $crate::Written::Object(written) => {
-            written.only(&[$($name),+])?;
-            ::core::result::Result::Ok(Self { $($field: written.get($name)?),+ })
+      fn read(
+        __morandi_written: &$crate::Written<__MorandiK>,
+      ) -> ::core::result::Result<Self, $crate::Failure> {
+        match __morandi_written {
+          $crate::Written::Object(__morandi_fields) => {
+            __morandi_fields.only(&[$($name),+])?;
+            ::core::result::Result::Ok(Self { $($field: __morandi_fields.get($name)?),+ })
           }
-          written => ::core::result::Result::Err(written.mismatch("an object")),
+          __morandi_written => ::core::result::Result::Err(__morandi_written.mismatch("an object")),
         }
       }
 
-      fn shape() -> $crate::Shape<K> {
+      fn shape() -> $crate::Shape<__MorandiK> {
         $crate::Shape::object::<Self>([
-          $($crate::Member::like($name, |input: &Self| &input.$field)),+
+          $($crate::Member::like($name, |__morandi_input: &Self| &__morandi_input.$field)),+
         ])
       }
     }
@@ -509,29 +513,31 @@ macro_rules! input {
 #[macro_export]
 macro_rules! enumeration {
   ($type:ty = $of:literal { $($variant:ident = $name:literal),+ $(,)? }) => {
-    impl<K: $crate::Kind> $crate::Input<K> for $type {
+    impl<__MorandiK: $crate::Kind> $crate::Input<__MorandiK> for $type {
       fn describe() -> $crate::Type {
         $crate::Type::Named($of)
       }
 
-      fn read(written: &$crate::Written<K>) -> ::core::result::Result<Self, $crate::Failure> {
-        let read = match written {
-          $crate::Written::Enum(name) => match &**name {
+      fn read(
+        __morandi_written: &$crate::Written<__MorandiK>,
+      ) -> ::core::result::Result<Self, $crate::Failure> {
+        let __morandi_read = match __morandi_written {
+          $crate::Written::Enum(__morandi_name) => match &**__morandi_name {
             $($name => ::core::option::Option::Some(Self::$variant),)+
             _ => ::core::option::Option::None,
           },
           _ => ::core::option::Option::None,
         };
-        let wanted = ::core::concat!("a value of `", $of, "`");
-        read.ok_or_else(|| written.mismatch(wanted))
+        let __morandi_wanted = ::core::concat!("a value of `", $of, "`");
+        __morandi_read.ok_or_else(|| __morandi_written.mismatch(__morandi_wanted))
       }
 
-      fn shape() -> $crate::Shape<K> {
+      fn shape() -> $crate::Shape<__MorandiK> {
         $crate::Shape::values::<Self>([$($name),+])
       }
     }
 
-    impl<K: $crate::Kind> $crate::Output<K> for $type {
+    impl<__MorandiK: $crate::Kind> $crate::Output<__MorandiK> for $type {
       fn describe() -> $crate::Type {
         $crate::Type::Named($of)
       }
@@ -540,13 +546,13 @@ macro_rules! enumeration {
         ::core::option::Option::Some($crate::OutputKind::Enum)
       }
 
-      fn view(value: $crate::Lent<'_, Self, K>) -> $crate::Value<K> {
-        match value.get() {
+      fn view(__morandi_value: $crate::Lent<'_, Self, __MorandiK>) -> $crate::Value<__MorandiK> {
+        match __morandi_value.get() {
           $(Self::$variant => $crate::Value::Enum($name)),+
         }
       }
 
-      fn into_value(self) -> $crate::Value<K> {
+      fn into_value(self) -> $crate::Value<__MorandiK> {
         match self {
           $(Self::$variant => $crate::Value::Enum($name)),+
         }

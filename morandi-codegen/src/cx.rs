@@ -445,7 +445,8 @@ impl<'w, 'a> GenCx<'w, 'a> {
     crate::kinds::alias::default_alias(self, def)
   }
 
-  /// The base's constant: its function, and its `const` item where its value is `const`.
+  /// The base's constant: its function, and its `const` item where its value is `const` and its
+  /// `SCREAMING_SNAKE_CASE` and `snake_case` spellings differ.
   pub fn default_constant<G: Generator + ?Sized>(&mut self, g: &G, def: Def<'_>) -> Items {
     let _ = g;
     crate::kinds::constant::default_constant(self, def)

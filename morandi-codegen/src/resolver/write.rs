@@ -1,19 +1,22 @@
 //! What a run writes for the resolvers of a schema: the traits, and what the table reads.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use quote::{ToTokens, format_ident, quote};
 use morandi_compiler::graphqlx::{Def, DefId, DefKind, Member, MemberId, TyKind, TypeExprId};
-use syn::{Ident, Path, Type, ext::IdentExt, visit_mut::VisitMut};
+use syn::{
+  GenericArgument, Ident, Path, PathArguments, Type, ext::IdentExt, visit::Visit,
+  visit_mut::VisitMut,
+};
 use tokora::diagnostic::Location;
 use vitrina_codegen::FieldIdent;
 
 use super::{Calls, Resolvers, Way, report};
 use crate::{
-  DefItem, DiagnosticKind, Item, Items, PluginCx, RustType, Shape, VariantOf, docs,
+  DefItem, DiagnosticKind, Item, Items, PluginCx, RustType, Shape, VariantOf, docs, facts,
   proc_macro2::TokenStream,
   rust_type::{FloatWidth, Leaf, Lower, MapKind, SetKind},
-  types::route::RoutedPrim,
+  types::route::Target as RouteTarget,
 };
 
 /// How many fields the word about a missing trait names.
@@ -40,7 +43,7 @@ pub(super) fn items(all: &Resolvers, cx: &mut PluginCx<'_, '_>, def: Def<'_>) ->
         let member = variant.member().map(|member| member.name().to_owned());
         (variant.model().ident().clone(), member)
       }));
-      unnamed(quote!(::morandi_resolver::enumeration!(#name = #served { #values });))
+      unnamed(quote!(::morandi_resolver::enumeration!(self::#name = #served { #values });))
     }),
     DefKind::InputObject => cx
       .item(def.id())
@@ -49,13 +52,13 @@ pub(super) fn items(all: &Resolvers, cx: &mut PluginCx<'_, '_>, def: Def<'_>) ->
       let value = item.ident();
       let members = variants(cx, item, def.location());
       let context = context(&name);
-      let union = unnamed(quote!(::morandi_resolver::union!(#value = #served { #members });));
+      let union = unnamed(quote!(::morandi_resolver::union!(self::#value = #served { #members });));
       quote!(#union #context)
     }),
     DefKind::Union => cx.item(def.id()).map(|item| {
       let members = variants(cx, item, def.location());
       let context = context(&name);
-      let union = unnamed(quote!(::morandi_resolver::union!(#name = #served { #members });));
+      let union = unnamed(quote!(::morandi_resolver::union!(self::#name = #served { #members });));
       quote!(#union #context)
     }),
     _ => object(all, cx, def, &name),
@@ -79,7 +82,7 @@ fn context(name: &Ident) -> TokenStream {
   let doc = format!(" What a call lends a resolver that answers a `{name}`.");
   quote! {
     #[doc = #doc]
-    pub type #alias<'c, R> = ::morandi_resolver::Cx<'c, R>;
+    pub type #alias<'__morandi_c, __MorandiR> = ::morandi_resolver::Cx<'__morandi_c, __MorandiR>;
   }
 }
 
@@ -210,23 +213,12 @@ fn first_unsupported(cx: &PluginCx<'_, '_>, lower: &Lower) -> Option<String> {
       Leaf::Generated { args, .. } | Leaf::Interface { args, .. } => {
         args.iter().find_map(|arg| first_unsupported(cx, arg))
       }
-      // An `@extern` scalar or a routed `String` / `Utf8Bytes` type is allowed; routed fixed-width
-      // primitives are checked against the same allow-list (`bool`, `i32`, `f64`).
-      Leaf::Routed(route) => match route.primitive() {
-        None
-        | Some(
-          RoutedPrim::Bool
-          | RoutedPrim::Float(FloatWidth::F64)
-          | RoutedPrim::Int {
-            signed: true,
-            width: 32,
-          },
-        ) => None,
-        Some(RoutedPrim::Char) => Some(String::from("char")),
-        Some(RoutedPrim::Float(FloatWidth::F32)) => Some(String::from("f32")),
-        Some(RoutedPrim::Int { signed, width }) => {
-          Some(format!("{}{width}", if signed { "i" } else { "u" }))
-        }
+      // A routed type is inspected recursively through transparent containers (`Option`, `Vec`,
+      // `Box`) so unsupported standard collections, primitives, `NonZero`, `packvec::Bytes`,
+      // `Presence`, and non-path compound types are refused, while unknown external paths pass.
+      Leaf::Routed(route) => match route.target() {
+        RouteTarget::Type(ty) => first_unsupported_routed_type(cx, ty, &cx.options().vitrina()),
+        RouteTarget::Path(_) | RouteTarget::Beside { .. } => None,
       },
       Leaf::Int { signed, width } => Some(format!("{}{width}", if *signed { "i" } else { "u" })),
       Leaf::NonZero { signed, width } => {
@@ -255,6 +247,194 @@ fn first_unsupported(cx: &PluginCx<'_, '_>, lower: &Lower) -> Option<String> {
   }
 }
 
+/// Recursively checks a routed Rust type (`@repr` or `@extern`) against what the resolver table
+/// implements: known transparent wrappers (`Option`, `Vec`, `Box`) are traversed, unsupported
+/// standard types and non-path compound types are refused, and unknown external paths pass.
+fn first_unsupported_routed_type(
+  cx: &PluginCx<'_, '_>,
+  ty: &Type,
+  vitrina: &Path,
+) -> Option<String> {
+  match facts::unwrap_parens(ty) {
+    Type::Path(tp) => {
+      if tp.qself.is_some() {
+        return None;
+      }
+      let last = tp.path.segments.last()?;
+      let has_intermediate_args = tp
+        .path
+        .segments
+        .iter()
+        .take(tp.path.segments.len().saturating_sub(1))
+        .any(|seg| !seg.arguments.is_none());
+      if has_intermediate_args {
+        return None;
+      }
+      let names = facts::unraw_segments(&tp.path);
+      let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+      if last.arguments.is_none()
+        && let Some(prim) = facts::canonical_primitive(&refs)
+      {
+        return match prim {
+          "bool" | "i32" | "f64" => None,
+          other => Some(String::from(other)),
+        };
+      }
+      if let Some(stem) = facts::canonical_stem(&refs) {
+        return match stem {
+          ["alloc", "string", "String"] => {
+            if last.arguments.is_none() {
+              None
+            } else {
+              Some(String::from("String"))
+            }
+          }
+          ["core", "option", "Option"] | ["alloc", "vec", "Vec"] | ["alloc", "boxed", "Box"] => {
+            let Some(inner) = single_type_arg(&last.arguments) else {
+              return Some(String::from(*stem.last().unwrap_or(&"type")));
+            };
+            first_unsupported_routed_type(cx, inner, vitrina)
+          }
+          ["alloc", "collections", "BTreeSet"] => Some(String::from("BTreeSet")),
+          ["std", "collections", "HashSet"] => Some(String::from("HashSet")),
+          ["alloc", "collections", "BTreeMap"] => Some(String::from("BTreeMap")),
+          ["std", "collections", "HashMap"] => Some(String::from("HashMap")),
+          ["core", "num", "NonZero"] => Some(String::from("NonZero")),
+          _ => None,
+        };
+      }
+      if last.arguments.is_none()
+        && let Some(nz) = nonzero_alias(&refs)
+      {
+        let is_local_bare = tp.path.leading_colon.is_none()
+          && refs.len() == 1
+          && cx
+            .module()
+            .is_some_and(|module| cx.has_local_item(module, nz));
+        if !is_local_bare {
+          return Some(String::from(nz));
+        }
+      }
+      if last.arguments.is_none() && matches!(refs.as_slice(), ["packvec", "Bytes"]) {
+        return Some(String::from("bytes"));
+      }
+      if last.arguments.is_none() && matches!(refs.as_slice(), ["packvec", "Utf8Bytes"]) {
+        return None;
+      }
+      if is_vitrina_presence(&refs, vitrina) {
+        return Some(String::from("Presence"));
+      }
+      None
+    }
+    Type::Reference(reference) => {
+      if reference.mutability.is_none()
+        && reference
+          .lifetime
+          .as_ref()
+          .is_some_and(|lt| lt.ident == "static")
+        && is_opaque_external_type(&reference.elem, vitrina)
+      {
+        None
+      } else {
+        Some(reference.to_token_stream().to_string())
+      }
+    }
+    other => Some(other.to_token_stream().to_string()),
+  }
+}
+
+/// Whether `ty` is an opaque caller-defined path (not a primitive, standard library type,
+/// `packvec` type, `vitrina::Presence`, or non-path compound type) that a downstream crate may
+/// implement `morandi_resolver::Output` or `Input` for behind `&'static`.
+fn is_opaque_external_type(ty: &Type, vitrina: &Path) -> bool {
+  let Type::Path(tp) = facts::unwrap_parens(ty) else {
+    return false;
+  };
+  if tp.qself.is_some() {
+    return true;
+  }
+  let Some(last) = tp.path.segments.last() else {
+    return false;
+  };
+  let names = facts::unraw_segments(&tp.path);
+  let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+  if refs
+    .first()
+    .is_some_and(|first| matches!(*first, "core" | "std" | "alloc" | "packvec"))
+  {
+    return false;
+  }
+  let has_intermediate_args = tp
+    .path
+    .segments
+    .iter()
+    .take(tp.path.segments.len().saturating_sub(1))
+    .any(|seg| !seg.arguments.is_none());
+  if has_intermediate_args {
+    return true;
+  }
+  !(facts::canonical_primitive(&refs).is_some()
+    || facts::canonical_stem(&refs).is_some()
+    || (last.arguments.is_none() && nonzero_alias(&refs).is_some())
+    || is_vitrina_presence(&refs, vitrina))
+}
+
+/// Returns the sole type argument when `arguments` is `<T>` with no other generic arguments.
+fn single_type_arg(arguments: &PathArguments) -> Option<&Type> {
+  let PathArguments::AngleBracketed(bracketed) = arguments else {
+    return None;
+  };
+  if bracketed.args.len() != 1 {
+    return None;
+  }
+  match bracketed.args.first()? {
+    GenericArgument::Type(inner) => Some(inner),
+    _ => None,
+  }
+}
+
+/// Recognizes standard `NonZero*` integer type aliases written bare or under `core::num` / `std::num`.
+fn nonzero_alias<'a>(segments: &[&'a str]) -> Option<&'a str> {
+  let name = match segments {
+    [name] => *name,
+    ["core" | "std", "num", name] => *name,
+    _ => return None,
+  };
+  matches!(
+    name,
+    "NonZeroI8"
+      | "NonZeroI16"
+      | "NonZeroI32"
+      | "NonZeroI64"
+      | "NonZeroI128"
+      | "NonZeroIsize"
+      | "NonZeroU8"
+      | "NonZeroU16"
+      | "NonZeroU32"
+      | "NonZeroU64"
+      | "NonZeroU128"
+      | "NonZeroUsize"
+  )
+  .then_some(name)
+}
+
+/// Whether `segments` names `vitrina::Presence` (or `<configured vitrina>::Presence`).
+fn is_vitrina_presence(segments: &[&str], vitrina: &Path) -> bool {
+  if matches!(segments, ["vitrina", "Presence"]) {
+    return true;
+  }
+  let configured = facts::unraw_segments(vitrina);
+  let Some((last, prefix)) = segments.split_last() else {
+    return false;
+  };
+  *last == "Presence"
+    && prefix.len() == configured.len()
+    && prefix
+      .iter()
+      .zip(&configured)
+      .all(|(left, right)| *left == right.as_str())
+}
+
 /// How an input object is read.
 fn input(
   cx: &mut PluginCx<'_, '_>,
@@ -277,7 +457,7 @@ fn input(
   let is_one_of = item.fields().next().is_none() && !reads.is_empty();
   if !is_one_of && !reads.iter().any(|read| read.is_presence) {
     let pairs = plain(&reads);
-    return unnamed(quote!(::morandi_resolver::input!(#name = #served { #pairs });));
+    return unnamed(quote!(::morandi_resolver::input!(self::#name = #served { #pairs });));
   }
   let (idents, names): (Vec<_>, Vec<_>) =
     reads.iter().map(|read| (&read.ident, &read.served)).unzip();
@@ -288,12 +468,12 @@ fn input(
       quote!(#(::morandi_resolver::Member::of::<::core::option::Option<#types>>(#names)),*);
     let wanted = format!("one field of `{served}`");
     let body = quote! {
-      let mut given = fields.iter().map(|(name, _)| name);
-      match (given.next(), given.next()) {
+      let mut __morandi_given = __morandi_fields.iter().map(|(__morandi_name, _)| __morandi_name);
+      match (__morandi_given.next(), __morandi_given.next()) {
         #((::core::option::Option::Some(#names), ::core::option::Option::None) => {
-          fields.get(#names).map(Self::#idents)
+          __morandi_fields.get(#names).map(Self::#idents)
         })*
-        _ => ::core::result::Result::Err(written.mismatch(#wanted)),
+        _ => ::core::result::Result::Err(__morandi_written.mismatch(#wanted)),
       }
     };
     (members, body)
@@ -301,22 +481,22 @@ fn input(
     (members(&reads), fill(&reads, vitrina))
   };
   quote! {
-    impl<K: ::morandi_resolver::Kind> ::morandi_resolver::Input<K> for #name {
+    impl<__MorandiK: ::morandi_resolver::Kind> ::morandi_resolver::Input<__MorandiK> for self::#name {
       fn describe() -> ::morandi_resolver::Type {
         ::morandi_resolver::Type::Named(#served)
       }
 
       fn read(
-        written: &::morandi_resolver::Written<K>,
+        __morandi_written: &::morandi_resolver::Written<__MorandiK>,
       ) -> ::core::result::Result<Self, ::morandi_resolver::Failure> {
-        let ::morandi_resolver::Written::Object(fields) = written else {
-          return ::core::result::Result::Err(written.mismatch("an object"));
+        let ::morandi_resolver::Written::Object(__morandi_fields) = __morandi_written else {
+          return ::core::result::Result::Err(__morandi_written.mismatch("an object"));
         };
-        fields.only(&[#(#names),*])?;
+        __morandi_fields.only(&[#(#names),*])?;
         #body
       }
 
-      fn shape() -> ::morandi_resolver::Shape<K> {
+      fn shape() -> ::morandi_resolver::Shape<__MorandiK> {
         ::morandi_resolver::Shape::object::<Self>([#members])
       }
     }
@@ -333,20 +513,20 @@ fn arguments(cx: &mut PluginCx<'_, '_>, item: DefItem<'_, '_>, vitrina: &Path) -
   let (name, reads) = (item.ident(), reads(item));
   if !reads.iter().any(|read| read.is_presence) {
     let pairs = plain(&reads);
-    return unnamed(quote!(::morandi_resolver::arguments!(#name { #pairs });));
+    return unnamed(quote!(::morandi_resolver::arguments!(self::#name { #pairs });));
   }
   let names = reads.iter().map(|read| &read.served);
   let (members, fill) = (members(&reads), fill(&reads, vitrina));
   quote! {
-    impl<K: ::morandi_resolver::Kind> ::morandi_resolver::Arguments<K> for #name {
-      fn describe() -> ::std::vec::Vec<::morandi_resolver::Member<K>> {
+    impl<__MorandiK: ::morandi_resolver::Kind> ::morandi_resolver::Arguments<__MorandiK> for self::#name {
+      fn describe() -> ::std::vec::Vec<::morandi_resolver::Member<__MorandiK>> {
         ::std::vec![#members]
       }
 
       fn read(
-        fields: &::morandi_resolver::Fields<K>,
+        __morandi_fields: &::morandi_resolver::Fields<__MorandiK>,
       ) -> ::core::result::Result<Self, ::morandi_resolver::Failure> {
-        fields.only(&[#(#names),*])?;
+        __morandi_fields.only(&[#(#names),*])?;
         #fill
       }
     }
@@ -373,19 +553,19 @@ fn members(reads: &[Read]) -> TokenStream {
   quote!(#(#members),*)
 }
 
-/// The struct, each field read from `fields`.
+/// The struct, each field read from `__morandi_fields`.
 fn fill(reads: &[Read], vitrina: &Path) -> TokenStream {
   let fields = reads.iter().map(|read| {
     let (ident, served, ty) = (&read.ident, &read.served, &read.ty);
     if !read.is_presence {
-      return quote!(#ident: fields.get(#served)?);
+      return quote!(#ident: __morandi_fields.get(#served)?);
     }
     quote! {
-      #ident: match fields.find::<::core::option::Option<#ty>>(#served)? {
+      #ident: match __morandi_fields.find::<::core::option::Option<#ty>>(#served)? {
         ::core::option::Option::None => #vitrina::Presence::Absent,
         ::core::option::Option::Some(::core::option::Option::None) => #vitrina::Presence::Null,
-        ::core::option::Option::Some(::core::option::Option::Some(value)) => {
-          #vitrina::Presence::Value(value)
+        ::core::option::Option::Some(::core::option::Option::Some(__morandi_value)) => {
+          #vitrina::Presence::Value(__morandi_value)
         }
       }
     }
@@ -447,7 +627,8 @@ fn object(
           check_table_type(cx, field, rt, false);
         }
         let field = field.name();
-        lines.push(quote!((#field, ::morandi_resolver::lend(|row: &#name| &row.#ident))));
+        lines
+          .push(quote!((#field, ::morandi_resolver::lend(|__morandi_row: &Self| &__morandi_row.#ident))));
       } else {
         cx.report(report(
           DiagnosticKind::Unsupported,
@@ -479,30 +660,33 @@ fn object(
   let (bound, trait_) = if methods.is_empty() {
     (quote!(::morandi_resolver::Resolver), None)
   } else {
-    (quote!(#trait_), Some(written(&trait_, name, &methods)))
+    (
+      quote!(self::#trait_),
+      Some(written(cx, def, &trait_, name, &methods)),
+    )
   };
   let shared = shared(all.calls);
   let context = context(name);
-  let object = unnamed(quote!(::morandi_resolver::object!(#name = #served);));
+  let object = unnamed(quote!(::morandi_resolver::object!(self::#name = #served);));
   let docs = doc(&[String::from("Its answers, for the table.")]);
   let parent = if is_root {
     quote!(::morandi_resolver::Root)
   } else {
-    quote!(#name)
+    quote!(Self)
   };
   Some(quote! {
     #object
     #context
     #readers
     #trait_
-    impl #name {
+    impl self::#name {
       #docs
       #[doc(hidden)]
-      pub fn __answers<R>() -> ::morandi_resolver::ObjectAnswers<R, #kind>
+      pub fn __answers<__MorandiR>() -> ::morandi_resolver::ObjectAnswers<__MorandiR, #kind>
       where
-        R: #bound #shared,
+        __MorandiR: #bound #shared,
       {
-        ::morandi_resolver::object::<R, #parent, #kind>(#served, [#(#lines),*])
+        ::morandi_resolver::object::<__MorandiR, #parent, #kind>(#served, [#(#lines),*])
       }
     }
   })
@@ -574,49 +758,76 @@ fn method(
     (Way::Later, _) => quote!(#head -> impl ::core::future::Future<Output = #result>;),
     _ => quote!(#head -> #result;),
   };
+
+  let owner_path = cx
+    .path_to(field.owner())
+    .map_or_else(|| quote!(#name), ToTokens::into_token_stream);
+  let args_path = args.as_ref().map(|args| {
+    cx.arguments_path(id)
+      .map_or_else(|| quote!(#args), ToTokens::into_token_stream)
+  });
+  let shown_parent = match way {
+    _ if is_root => None,
+    Way::Now => Some(quote!(parent: &#owner_path)),
+    _ => Some(quote!(parents: ::morandi_resolver::Level<'_, #owner_path>)),
+  };
+  let shown_taken: Vec<_> = shown_parent
+    .into_iter()
+    .chain(args_path.iter().map(|args| quote!(args: &#args)))
+    .collect();
+  let shown_head = quote!(fn #method(&self, #(#shown_taken,)* cx: #lends<'_, Self>));
   let shown: syn::ImplItemFn = match way {
-    Way::Later => syn::parse_quote!(async #head -> #result { todo!() }),
-    _ => syn::parse_quote!(#head -> #result { todo!() }),
+    Way::Later => syn::parse_quote!(async #shown_head -> #result { todo!() }),
+    _ => syn::parse_quote!(#shown_head -> #result { todo!() }),
   };
 
   let (takes, given) = match &args {
-    Some(args) => (quote!(args: &#args), quote!(args,)),
+    Some(args) => (quote!(__morandi_args: &self::#args), quote!(__morandi_args,)),
     None => (quote!(_: &()), TokenStream::new()),
   };
-  let call = quote!(<R as #trait_>::#method);
+  let call = quote!(<__MorandiR as self::#trait_>::#method);
   let answer = match (way, is_root) {
     (Way::Later, true) => quote! {
-      ::morandi_resolver::root(|shop: &R, #takes, cx| {
-        ::morandi_resolver::pin(#call(shop, #given cx.wanting()))
+      ::morandi_resolver::root(|__morandi_resolver: &__MorandiR, #takes, __morandi_cx| {
+        ::morandi_resolver::pin(#call(__morandi_resolver, #given __morandi_cx.wanting()))
       })
     },
     // A blocking root runs once per parent on its level: once for an operation's root, and once
     // per parent when a root type is reached through a field.
     (_, true) => quote! {
       ::morandi_resolver::blocking(
-        |shop: &R, parents: ::morandi_resolver::Level<'_, ::morandi_resolver::Root>, #takes, cx| {
+        |__morandi_resolver: &__MorandiR,
+         __morandi_parents: ::morandi_resolver::Level<'_, ::morandi_resolver::Root>,
+         #takes,
+         __morandi_cx| {
           ::core::result::Result::Ok::<_, ::morandi_resolver::Failure>(
-            parents.try_map(|_| #call(shop, #given cx.wanting())),
+            __morandi_parents.try_map(|_| #call(__morandi_resolver, #given __morandi_cx.wanting())),
           )
         },
       )
     },
     (Way::Now, false) => quote! {
-      ::morandi_resolver::now(|shop: &R, parent: &#name, #takes, cx| {
-        #call(shop, parent, #given cx.wanting())
+      ::morandi_resolver::now(|__morandi_resolver: &__MorandiR, __morandi_parent: &Self, #takes, __morandi_cx| {
+        #call(__morandi_resolver, __morandi_parent, #given __morandi_cx.wanting())
       })
     },
     (Way::Later, false) => quote! {
       ::morandi_resolver::level(
-        |shop: &R, parents: ::morandi_resolver::Level<'_, #name>, #takes, cx| {
-          ::morandi_resolver::pin(#call(shop, parents, #given cx.wanting()))
+        |__morandi_resolver: &__MorandiR,
+         __morandi_parents: ::morandi_resolver::Level<'_, Self>,
+         #takes,
+         __morandi_cx| {
+          ::morandi_resolver::pin(#call(__morandi_resolver, __morandi_parents, #given __morandi_cx.wanting()))
         },
       )
     },
     (Way::Blocks, false) => quote! {
       ::morandi_resolver::blocking(
-        |shop: &R, parents: ::morandi_resolver::Level<'_, #name>, #takes, cx| {
-          #call(shop, parents, #given cx.wanting())
+        |__morandi_resolver: &__MorandiR,
+         __morandi_parents: ::morandi_resolver::Level<'_, Self>,
+         #takes,
+         __morandi_cx| {
+          #call(__morandi_resolver, __morandi_parents, #given __morandi_cx.wanting())
         },
       )
     },
@@ -632,7 +843,7 @@ fn method(
   }
   Some(Method {
     signature,
-    shown: short(shown),
+    shown,
     line: quote!((#served, #answer)),
     docs: lines,
     name: method.unraw().to_string(),
@@ -663,8 +874,14 @@ fn answered(cx: &PluginCx<'_, '_>, field: Member<'_>) -> Option<TokenStream> {
 }
 
 /// The trait of the object `name`.
-fn written(trait_: &Ident, name: &Ident, methods: &[Method]) -> TokenStream {
-  let shown = methods.iter().map(|method| &method.shown);
+fn written(
+  cx: &PluginCx<'_, '_>,
+  owner: Def<'_>,
+  trait_: &Ident,
+  name: &Ident,
+  methods: &[Method],
+) -> TokenStream {
+  let shown = shorten_examples(cx, owner, methods);
   let shown: syn::File = syn::parse_quote!(impl #trait_ for Shop { #(#shown)* });
   let mut docs = vec![
     format!("Answers the fields of `{name}` that no struct holds."),
@@ -705,24 +922,185 @@ fn doc(lines: &[String]) -> TokenStream {
   quote!(#(#lines)*)
 }
 
-/// `method`, with each path by its last name.
-fn short(mut method: syn::ImplItemFn) -> syn::ImplItemFn {
-  struct Last;
-  impl VisitMut for Last {
+/// Canonical stem of a path without generic arguments, used to detect name collisions when
+/// shortening paths in doc examples.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct PathStem {
+  leading_colon: bool,
+  segments: Vec<String>,
+}
+
+impl PathStem {
+  fn of(path: &Path) -> Option<Self> {
+    if path
+      .segments
+      .first()
+      .is_none_or(|first| first.ident == "Self")
+    {
+      return None;
+    }
+    Some(Self {
+      leading_colon: path.leading_colon.is_some(),
+      segments: facts::unraw_segments(path),
+    })
+  }
+
+  fn last(&self) -> &str {
+    self.segments.last().map_or("", String::as_str)
+  }
+
+  fn prefix(&self) -> &[String] {
+    self.segments.split_last().map_or(&[], |(_, prefix)| prefix)
+  }
+
+  /// Whether this path is anchored from the crate or extern-crate root (`::...` or `crate::...`),
+  /// so it remains valid verbatim outside the generated module.
+  fn is_anchored(&self) -> bool {
+    self.leading_colon || self.segments.first().is_some_and(|first| first == "crate")
+  }
+}
+
+#[cfg(test)]
+std::thread_local! {
+  static SHORTEN_STEPS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn counted_shorten_steps<R>(run: impl FnOnce() -> R) -> (R, usize) {
+  SHORTEN_STEPS.with(|steps| steps.set(0));
+  let answer = run();
+  (answer, SHORTEN_STEPS.with(core::cell::Cell::get))
+}
+
+#[cfg(test)]
+fn tick_shorten() {
+  SHORTEN_STEPS.with(|steps| steps.set(steps.get() + 1));
+}
+
+/// Shortens paths in the doc examples of `methods` to their last segment where unambiguous,
+/// preserving qualification whenever shortening would merge distinct types (including collisions
+/// with items emitted in `owner`'s module).
+fn shorten_examples(
+  cx: &PluginCx<'_, '_>,
+  owner: Def<'_>,
+  methods: &[Method],
+) -> Vec<syn::ImplItemFn> {
+  let owner_prefix: Option<Vec<String>> = cx
+    .path_to(owner.id())
+    .and_then(|path| PathStem::of(&path))
+    .map(|stem| stem.prefix().to_vec());
+  let mut stems: BTreeMap<String, BTreeSet<PathStem>> = BTreeMap::new();
+
+  struct Collector<'a>(&'a mut BTreeMap<String, BTreeSet<PathStem>>);
+  impl<'ast> Visit<'ast> for Collector<'_> {
+    fn visit_type_path(&mut self, ty: &'ast syn::TypePath) {
+      if ty.qself.is_none() {
+        syn::visit::visit_type_path(self, ty);
+      }
+    }
+
+    fn visit_expr_path(&mut self, expr: &'ast syn::ExprPath) {
+      if expr.qself.is_none() {
+        syn::visit::visit_expr_path(self, expr);
+      }
+    }
+
+    fn visit_path(&mut self, path: &'ast Path) {
+      syn::visit::visit_path(self, path);
+      if let Some(stem) = PathStem::of(path) {
+        self
+          .0
+          .entry(stem.last().to_owned())
+          .or_default()
+          .insert(stem);
+      }
+    }
+  }
+  for method in methods {
+    Collector(&mut stems).visit_signature(&method.shown.sig);
+  }
+
+  // Query the prebuilt per-module index only for last segments appearing in this trait's
+  // signatures so schema items such as `Option` or `Result` keep external paths qualified without
+  // scanning every definition per trait.
+  if let Some(prefix) = &owner_prefix {
+    for (last, found) in &mut stems {
+      #[cfg(test)]
+      tick_shorten();
+      if cx.has_local_item(owner.module(), last) {
+        let mut segments = prefix.clone();
+        segments.push(last.clone());
+        found.insert(PathStem {
+          leading_colon: false,
+          segments,
+        });
+      }
+    }
+  }
+
+  // Precompute `(total_stems, unanchored_stems)` once per last segment so rewriting each path is
+  // O(log K) rather than re-scanning the stem set per occurrence.
+  let counts: BTreeMap<String, (usize, usize)> = stems
+    .into_iter()
+    .map(|(last, found)| {
+      let unanchored = found.iter().filter(|stem| !stem.is_anchored()).count();
+      (last, (found.len(), unanchored))
+    })
+    .collect();
+
+  struct Shortener<'a> {
+    counts: &'a BTreeMap<String, (usize, usize)>,
+    owner_prefix: Option<&'a [String]>,
+  }
+  impl VisitMut for Shortener<'_> {
+    fn visit_type_path_mut(&mut self, ty: &mut syn::TypePath) {
+      if ty.qself.is_none() {
+        syn::visit_mut::visit_type_path_mut(self, ty);
+      }
+    }
+
+    fn visit_expr_path_mut(&mut self, expr: &mut syn::ExprPath) {
+      if expr.qself.is_none() {
+        syn::visit_mut::visit_expr_path_mut(self, expr);
+      }
+    }
+
     fn visit_path_mut(&mut self, path: &mut Path) {
       syn::visit_mut::visit_path_mut(self, path);
-      let is_own = path
-        .segments
-        .first()
-        .is_some_and(|first| first.ident == "Self");
-      if !is_own && let Some(last) = path.segments.pop() {
+      let Some(stem) = PathStem::of(path) else {
+        return;
+      };
+      let Some(&(total, unanchored)) = self.counts.get(stem.last()) else {
+        return;
+      };
+      let can_shorten = total <= 1
+        // When a local schema item collides only with anchored paths (`::...` or `crate::...`),
+        // shorten the local schema item while keeping anchored paths qualified so the example
+        // stays directly copyable under `use shop::*;`.
+        || (!stem.is_anchored()
+          && self
+            .owner_prefix
+            .is_some_and(|prefix| stem.prefix() == prefix)
+          && unanchored == 1);
+      if can_shorten && let Some(last) = path.segments.pop() {
         path.leading_colon = None;
         path.segments = core::iter::once(last).collect();
       }
     }
   }
-  Last.visit_signature_mut(&mut method.sig);
-  method
+
+  let mut shortener = Shortener {
+    counts: &counts,
+    owner_prefix: owner_prefix.as_deref(),
+  };
+  methods
+    .iter()
+    .map(|method| {
+      let mut shown = method.shown.clone();
+      shortener.visit_signature_mut(&mut shown.sig);
+      shown
+    })
+    .collect()
 }
 
 // ---- the whole table
@@ -756,7 +1134,7 @@ pub(super) fn root_items(all: &Resolvers, cx: &mut PluginCx<'_, '_>) -> Items {
   let (kind, shared) = (kind(all.calls), shared(all.calls));
   let docs = doc(&[
     String::from(
-      "The answers of each object of the schema, by the traits that `R` implements. More by hand can",
+      "The answers of each object of the schema, by the traits that the resolver implements. More by hand can",
     ),
     String::from("be chained to them, and `Answers` is collected of all."),
   ]);
@@ -764,12 +1142,12 @@ pub(super) fn root_items(all: &Resolvers, cx: &mut PluginCx<'_, '_>) -> Items {
     at,
     quote! {
       #docs
-      pub fn answers<R>()
-      -> impl ::core::iter::Iterator<Item = ::morandi_resolver::ObjectAnswers<R, #kind>>
+      pub fn answers<__MorandiR>()
+      -> impl ::core::iter::Iterator<Item = ::morandi_resolver::ObjectAnswers<__MorandiR, #kind>>
       where
-        R: ::morandi_resolver::Resolver #(+ #bounds)* #shared,
+        __MorandiR: ::morandi_resolver::Resolver #(+ #bounds)* #shared,
       {
-        [#(#objects::__answers::<R>()),*].into_iter()
+        [#(#objects::__answers::<__MorandiR>()),*].into_iter()
       }
     },
     &mut out,

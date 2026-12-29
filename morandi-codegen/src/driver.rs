@@ -877,6 +877,15 @@ fn missing(model: &Model, tables: &Tables) -> Option<(Location, &'static str)> {
         return Some((at, "the method plan of this field"));
       }
     }
+    for &member in tables.outline().left_out(id) {
+      let at = model.member(member).location();
+      if tables.member_name(member).is_none() {
+        return Some((at, "the Rust name of this field"));
+      }
+      if tables.field_type(member).is_none() {
+        return Some((at, "the Rust type of this field"));
+      }
+    }
     for &member in def.union_members() {
       let at = model.type_expr(member).location();
       if tables.names().union_variant(member).is_none() {
@@ -1590,7 +1599,14 @@ impl<G: Generator + ?Sized> Visitor for Driver<'_, G> {
       emit(cx, tables, None, by, item, &mut root);
     }
     if plugged {
-      defined::check(cx, tables, &options.scope(), &modules, &root);
+      defined::check(
+        cx,
+        tables,
+        &options.scope(),
+        self.plan.and_then(Plan::root),
+        &modules,
+        &root,
+      );
     }
     // After an error of a hook, what would add the item did not run.
     if sound && let Some(plan) = self.plan {

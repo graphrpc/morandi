@@ -380,10 +380,10 @@ impl<T: Output<K>, K: Holds<Vec<T>>> Output<K> for Vec<T> {
 macro_rules! object {
   ($($type:ty = $name:literal),+ $(,)?) => {$(
     impl $crate::ObjectType for $type {
-      const NAME: &'static str = $name;
+      const NAME: &'static ::core::primitive::str = $name;
     }
 
-    impl<K: $crate::Holds<$type>> $crate::Output<K> for $type {
+    impl<__MorandiK: $crate::Holds<$type>> $crate::Output<__MorandiK> for $type {
       fn describe() -> $crate::Type {
         $crate::Type::Named($name)
       }
@@ -392,11 +392,11 @@ macro_rules! object {
         ::core::option::Option::Some($crate::OutputKind::Object)
       }
 
-      fn view(row: $crate::Lent<'_, Self, K>) -> $crate::Value<K> {
-        $crate::Value::Object($crate::Object::named(row.keep(), $name))
+      fn view(__morandi_row: $crate::Lent<'_, Self, __MorandiK>) -> $crate::Value<__MorandiK> {
+        $crate::Value::Object($crate::Object::named(__morandi_row.keep(), $name))
       }
 
-      fn into_value(self) -> $crate::Value<K> {
+      fn into_value(self) -> $crate::Value<__MorandiK> {
         $crate::Value::Object($crate::Object::new(self))
       }
     }
@@ -424,10 +424,29 @@ macro_rules! object {
 /// Its value is the object in it.
 #[macro_export]
 macro_rules! union {
+  ($type:ty = $name:literal {}) => {
+    impl<__MorandiK: $crate::Kind> $crate::Output<__MorandiK> for $type {
+      fn describe() -> $crate::Type {
+        $crate::Type::Named($name)
+      }
+
+      fn __kind() -> ::core::option::Option<$crate::OutputKind> {
+        ::core::option::Option::Some($crate::OutputKind::Abstract)
+      }
+
+      fn view(__morandi_one: $crate::Lent<'_, Self, __MorandiK>) -> $crate::Value<__MorandiK> {
+        match *__morandi_one.get() {}
+      }
+
+      fn into_value(self) -> $crate::Value<__MorandiK> {
+        match self {}
+      }
+    }
+  };
   ($type:ty = $name:literal { $($variant:ident($member:ty) = $of:literal),+ $(,)? }) => {
-    impl<K> $crate::Output<K> for $type
+    impl<__MorandiK> $crate::Output<__MorandiK> for $type
     where
-      K: $crate::Kind $(+ $crate::Holds<$member>)+,
+      __MorandiK: $crate::Kind $(+ $crate::Holds<$member>)+,
     {
       fn describe() -> $crate::Type {
         $crate::Type::Named($name)
@@ -437,25 +456,25 @@ macro_rules! union {
         ::core::option::Option::Some($crate::OutputKind::Abstract)
       }
 
-      fn view(one: $crate::Lent<'_, Self, K>) -> $crate::Value<K> {
-        match one.get() {
+      fn view(__morandi_one: $crate::Lent<'_, Self, __MorandiK>) -> $crate::Value<__MorandiK> {
+        match __morandi_one.get() {
           $(Self::$variant(_) => {
-            let member = one.try_part(|one| match one {
-              Self::$variant(member) => ::core::option::Option::Some(member),
+            let __morandi_member = __morandi_one.try_part(|__morandi_one| match __morandi_one {
+              Self::$variant(__morandi_member) => ::core::option::Option::Some(__morandi_member),
               #[allow(unreachable_patterns)]
               _ => ::core::option::Option::None,
             });
-            member.map_or($crate::Value::Null, |member| {
-              $crate::Value::Object($crate::Object::named(member.keep(), $of))
+            __morandi_member.map_or($crate::Value::Null, |__morandi_member| {
+              $crate::Value::Object($crate::Object::named(__morandi_member.keep(), $of))
             })
           })+
         }
       }
 
-      fn into_value(self) -> $crate::Value<K> {
+      fn into_value(self) -> $crate::Value<__MorandiK> {
         $crate::Value::Object(match self {
-          $(Self::$variant(member) => {
-            $crate::Object::named($crate::Held::new(member), $of)
+          $(Self::$variant(__morandi_member) => {
+            $crate::Object::named($crate::Held::new(__morandi_member), $of)
           })+
         })
       }

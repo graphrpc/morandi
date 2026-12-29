@@ -16,6 +16,7 @@ use crate::{
   facts,
   held::Spelling,
   names::TYPENAME,
+  options::reparse,
   outline::Whose,
   plugin::By,
   print::Emitted,
@@ -171,13 +172,17 @@ pub(crate) fn check(
   cx: &mut Cx<'_>,
   tables: &Tables,
   scope: &Ident,
+  tree_root: Option<&str>,
   modules: &[Vec<Emitted>],
   root: &[Emitted],
 ) {
   let model = cx.model();
   let mut claims = Claims {
     tables,
-    index: tables.tree().index(model, tables.names()),
+    index: tables
+      .tree()
+      .index(model, tables.names())
+      .with_root(tree_root.map(reparse)),
     names: BTreeMap::new(),
     associated: BTreeMap::new(),
   };

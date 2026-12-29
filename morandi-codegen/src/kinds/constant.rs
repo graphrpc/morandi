@@ -13,8 +13,8 @@ use crate::{
   values::Refused,
 };
 
-/// The base's constant: `pub const NAME: T`, when its expression is `const`, and the function `name`
-/// that answers it, which stands either way.
+/// The base's constant: `pub const NAME: T`, when its expression is `const` and its two Rust
+/// spellings differ, and the function `name` that answers it, which stands either way.
 pub(crate) fn default_constant(cx: &mut GenCx<'_, '_>, def: Def<'_>) -> Items {
   let (tables, at) = (cx.tables(), def.location());
   let (Some(names), Some(ty)) = (

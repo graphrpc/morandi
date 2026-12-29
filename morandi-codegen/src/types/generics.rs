@@ -72,6 +72,9 @@ struct Node<'n> {
   value_enum: bool,
   /// The members it reads: its item's, or the schema's.
   members: &'n [MemberId],
+  /// Members left out of the item that a plugin still asks to map; read by `forms` and `bounded`
+  /// alone so their mapped types keep any needed `Nullness` bound without affecting storage.
+  left_out: &'n [MemberId],
   /// A union's members, which are types.
   union: &'n [TypeExprId],
   /// What it is of a type alias: the type it stands for.
@@ -106,6 +109,20 @@ impl Node<'_> {
       (None, model.type_expr(member).ty())
     });
     members.chain(types)
+  }
+
+  /// Like [`member_types`](Self::member_types), including omitted fields that a plugin asks to map.
+  fn all_member_types(&self, model: &Model) -> impl Iterator<Item = (Option<MemberId>, TyId)> {
+    let left_out = self.left_out.iter().filter_map(move |&id| {
+      #[cfg(test)]
+      crate::steps::tick();
+      let member = model.member(id);
+      if position_repr(model, member).is_some() {
+        return None;
+      }
+      Some((Some(id), model.type_expr(member.ty()?).ty()))
+    });
+    self.member_types(model).chain(left_out)
   }
 
   /// Each parameter that a bound of its item is of, which is of the parameter's non-null form.
@@ -291,15 +308,24 @@ impl Generics {
       if by != Reader::Program && outline.found(def).is_some() {
         return None;
       }
-      let (disposition, members) = match by {
-        Reader::Run => (outline.disposition(def), outline.members(def)),
-        Reader::Program | Reader::Shipped => (outline.in_program(def), outline.schema_members(def)),
+      let (disposition, members, left_out) = match by {
+        Reader::Run => (
+          outline.disposition(def),
+          outline.members(def),
+          outline.left_out(def),
+        ),
+        Reader::Program | Reader::Shipped => (
+          outline.in_program(def),
+          outline.schema_members(def),
+          &[][..],
+        ),
       };
       let elsewhere = matches!(disposition, Disposition::Extern(_));
       Some(Node {
         def,
         value_enum: value_enum(disposition)?,
         members,
+        left_out,
         union: model.def(def).union_members(),
         aliased: model.def(def).aliased(),
         stores: !matches!(model.def(def).kind(), DefKind::Interface | DefKind::Alias),
@@ -465,7 +491,7 @@ fn forms(
   let mut stands: BTreeSet<(DefId, u32)> = recorded.both.clone();
   for node in nodes {
     let def = model.def(node.def);
-    for &member in node.members {
+    for &member in node.members.iter().chain(node.left_out) {
       let repr = position_repr(model, model.member(member))
         // A string past the limit is no type, and one that does not parse names nothing.
         .filter(|(text, _)| text.len() <= LIMIT)
@@ -479,7 +505,7 @@ fn forms(
     // A `Presence` holds the null itself, and a value enum's variant holds none, so a bare `T` that
     // is the whole type of either is read as `T!`.
     let members = node
-      .member_types(model)
+      .all_member_types(model)
       .map(|(member, ty)| (ty, None, node.value_enum || presence(rust_attrs, member)));
     let defaults = node
       .default_types(model)
@@ -590,7 +616,7 @@ fn bounded(
   for node in written {
     // A `Presence` holds the null itself, so a bare `T` inside one is read as `T!`.
     let members = node
-      .member_types(model)
+      .all_member_types(model)
       .map(|(member, ty)| (ty, node.value_enum || presence(rust_attrs, member)));
     // Any `P!` or bounded occurrence in an emitted default also bounds `P`.
     let defaults = node
