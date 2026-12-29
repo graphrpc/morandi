@@ -614,7 +614,7 @@ impl<V> core::error::Error for RefusedEntry<V> {}
 pub enum RequestErrorEntry<'r, V> {
   /// The executor's draft §6.1 refusal, as [`Executor::start`](crate::Executor::start) returned
   /// it.
-  Start(StartError),
+  Start(&'r StartError),
   /// An entry the driver listed.
   Driver(&'r RequestError<V>),
 }
@@ -626,8 +626,8 @@ impl<'r, V> RequestErrorEntry<'r, V> {
   /// a required argument is missing) span; empty for executor refusals that are not associated with
   /// a point in the text.
   #[inline]
-  pub fn locations(&self) -> &[SimpleSpan] {
-    match self {
+  pub fn locations(&self) -> &'r [SimpleSpan] {
+    match *self {
       Self::Start(StartError::SourceFieldArguments(span)) => core::slice::from_ref(span),
       Self::Start(_) => &[],
       Self::Driver(error) => error.locations(),
@@ -1032,7 +1032,7 @@ impl<V> RequestErrorResult<V> {
   #[inline]
   pub fn errors(&self) -> impl ExactSizeIterator<Item = RequestErrorEntry<'_, V>> {
     let head = match &self.head {
-      Head::Start(error) => RequestErrorEntry::Start(*error),
+      Head::Start(error) => RequestErrorEntry::Start(error),
       Head::Driver(error) => RequestErrorEntry::Driver(error),
     };
     Entries {

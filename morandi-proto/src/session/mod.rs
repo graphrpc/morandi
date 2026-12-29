@@ -1158,7 +1158,12 @@ where
           guard.armed = true;
           let flow = visit(
             op,
-            Output::Failed(Failed::new(errors, *source_opened, active.space.app())),
+            Output::Failed(Failed::new(
+              errors,
+              active.executor.source(),
+              *source_opened,
+              active.space.app(),
+            )),
           );
           Step::Finish(flow)
         }

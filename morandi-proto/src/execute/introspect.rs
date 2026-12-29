@@ -82,8 +82,8 @@
 use std::string::String;
 
 use morandi_compiler::schema::{
-  InputValueDef, PackedType, Range32, RootOperation, Schema, Sym, Text, TypeId, TypeKind, builtin,
-  is_reserved,
+  DirectiveLocation, InputValueDef, PackedType, Range32, RootOperation, Schema, Sym, Text, TypeId,
+  TypeKind, builtin, is_reserved,
 };
 use morandi_parser::{graphql::ast::InputValue, lexer::string_value_pieces};
 use tokora::SimpleSpan;
@@ -293,13 +293,19 @@ where
           None => Answer::Null,
         },
         b"types" => {
-          return self.list(slot, pending, 0..schema.types().len() as u32, |index| {
-            let id = TypeId::new(index);
-            schema
-              .type_def(id)
-              .is_introspected()
-              .then_some(Element::Object(Entity::Type(TypeRef::named(id))))
-          });
+          return self.list(
+            slot,
+            pending,
+            None,
+            0..schema.types().len() as u32,
+            |index| {
+              let id = TypeId::new(index);
+              schema
+                .type_def(id)
+                .is_introspected()
+                .then_some(Element::Object(Entity::Type(TypeRef::named(id))))
+            },
+          );
         }
         b"queryType" => root(schema, RootOperation::Query),
         b"mutationType" => root(schema, RootOperation::Mutation),
@@ -309,10 +315,12 @@ where
             return;
           };
           let meta = schema.directive_meta();
+          let order = schema.directive_order();
           return self.list(
             slot,
             pending,
-            schema.directive_order().iter().copied(),
+            include.then_some(order.len()),
+            order.iter().copied(),
             |at| {
               let meta = meta.get(at as usize)?;
               (include || !meta.deprecation().is_deprecated())
@@ -384,7 +392,9 @@ where
           b"description" => text(meta.description()),
           b"locations" => {
             let locations = def.locations();
-            return self.list(slot, pending, locations.iter(), |location| {
+            let valid_mask = (1u32 << DirectiveLocation::ALL.len()) - 1;
+            let len = (locations.bits() & valid_mask).count_ones() as usize;
+            return self.list(slot, pending, Some(len), locations.iter(), |location| {
               Some(Element::Leaf(MetaLeaf::Location(location)))
             });
           }
@@ -463,6 +473,7 @@ where
         return self.list(
           slot,
           pending,
+          None,
           schema.field_order_of(id).iter().copied(),
           |at| {
             let (def, meta) = (fields.get(at as usize)?, meta.get(at as usize)?);
@@ -477,15 +488,21 @@ where
         );
       }
       (b"interfaces", TypeKind::Object | TypeKind::Interface) => {
-        return self.list(slot, pending, schema.interfaces_in_order(id), |interface| {
-          Some(Element::Object(Entity::Type(TypeRef::named(interface))))
-        });
-      }
-      (b"possibleTypes", TypeKind::Union) => {
         return self.list(
           slot,
           pending,
-          schema.members_of(id).iter().copied(),
+          Some(schema.interfaces_of(id).len()),
+          schema.interfaces_in_order(id),
+          |interface| Some(Element::Object(Entity::Type(TypeRef::named(interface)))),
+        );
+      }
+      (b"possibleTypes", TypeKind::Union) => {
+        let members = schema.members_of(id);
+        return self.list(
+          slot,
+          pending,
+          Some(members.len()),
+          members.iter().copied(),
           |member| Some(Element::Object(Entity::Type(TypeRef::named(member)))),
         );
       }
@@ -494,10 +511,12 @@ where
       }
       (b"enumValues", TypeKind::Enum) => {
         let meta = schema.enum_value_meta_of(id);
+        let order = schema.enum_value_order_of(id);
         return self.list(
           slot,
           pending,
-          schema.enum_value_order_of(id).iter().copied(),
+          include.then_some(order.len()),
+          order.iter().copied(),
           |at| {
             let meta = meta.get(at as usize)?;
             (include || !meta.deprecation().is_deprecated()).then_some(Element::Object(
@@ -511,10 +530,12 @@ where
         // group is a row of the table once the range's start is added back.
         let start = def.fields().start();
         let meta = schema.input_field_meta_of(id);
+        let order = schema.input_field_order_of(id);
         return self.list(
           slot,
           pending,
-          schema.input_field_order_of(id).iter().copied(),
+          include.then_some(order.len()),
+          order.iter().copied(),
           |at| {
             let meta = meta.get(at as usize)?;
             (include || !meta.deprecation().is_deprecated())
@@ -546,10 +567,12 @@ where
     let schema = H::get(holder.schema(TOKEN), TOKEN);
     let start = args.start();
     let meta = schema.input_meta(args);
+    let order = schema.input_order(args);
     self.list(
       slot,
       pending,
-      schema.input_order(args).iter().copied(),
+      include.then_some(order.len()),
+      order.iter().copied(),
       |at| {
         let meta = meta.get(at as usize)?;
         (include || !meta.deprecation().is_deprecated())
@@ -594,6 +617,7 @@ where
     &mut self,
     slot: u32,
     pending: &mut Pending,
+    len: Option<usize>,
     positions: impl Iterator<Item = T>,
     mut element: impl FnMut(T) -> Option<Element>,
   ) {
@@ -602,7 +626,7 @@ where
     let Some(item) = self.slots[slot as usize].ty.nullable().list_item() else {
       return self.settle(slot, Answer::Null, pending);
     };
-    if self.refuse_if_rollback_exhausted(slot) {
+    if !self.admit_list(slot, len) {
       return;
     }
     self.slots[slot as usize].state = State::List;
@@ -669,7 +693,7 @@ where
     let Some(words) = schema.possible_objects(id) else {
       return self.settle(slot, Answer::Null, pending);
     };
-    if self.refuse_if_rollback_exhausted(slot) {
+    if !self.admit_list(slot, None) {
       return;
     }
     let objects = schema.object_types();

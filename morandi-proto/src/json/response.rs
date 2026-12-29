@@ -30,9 +30,9 @@
 //! the text the driver parsed, or failed to. Handing over a different one produces positions that
 //! point at nothing, which is why the parameter is required rather than optional: an
 //! `Option<&str>` would make silently dropping `locations` the easy path. The request error result
-//! doors ask for it on the same terms, although a result built from an executor's refusal has no
-//! positions at all — whether an entry has any is the driver's to decide entry by entry, and a door
-//! that could not take the text would decide it for every entry at once.
+//! doors ask for it on the same terms whenever any entry carries a location — whether a driver's
+//! entry or an executor refusal carrying a span such as
+//! [`StartError::SourceFieldArguments`](crate::StartError::SourceFieldArguments).
 //!
 //! # The three walks a remote client shapes, and what each of them runs on
 //!
@@ -226,9 +226,10 @@ where
 /// `"data": null` says execution began and nulled the root.
 ///
 /// `document` is the source text the result's positions point into — the text the driver parsed,
-/// or failed to parse — for the reason the module header gives about every door. It is read only
-/// for an entry that has `locations`: an executor's refusal has none, and nor has a driver's entry
-/// built without spans.
+/// or failed to parse — for the reason the module header gives about every door. It must be given
+/// whenever any entry has a location, whether a driver's entry or an executor refusal carrying a
+/// span (such as [`StartError::SourceFieldArguments`](crate::StartError::SourceFieldArguments)),
+/// and is read only for entries whose `locations` are non-empty.
 ///
 /// Every driver value here is in an `extensions` map — the result's own, or one of the driver's
 /// entries' — and they go through `write_leaf`, the door [`write_response_with`] opens for the
@@ -254,8 +255,8 @@ where
   // so there is no branch here for the empty list §7.1.3 forbids.
   //
   // ONE index for the whole result, as `write_response_with` builds one for a response and for the
-  // same reason. It reads nothing until the first location, so a result whose entries carry none —
-  // every executor refusal — never builds it.
+  // same reason. It reads nothing until the first location, so a result whose entries carry no
+  // locations never builds it.
   let mut locations = Locations::new(document);
   let mut list = root.key("errors")?.array()?;
   for error in result.errors() {

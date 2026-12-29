@@ -350,6 +350,7 @@ impl<S, Sp: Space, C> fmt::Debug for Next<'_, S, Sp, C> {
 /// open or terminates with an error.
 pub struct Failed<'o, Sp: Space> {
   errors: &'o RequestErrorResult<Sp::Value>,
+  source: &'o str,
   source_opened: bool,
   space: &'o Sp,
 }
@@ -358,11 +359,13 @@ impl<'o, Sp: Space> Failed<'o, Sp> {
   #[inline]
   pub(crate) const fn new(
     errors: &'o RequestErrorResult<Sp::Value>,
+    source: &'o str,
     source_opened: bool,
     space: &'o Sp,
   ) -> Self {
     Self {
       errors,
+      source,
       source_opened,
       space,
     }
@@ -372,6 +375,12 @@ impl<'o, Sp: Space> Failed<'o, Sp> {
   #[inline]
   pub const fn errors(&self) -> &'o RequestErrorResult<Sp::Value> {
     self.errors
+  }
+
+  /// Returns the UTF-8 source text of the operation's document for resolving error `locations`.
+  #[inline]
+  pub const fn source(&self) -> &'o str {
+    self.source
   }
 
   /// Returns whether the source had opened before it failed.
@@ -400,6 +409,7 @@ impl<Sp: Space> fmt::Debug for Failed<'_, Sp> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     f.debug_struct("Failed")
       .field("errors", &self.errors)
+      .field("source_len", &self.source.len())
       .field("source_opened", &self.source_opened)
       .finish_non_exhaustive()
   }

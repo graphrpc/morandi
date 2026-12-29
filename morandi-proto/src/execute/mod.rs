@@ -370,7 +370,7 @@ const DEFAULT_REQUEST_ERROR_LOCATIONS: NonZeroU32 = NonZeroU32::new(64).expect("
 ///
 /// | buffer | grown at | bounded by |
 /// |---|---|---|
-/// | `slots`, `meta` | `push_child`, the sole creator of a position | [`max_response_slots`](Limits::max_response_slots) |
+/// | `slots`, `meta`, `detached_slots` | `push_child` (live) and `restore` (detached error path nodes) | [`max_response_slots`](Limits::max_response_slots): `slots.len() + detached_slots.len() <= max_response_slots` |
 /// | `merged`, `locations` | `expand`'s commit, and `fail_at` for a lone span | [`max_response_metadata`](Limits::max_response_metadata) |
 /// | `interner` — arena, spans, chain, buckets | `Interner::insert` | [`max_interned_bytes`](Limits::max_interned_bytes): a GraphQL name is at least one byte, so entries cannot outrun the arena, and the bucket table is a power of two at a load factor of a half |
 /// | `errors` | `fail`, `fail_at` | derived: at most one row per position, so `max_response_slots` |
@@ -841,23 +841,36 @@ impl Limits {
   /// response large*: the position that happens to cross the line is blamed, and a driver reading
   /// the path should treat it as the point of exhaustion rather than the cause.
   ///
-  /// Positions truncated by an earlier rollback still count against the operation's rollback
-  /// allowance: once an operation has given back more than `max_response_slots` positions, further
-  /// lists and object expansions are refused on entry with the same `ResponseSlots` budget error,
-  /// so no more than about three times this many positions are built. Once more than a whole
-  /// ceiling has been given back, a later sibling may be refused even though it would fit.
+  /// Detached path nodes kept for execution errors raised inside a rolled-back subtree still count
+  /// against this ceiling, so `live slots + detached path nodes <= max_response_slots` holds at all
+  /// times. A rollback returns only the truncated slots that were not detached; once an operation
+  /// has given back more than `max_response_slots` net positions, further lists and object
+  /// expansions are refused on entry with the same `ResponseSlots` budget error, so no more than
+  /// about three times this many positions are built. Once more than a whole ceiling has been
+  /// given back, a later sibling may be refused even though it would fit.
   ///
-  /// It also makes the two *position* narrowings exact: a slot index and a list index are both
-  /// `u32`, and `u32::MAX` is the tree's "no such slot" sentinel, so because a position is only
-  /// created while the count is strictly below this ceiling, the largest index reachable is
-  /// `max_response_slots - 1` — never the sentinel and never truncated.
+  /// Before any element of a list whose length is known beforehand (driver lists and unfiltered
+  /// introspection lists) is inspected or completed, the list's length is checked against the
+  /// remaining slot budget (`max_response_slots` minus live slots and detached error path
+  /// nodes). A list that cannot fit is refused immediately at the list's own position with
+  /// `ResponseSlots` without calling [`Values::list_item`] or looking at any element: no element
+  /// errors (such as `NullInNonNull` or `NotAList`) are raised, no rollback allowance is spent,
+  /// and the remaining budget stays available to later siblings. A list whose length is not known
+  /// beforehand (filtered introspection lists and an interface's `possibleTypes`) is refused where
+  /// the room ends, and what it had built counts against the rollback allowance.
   ///
-  /// **Only those two, and the module has more.** A blanket claim about every `as u32` here would
+  /// It also makes the *position* narrowings exact: a slot index, a detached path-node index, and
+  /// a list index are all `u32`, and `u32::MAX` is the tree's "no such slot" sentinel, so because
+  /// live slots and detached path nodes share this ceiling (and the root at slot 0 is never
+  /// truncated), the largest index reachable in either table is strictly below `u32::MAX` — never
+  /// the sentinel and never truncated.
+  ///
+  /// **Only those, and the module has more.** A blanket claim about every `as u32` here would
   /// be false, so the sites are enumerated instead and each is answered by name:
   ///
   /// | site | what bounds it |
   /// |---|---|
-  /// | the slot index in `push_child` | this ceiling |
+  /// | the slot index in `push_child` and detached path-node index in `restore` | this ceiling (`live + detached <= max_response_slots`) |
   /// | a list element's `Key::Index` | this ceiling, via a `try_from` on the same decision |
   /// | the two metadata range starts in `expand` | [`max_response_metadata`](Limits::max_response_metadata), via a `try_from` on the same decision |
   /// | the in-flight slab index | [`max_in_flight`](Limits::max_in_flight) |
@@ -1333,10 +1346,10 @@ struct Mark {
 /// while the sentence next to it claimed the whole class.
 ///
 /// So the fields are the ceilings, one each, and each is the quantity that ceiling's own check
-/// compares against rather than a count kept alongside it: `slots.len()` is what `push_child`
-/// tests, `merged.len() + locations.len()` is what `metadata_room` tests, and the arena's length is
-/// what `Interner::intern` tests. Reading the check's own input is what keeps this from drifting
-/// into a second accounting that agrees with itself.
+/// compares against rather than a count kept alongside it: `slots.len() + detached_slots.len()` is
+/// what `push_child` tests, `merged.len() + locations.len()` is what `metadata_room` tests, and
+/// the arena's length is what `Interner::intern` tests. Reading the check's own input is what
+/// keeps this from drifting into a second accounting that agrees with itself.
 ///
 /// [`Limits::max_in_flight`] is absent and that is not an omission: it bounds requests outstanding
 /// at an instant rather than a population that accumulates, so there is no total for two operations
@@ -1384,6 +1397,9 @@ struct Charges {
 struct Retained {
   /// Positions. Bounded by [`Limits::max_response_slots`].
   slots: usize,
+  /// Detached error path nodes kept across rollbacks. Charged together with `slots` against
+  /// [`Limits::max_response_slots`].
+  detached_slots: usize,
   /// One per position, parallel to `slots`.
   meta: usize,
   /// Merged selections. Bounded by [`Limits::max_response_metadata`].
@@ -3312,7 +3328,7 @@ where
     let (_, state) = self.split_ref();
     Charges {
       visits: state.visits.spent(),
-      slots: state.slots.len(),
+      slots: state.slots.len() + state.detached_slots.len(),
       metadata: state.merged.len() + state.locations.len(),
       interned: state.interner.names().len(),
     }
@@ -3329,6 +3345,7 @@ where
     let (_, state) = self.split_ref();
     Retained {
       slots: state.slots.capacity(),
+      detached_slots: state.detached_slots.capacity(),
       meta: state.meta.capacity(),
       merged: state.merged.capacity(),
       locations: state.locations.capacity(),
@@ -3521,6 +3538,12 @@ where
     state.on_entry();
     let response = state.finished_response(holder)?;
     Some((response, holder.source()))
+  }
+
+  /// Returns the UTF-8 source text of the operation's document.
+  #[inline]
+  pub(crate) fn source(&self) -> &str {
+    self.split_ref().0.source()
   }
 }
 
@@ -3730,13 +3753,7 @@ where
         self.fail(slot, Raw::NotAList(FieldCoordinate { parent, field }));
         return;
       };
-      if self.refuse_if_rollback_exhausted(slot) {
-        return;
-      }
-      let remaining =
-        u64::from(self.limits.max_response_slots.get()).saturating_sub(self.slots.len() as u64);
-      if u64::try_from(len).unwrap_or(u64::MAX) > remaining {
-        self.fail_response_budget(slot);
+      if !self.admit_list(slot, Some(len)) {
         return;
       }
       // Only lists whose elements can themselves enter a list or expand an object can trigger
@@ -3752,6 +3769,13 @@ where
       // degraded response is refused to pay for a list that is not in it.
       let mark = self.mark(slot);
       for index in 0..len {
+        // Ask the rollback allowance before beginning a later element, never after the last one
+        // finishes: a completed list must not be rolled back for an element that does not exist.
+        if index > 0 && can_rollback && self.rollback_exhausted() {
+          self.restore(slot, mark);
+          self.fail_response_budget(slot);
+          return;
+        }
         // `len` is the driver's answer about the driver's own value, so it is bounded by nothing
         // the schema or the document says. The budget is asked *before* the element is fetched, so
         // an over-long list costs neither the allocation nor the `list_item` call for the part of
@@ -3775,11 +3799,6 @@ where
         // point completing the rest of it.
         if self.slots[slot as usize].discarded {
           break;
-        }
-        if can_rollback && self.rollback_exhausted() {
-          self.restore(slot, mark);
-          self.fail_response_budget(slot);
-          return;
         }
       }
       return;
@@ -5357,8 +5376,21 @@ where
     self.push_child_with_meta(parent, key, ty, state, inherited)
   }
 
-  /// Returns whether positions truncated by [`restore`](Self::restore) have exceeded
+  /// Returns live positions plus detached error path nodes, both charged against
   /// [`Limits::max_response_slots`].
+  #[inline]
+  fn used_slots(&self) -> u64 {
+    self.slots.len() as u64 + self.detached_slots.len() as u64
+  }
+
+  /// Returns how many additional positions fit within [`Limits::max_response_slots`].
+  #[inline]
+  fn remaining_slots(&self) -> u64 {
+    u64::from(self.limits.max_response_slots.get()).saturating_sub(self.used_slots())
+  }
+
+  /// Returns whether net positions given back by [`restore`](Self::restore) (truncated minus
+  /// detached) have exceeded [`Limits::max_response_slots`].
   #[inline]
   fn rollback_exhausted(&self) -> bool {
     self.given_back > u64::from(self.limits.max_response_slots.get())
@@ -5372,6 +5404,26 @@ where
       return false;
     }
     self.fail_response_budget(slot);
+    true
+  }
+
+  /// Admits a list at `slot` before any element is read or allocated.
+  ///
+  /// Always checks the cumulative rollback allowance first. When the list's exact length is known
+  /// beforehand (`Some(len)`), also refuses the list immediately if `len` exceeds
+  /// [`remaining_slots`](Self::remaining_slots) so no element slots are built and rolled back.
+  /// Fails `slot` with `ResponseSlots` and returns `false` on refusal.
+  #[inline]
+  fn admit_list(&mut self, slot: u32, len: Option<usize>) -> bool {
+    if self.refuse_if_rollback_exhausted(slot) {
+      return false;
+    }
+    if let Some(len) = len
+      && u64::try_from(len).unwrap_or(u64::MAX) > self.remaining_slots()
+    {
+      self.fail_response_budget(slot);
+      return false;
+    }
     true
   }
 
@@ -5399,7 +5451,7 @@ where
     state: State<V::Value>,
     meta: Meta<'h, S, H::Store>,
   ) -> Option<u32> {
-    if self.slots.len() as u64 >= u64::from(self.limits.max_response_slots.get()) {
+    if self.used_slots() >= u64::from(self.limits.max_response_slots.get()) {
       return None;
     }
     let index = self.slots.len() as u32;
@@ -5471,6 +5523,11 @@ where
        pushed"
     );
     let has_errors = self.errors.len() > mark.errors;
+    let before_detached = self.detached_slots.len();
+    debug_assert!(
+      has_errors || before_detached == mark.detached_slots,
+      "detached error path nodes cannot grow without recording an error"
+    );
     if has_errors {
       // Reuse the soon-to-be-truncated suffix's `next_ready` field as a temporary remap index from
       // live slot index to `detached_slots` index so each ancestor node is detached at most once.
@@ -5480,8 +5537,7 @@ where
       // Every detached node created before `mark` has its live ancestor strictly below
       // `mark.slots`, because no live slot `>= mark.slots` existed when `mark` was taken. Only
       // nodes detached since `mark` can still anchor into `mark.slots..`.
-      let existing_detached = self.detached_slots.len();
-      for detached_idx in mark.detached_slots..existing_detached {
+      for detached_idx in mark.detached_slots..before_detached {
         if let PathNode::Live(parent) = self.detached_slots[detached_idx].parent
           && parent != NONE
           && (parent as usize) >= mark.slots
@@ -5504,11 +5560,23 @@ where
         }
       }
     }
+    let detached = self.detached_slots.len().saturating_sub(before_detached);
     let truncated = self.slots.len().saturating_sub(mark.slots);
+    debug_assert!(
+      detached <= truncated,
+      "each detached node corresponds to at most one truncated slot"
+    );
+    // Detached path nodes stay charged against `max_response_slots`, so only slots that were both
+    // truncated and not detached are given back to the response budget and rollback allowance.
+    let returned = truncated.saturating_sub(detached);
     self.given_back = self
       .given_back
-      .saturating_add(u64::try_from(truncated).unwrap_or(u64::MAX));
+      .saturating_add(u64::try_from(returned).unwrap_or(u64::MAX));
     self.slots.truncate(mark.slots);
+    debug_assert!(
+      self.used_slots() <= u64::from(self.limits.max_response_slots.get()),
+      "live slots plus detached path nodes must stay within max_response_slots"
+    );
     self.meta.truncate(mark.meta);
     self.merged.truncate(mark.merged);
     if has_errors {
@@ -6259,6 +6327,9 @@ fn detach_live_chain<V>(
     if existing != NONE {
       break;
     }
+    // Each detached node replaces a distinct live slot in `mark_slots..` (with `mark_slots >= 1`
+    // because the root at slot 0 is never truncated), and `slots.len() + detached_slots.len()` is
+    // bounded by `max_response_slots <= u32::MAX`, so the index stays strictly below `NONE`.
     let idx = u32::try_from(detached_slots.len())
       .ok()
       .filter(|&n| n != NONE)
