@@ -1345,3 +1345,167 @@ fn a_missing_left_out_field_type_reports_model_error() {
     "expected model-error, got: {codes:?}"
   );
 }
+
+#[test]
+fn a_left_out_field_using_escaped_self_param_keeps_nullness_bound() {
+  let analysis = one(
+    "type Page<Self> {\n\
+       first: Self!\n\
+       items: [Self]! @repr(lang: \"rust\", type: \"Vec<Self_>\")\n\
+     }\n\
+     type Query { page: Page<Int>! }\n",
+  );
+  let model = analysis.model();
+  let page = def(model, "Page");
+  let items = model
+    .def(page)
+    .fields()
+    .into_iter()
+    .find(|&id| model.member(id).name() == "items")
+    .expect("items");
+  let plugin = LeftOut {
+    needs: true,
+    seen: Mutex::new(Vec::new()),
+  };
+  let mut plan = Plan::new(&analysis);
+  plan.leave_out(items);
+  let output = run_with(&Owner::new(), plan, &[&plugin], &analysis);
+  let file = output
+    .file()
+    .unwrap_or_else(|| panic!("{:#?}", output.diagnostics()));
+  let compact: String = file.split_whitespace().collect();
+  assert!(
+    compact.contains("Page<::core::option::Option<::core::primitive::i32>>"),
+    "expected nullable Page<Option<i32>> for omitted Vec<Self_> field: {file}"
+  );
+  assert!(
+    file.contains("Self_: ::vitrina::Nullness<"),
+    "expected Nullness bound on Self_: {file}"
+  );
+  assert!(
+    file.contains("Self_::NonNull"),
+    "expected Self_::NonNull projection for non-null first: {file}"
+  );
+}
+
+#[test]
+fn a_qualified_crate_path_matching_param_name_adds_no_nullness_bound_and_reuses() {
+  use morandi_compiler::graphqlx::{Layout, Limits, Options, Package, SourceFile, Tier, analyze};
+
+  let text = "type Page<T> {\n\
+                first: T!\n\
+                count: Int! @repr(lang: \"rust\", type: \"crate::T\")\n\
+              }\n\
+              type Query { page: Page<Int>! }\n";
+  let root: Package<&str> = Package::new("app", Layout::Flat, Tier::Std)
+    .with_files([SourceFile::new("app.graphqlx", text)]);
+  let analysis = analyze(&root, &[], &Limits::new(), &Options::new());
+  let texts = analysis.sources().bind(&root, &[]);
+  let model = analysis.model();
+  let page = def(model, "Page");
+  let count = model
+    .def(page)
+    .fields()
+    .into_iter()
+    .find(|&id| model.member(id).name() == "count")
+    .expect("count");
+
+  let plugin = LeftOut {
+    needs: true,
+    seen: Mutex::new(Vec::new()),
+  };
+  let mut plan1 = Plan::new(&analysis);
+  plan1.at(parse_quote!(crate::a)).leave_out(count);
+  let first = crate::generate_run(
+    crate::Run::new(&Owner::new())
+      .with_plan(plan1)
+      .with_plugins(&[&plugin]),
+    &analysis,
+    &texts,
+  );
+  let written = first.written().cloned().expect("first run writes");
+  let file1 = first.into_output();
+  let file1_text = file1
+    .file()
+    .unwrap_or_else(|| panic!("{:#?}", file1.diagnostics()));
+  let compact1: String = file1_text.split_whitespace().collect();
+  assert!(
+    compact1.contains("Page<::core::primitive::i32>"),
+    "expected non-nullable Page<i32> when crate::T is not parameter T: {file1_text}"
+  );
+  assert!(
+    !file1_text.contains("T: ::vitrina::Nullness<"),
+    "expected no spurious Nullness bound on Page<T>: {file1_text}"
+  );
+
+  let mut plan2 = Plan::new(&analysis);
+  plan2.leave_out(count).find_in(page, &written);
+  let second = crate::generate_run(
+    crate::Run::new(&Owner::new()).with_plan(plan2),
+    &analysis,
+    &texts,
+  )
+  .into_output();
+  assert!(
+    second.file().is_some(),
+    "expected Page<T> to be reusable across runs without error: {:#?}",
+    second.diagnostics()
+  );
+}
+
+#[cfg(feature = "resolver")]
+#[test]
+fn has_local_item_gathers_module_names_once() {
+  struct Probe {
+    ticks: Mutex<Vec<usize>>,
+    hits: Mutex<Vec<(bool, bool, bool, bool)>>,
+  }
+
+  impl Plugin for Probe {
+    fn name(&self) -> &str {
+      "probe"
+    }
+
+    fn needs_arguments(&self) -> bool {
+      true
+    }
+
+    fn items(&self, cx: &mut PluginCx<'_, '_>, def: Def<'_>) -> Items {
+      if matches!(def.name(), "A" | "B") {
+        let module = def.module();
+        let (result, steps) = crate::steps::counted(|| {
+          (
+            cx.has_local_item(module, "A"),
+            cx.has_local_item(module, "NodeValue"),
+            cx.has_local_item(module, "AFindArgs"),
+            cx.has_local_item(module, "Missing"),
+          )
+        });
+        self.ticks.lock().expect("no hook panicked").push(steps);
+        self.hits.lock().expect("no hook panicked").push(result);
+      }
+      Items::new()
+    }
+  }
+
+  let analysis = one(
+    "interface Node { id: ID! }\n\
+     type A implements Node { id: ID!  find(x: Int!): Int! }\n\
+     type B { id: ID! }\n",
+  );
+  let probe = Probe {
+    ticks: Mutex::new(Vec::new()),
+    hits: Mutex::new(Vec::new()),
+  };
+  let output = run(&Owner::new(), &[&probe], &analysis);
+  assert!(output.file().is_some(), "{:#?}", output.diagnostics());
+  let ticks = probe.ticks.lock().expect("no hook panicked").clone();
+  let hits = probe.hits.lock().expect("no hook panicked").clone();
+  assert_eq!(hits, [(true, true, true, false), (true, true, true, false)]);
+  assert_eq!(ticks.len(), 2);
+  assert!(ticks[0] > 0, "first query should gather module items once");
+  assert_eq!(
+    ticks[1], 0,
+    "subsequent queries should hit the lazy cache without rescanning"
+  );
+}

@@ -1,18 +1,24 @@
-use super::SafeIdent;
+use super::{BadIdent, SafeIdent};
 
 /// `name`'s spelling as a type's, or `None`.
 fn written(name: &str) -> Option<String> {
-  SafeIdent::as_written(name).map(|safe| safe.ident().to_string())
+  SafeIdent::as_written(name)
+    .ok()
+    .map(|safe| safe.ident().to_string())
 }
 
 /// `name`'s spelling as a module's, or `None`.
 fn snake(name: &str) -> Option<String> {
-  SafeIdent::snake_case(name).map(|safe| safe.ident().to_string())
+  SafeIdent::snake_case(name)
+    .ok()
+    .map(|safe| safe.ident().to_string())
 }
 
 /// `name`'s spelling as a variant's, or `None`.
 fn upper_camel(name: &str) -> Option<String> {
-  SafeIdent::upper_camel_case(name).map(|safe| safe.ident().to_string())
+  SafeIdent::upper_camel_case(name)
+    .ok()
+    .map(|safe| safe.ident().to_string())
 }
 
 #[test]
@@ -63,4 +69,26 @@ fn the_original_name_is_kept_and_equality_is_the_spellings() {
   assert_ne!(renamed, SafeIdent::as_written("Self").expect("a spelling"));
   assert_eq!(written(""), None);
   assert_eq!(written("1a"), None);
+}
+
+#[test]
+fn reserved_morandi_prefixes_are_refused() {
+  for bad in ["__Morandi", "__MorandiArgs", "__morandi", "__morandi_cx"] {
+    assert!(
+      matches!(SafeIdent::as_written(bad), Err(BadIdent::Reserved(ident)) if ident == bad),
+      "{bad}"
+    );
+  }
+  let raw: proc_macro2::Ident = syn::parse_quote!(r#__MorandiR);
+  assert!(matches!(
+    SafeIdent::from_override("__MorandiR", raw),
+    Err(BadIdent::Reserved(ident)) if ident == "r#__MorandiR"
+  ));
+  assert!(matches!(
+    SafeIdent::as_written(""),
+    Err(BadIdent::Unspellable)
+  ));
+  for ok in ["__", "_morandi", "my__morandi", "Morandi", "__MORANDI"] {
+    assert_eq!(written(ok).as_deref(), Some(ok), "{ok}");
+  }
 }

@@ -9,13 +9,15 @@ pub mod schema {
     };
     /// Answers the fields of `Query` that no struct holds.
     ///
+    /// Written for a schema included as `mod shop`; paths written in `@repr` stay as written.
+    ///
     /// ```text
-    /// impl QueryResolver for Shop {
+    /// impl shop::schema::QueryResolver for Shop {
     ///     fn one(
     ///         &self,
-    ///         args: &QueryOneArgs,
-    ///         cx: OneCx<'_, Self>,
-    ///     ) -> Result<Option<One>, Self::Error> {
+    ///         args: &shop::schema::QueryOneArgs,
+    ///         cx: shop::schema::OneCx<'_, Self>,
+    ///     ) -> ::core::result::Result<::core::option::Option<shop::schema::One>, Self::Error> {
     ///         todo!()
     ///     }
     /// }
@@ -100,17 +102,29 @@ pub mod schema {
     };
     /// Answers the fields of `One` that no struct holds.
     ///
+    /// Written for a schema included as `mod shop`; paths written in `@repr` stay as written.
+    ///
     /// ```text
-    /// impl OneResolver for Shop {
-    ///     fn now(&self, parent: &One, cx: Cx<'_, Self>) -> Result<Option<i32>, Self::Error> {
+    /// impl shop::schema::OneResolver for Shop {
+    ///     fn now(
+    ///         &self,
+    ///         parent: &shop::schema::One,
+    ///         cx: ::morandi_resolver::Cx<'_, Self>,
+    ///     ) -> ::core::result::Result<
+    ///         ::core::option::Option<::core::primitive::i32>,
+    ///         Self::Error,
+    ///     > {
     ///         todo!()
     ///     }
     ///     fn ones(
     ///         &self,
-    ///         parents: Level<'_, One>,
-    ///         args: &OneOnesArgs,
-    ///         cx: OneCx<'_, Self>,
-    ///     ) -> Result<Each<Vec<One>>, Self::Error> {
+    ///         parents: ::morandi_resolver::Level<'_, shop::schema::One>,
+    ///         args: &shop::schema::OneOnesArgs,
+    ///         cx: shop::schema::OneCx<'_, Self>,
+    ///     ) -> ::core::result::Result<
+    ///         ::morandi_resolver::Each<::std::vec::Vec<shop::schema::One>>,
+    ///         Self::Error,
+    ///     > {
     ///         todo!()
     ///     }
     /// }

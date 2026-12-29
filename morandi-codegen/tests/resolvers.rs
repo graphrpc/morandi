@@ -195,7 +195,7 @@ fn a_build_of_ones_own() {
   let generator = Base::new(options);
   let schema = Schema::new(&generator, &root, &[]).with_downstreams(&words);
   let analysis = schema.analyze(&Limits::new(), &Options::new());
-  let plugin = Resolvers::new(&analysis, words[0]);
+  let plugin = Resolvers::new(&schema, &analysis, words[0]);
   assert!(!plugin.sdl().contains('@'), "{}", plugin.sdl());
   let run = Run::new(&generator).with_plan(plugin.plan(&analysis));
   let run = run.with_plugins(&[&plugin]);
@@ -294,7 +294,7 @@ fn unreached_implementor_of_served_interface_warns_getter_left_out() {
   let generator = Base::new(options);
   let schema = Schema::new(&generator, &root, &[]).with_downstreams(&words);
   let analysis = schema.analyze(&Limits::new(), &Options::new());
-  let plugin = Resolvers::new(&analysis, words[0]);
+  let plugin = Resolvers::new(&schema, &analysis, words[0]);
   assert!(!plugin.sdl().contains("Attic"), "{}", plugin.sdl());
   let run = Run::new(&generator)
     .with_plan(plugin.plan(&analysis))
@@ -362,7 +362,7 @@ fn package_form_ignores_root_directive_in_same_filename() {
   let generator = Base::new(options);
   let schema = Schema::new(&generator, &root, &[]).with_downstreams(&words);
   let analysis = schema.analyze(&Limits::new(), &Options::new());
-  let plugin = Resolvers::new(&analysis, words[0]);
+  let plugin = Resolvers::new(&schema, &analysis, words[0]);
   let run = Run::new(&generator)
     .with_plan(plugin.plan(&analysis))
     .with_plugins(&[&plugin]);
@@ -432,7 +432,7 @@ fn object_reused_from_another_resolver_tree_is_refused() {
   let generator = Base::new(options);
   let schema = Schema::new(&generator, &root, &[]).with_downstreams(&words);
   let analysis = schema.analyze(&Limits::new(), &Options::new());
-  let plugin = Resolvers::new(&analysis, words[0]);
+  let plugin = Resolvers::new(&schema, &analysis, words[0]);
   let product = analysis
     .model()
     .defs()
@@ -484,16 +484,20 @@ fn example_preserves_qualification_on_colliding_type_names() {
               type Result { ok: Boolean! }\n\
               type Query { item: Option  status: Result! }\n";
   let (file, _) = build("colliding-example", text, Calls::Shared).expect("schema builds");
+  let docs = doc_comments(&file);
+  let compact: String = docs.split_whitespace().collect();
   assert!(
-    file.contains("-> ::core::result::Result<::core::option::Option<Option>, Self::Error>"),
-    "expected qualified standard Result and Option in doc example: {file}"
+    compact.contains(
+      "->::core::result::Result<::core::option::Option<shop::schema::Option>,Self::Error,>"
+    ),
+    "expected rooted shop::schema::Option inside qualified std Option/Result: {docs}"
   );
   assert!(
-    file.contains("-> ::core::result::Result<Result, Self::Error>"),
-    "expected qualified standard Result in doc example: {file}"
+    compact.contains("->::core::result::Result<shop::schema::Result,Self::Error>"),
+    "expected rooted shop::schema::Result inside qualified std Result: {docs}"
   );
 
-  // Two modules or external types sharing a Rust last segment must both stay qualified.
+  // Two modules or external types sharing a Rust last segment stay distinct from the example root.
   let multi = "scalar First @extern(lang: \"rust\", type: \"crate::a::Id\")\n\
                scalar Second @extern(lang: \"rust\", type: \"crate::b::Id\")\n\
                mod a { type Alpha @~::rust(name: \"Item\") { x: Int! } }\n\
@@ -501,21 +505,23 @@ fn example_preserves_qualification_on_colliding_type_names() {
                type Query { first: a::Alpha!  second: b::Beta!  id1: First!  id2: Second! }\n";
   let (multi_file, _) =
     build_named("colliding-modules", "shop.graphqlx", multi, Calls::Shared).expect("schema builds");
+  let multi_docs = doc_comments(&multi_file);
+  let multi_compact: String = multi_docs.split_whitespace().collect();
   assert!(
-    multi_file.contains("Result<super::schema::a::Item, Self::Error>"),
-    "expected module-qualified a::Item in doc example: {multi_file}"
+    multi_compact.contains("::core::result::Result<shop::schema::a::Item,Self::Error>"),
+    "expected rooted shop::schema::a::Item in doc example: {multi_docs}"
   );
   assert!(
-    multi_file.contains("Result<super::schema::b::Item, Self::Error>"),
-    "expected module-qualified b::Item in doc example: {multi_file}"
+    multi_compact.contains("::core::result::Result<shop::schema::b::Item,Self::Error>"),
+    "expected rooted shop::schema::b::Item in doc example: {multi_docs}"
   );
   assert!(
-    multi_file.contains("Result<crate::a::Id, Self::Error>"),
-    "expected qualified crate::a::Id in doc example: {multi_file}"
+    multi_compact.contains("::core::result::Result<crate::a::Id,Self::Error>"),
+    "expected qualified crate::a::Id in doc example: {multi_docs}"
   );
   assert!(
-    multi_file.contains("Result<crate::b::Id, Self::Error>"),
-    "expected qualified crate::b::Id in doc example: {multi_file}"
+    multi_compact.contains("::core::result::Result<crate::b::Id,Self::Error>"),
+    "expected qualified crate::b::Id in doc example: {multi_docs}"
   );
 }
 
@@ -532,7 +538,7 @@ fn mismatched_base_form_still_finds_registered_resolve_directive() {
   let generator = Base::new(file_options);
   let schema = Schema::new(&generator, &root, &[]).with_downstreams(&words);
   let analysis = schema.analyze(&Limits::new(), &Options::new());
-  let plugin = Resolvers::new(&analysis, words[0]);
+  let plugin = Resolvers::new(&schema, &analysis, words[0]);
   let output = generate_run(
     Run::new(&generator)
       .with_plan(plugin.plan(&analysis))
@@ -559,7 +565,7 @@ fn mismatched_base_form_still_finds_registered_resolve_directive() {
   let generator = Base::new(CodegenOptions::new());
   let schema = Schema::new(&generator, &root, &[]).with_downstreams(&file_words);
   let analysis = schema.analyze(&Limits::new(), &Options::new());
-  let plugin = Resolvers::new(&analysis, file_words[0]);
+  let plugin = Resolvers::new(&schema, &analysis, file_words[0]);
   let output = generate_run(
     Run::new(&generator)
       .with_plan(plugin.plan(&analysis))
@@ -623,19 +629,23 @@ fn static_reference_extern_scalar_passes_while_builtin_refs_fail() {
 }
 
 #[test]
-fn example_shortens_local_type_when_colliding_with_crate_path() {
+fn example_qualifies_local_type_and_preserves_crate_path() {
   let text = "scalar Price @extern(lang: \"rust\", type: \"crate::money::Item\")\n\
               type Query { item: Item }\n\
               type Item { price: Price @resolve }\n";
   let (file, _) = build_named("crate-path-collision", "shop.graphqlx", text, Calls::Shared)
     .expect("schema builds");
+  let docs = doc_comments(&file);
+  let compact: String = docs.split_whitespace().collect();
   assert!(
-    file.contains("parents: Level<'_, Item>"),
-    "expected shortened local Item parent in doc example: {file}"
+    compact.contains("parents:::morandi_resolver::Level<'_,shop::schema::Item>"),
+    "expected rooted shop::schema::Item parent in doc example: {docs}"
   );
   assert!(
-    file.contains("Result<Each<Option<crate::money::Item>>, Self::Error>"),
-    "expected preserved crate::money::Item in doc example: {file}"
+    compact.contains(
+      "::core::result::Result<::morandi_resolver::Each<::core::option::Option<crate::money::Item>>,Self::Error,>"
+    ),
+    "expected preserved crate::money::Item in doc example: {docs}"
   );
 }
 
@@ -656,7 +666,7 @@ fn file_form_resolve_works_beside_unrelated_resolver_dependency() {
   let generator = Base::new(options);
   let schema = Schema::new(&generator, &root, &[dep]).with_downstreams(&words);
   let analysis = schema.analyze(&Limits::new(), &Options::new());
-  let plugin = Resolvers::new(&analysis, words[0]);
+  let plugin = Resolvers::new(&schema, &analysis, words[0]);
   let output = generate_run(
     Run::new(&generator)
       .with_plan(plugin.plan(&analysis))
@@ -689,4 +699,500 @@ fn bare_nonzero_name_resolving_to_local_schema_type_passes() {
     ),
     ["error[morandi::codegen::unsupported]: no resolver answers `NonZeroU32` yet"]
   );
+}
+
+#[test]
+fn file_form_resolve_ignores_resolver_dependency_defining_same_file_and_directive() {
+  let options = CodegenOptions::new().with_base_form(morandi_codegen::BaseForm::File);
+  let words = [&resolver::words(&options)];
+  let dep: Package<&str> =
+    Package::new("resolver", Layout::Flat, Tier::Std).with_files([SourceFile::new(
+      "resolver-builtin.graphqlx",
+      "directive @resolve on FIELD_DEFINITION\n",
+    )]);
+  let text = "type Query { item: Item }\n\
+              type Item { price: Int! @resolve(now: true) }\n";
+  let root: Package<&str> = Package::new("schema", Layout::Flat, Tier::Std)
+    .with_dependencies(["resolver"])
+    .with_files([SourceFile::new("shop.graphqlx", text)]);
+  let generator = Base::new(options);
+  let schema = Schema::new(&generator, &root, &[dep]).with_downstreams(&words);
+  let analysis = schema.analyze(&Limits::new(), &Options::new());
+  let plugin = Resolvers::new(&schema, &analysis, words[0]);
+  let output = generate_run(
+    Run::new(&generator)
+      .with_plan(plugin.plan(&analysis))
+      .with_plugins(&[&plugin]),
+    &analysis,
+    &schema.bind(&analysis),
+  )
+  .into_output();
+  let file = output
+    .file()
+    .unwrap_or_else(|| panic!("{:#?}", output.diagnostics()));
+  let compact: String = resolvers(file).split_whitespace().collect();
+  assert!(compact.contains("traitItemResolver"), "{file}");
+  assert!(compact.contains("fnprice("), "{file}");
+  assert!(!compact.contains("::morandi_resolver::lend("), "{file}");
+}
+
+#[test]
+fn downstream_source_tracks_registered_file_and_rejects_unregistered_or_foreign_analysis() {
+  for form in [
+    morandi_codegen::BaseForm::File,
+    morandi_codegen::BaseForm::Package,
+  ] {
+    let options = CodegenOptions::new().with_base_form(form);
+    let words = resolver::words(&options);
+    let unregistered = morandi_codegen::Downstream::new("other", &options)
+      .with_definitions("directive @other on FIELD_DEFINITION");
+    let routes_only =
+      morandi_codegen::Downstream::new("routes", &options).with_route("^::alloc::string", "String");
+    let root: Package<&str> = Package::new("schema", Layout::Flat, Tier::Std)
+      .with_files([SourceFile::new("shop.graphqlx", "type Query { x: Int! }\n")]);
+    let generator = Base::new(options.clone());
+    let downstreams = [&words, &routes_only];
+    let schema = Schema::new(&generator, &root, &[]).with_downstreams(&downstreams);
+    let analysis = schema.analyze(&Limits::new(), &Options::new());
+
+    let source = schema
+      .downstream_source(&analysis, &words)
+      .expect("registered downstream source found");
+    assert_eq!(analysis.sources().source(source).path(), words.file());
+    assert_eq!(
+      schema.downstream_source(&analysis, &words.clone()),
+      Some(source)
+    );
+    assert_eq!(schema.downstream_source(&analysis, &unregistered), None);
+    assert_eq!(schema.downstream_source(&analysis, &routes_only), None);
+
+    // An analysis without that downstream does not match.
+    let without_schema = Schema::new(&generator, &root, &[]);
+    let without_analysis = without_schema.analyze(&Limits::new(), &Options::new());
+    assert_eq!(schema.downstream_source(&without_analysis, &words), None);
+  }
+}
+
+#[test]
+fn reserved_morandi_prefix_is_refused_in_rust_name_repr_and_route() {
+  for (name, text) in [
+    (
+      "rust-name-upper",
+      "enum Color @rust(name: \"__MorandiK\") { RED }\n\
+       type Query { c: Color }\n",
+    ),
+    (
+      "rust-name-raw",
+      "enum Color @rust(name: \"r#__MorandiR\") { RED }\n\
+       type Query { c: Color }\n",
+    ),
+    (
+      "rust-name-lower",
+      "type Query { x: Int @rust(name: \"__morandi_x\") }\n",
+    ),
+    (
+      "rust-default",
+      "type Query { f(x: Int = 1 @rust(default: \"__morandi_fields\")): Int! }\n",
+    ),
+    (
+      "repr-position",
+      "enum Color { RED }\n\
+       input Choice @oneOf {\n\
+         color: Color @repr(lang: \"rust\", type: \"__MorandiK\")\n\
+       }\n\
+       type Query { f(input: Choice): Int! }\n",
+    ),
+    (
+      "route-schema",
+      "enum Color { RED }\n\
+       extend schema @repr(for: Color, lang: \"rust\", type: \"__MorandiK\")\n\
+       type Query { c: Color }\n",
+    ),
+    (
+      "extern-lifetime",
+      "scalar S @extern(lang: \"rust\", type: \"&'__morandi_c str\")\n\
+       type Query { s: S }\n",
+    ),
+  ] {
+    let errors = refused_graphqlx(name, text, Calls::Shared);
+    assert!(
+      errors
+        .iter()
+        .any(|line| line.starts_with("error[morandi::codegen::invalid-rust-type]:")),
+      "expected invalid-rust-type refusal for {name}, got: {errors:?}"
+    );
+  }
+
+  // `Plan::hold_as` (both `HeldType::new` and `HeldType::beside`) also refuses reserved names.
+  let options = CodegenOptions::new().with_base_form(morandi_codegen::BaseForm::File);
+  let words = [&resolver::words(&options)];
+  let root: Package<&str> =
+    Package::new("schema", Layout::Flat, Tier::Std).with_files([SourceFile::new(
+      "shop.graphqlx",
+      "enum Color { RED }\ntype Query { c: Color }\n",
+    )]);
+  let generator = Base::new(options);
+  let schema = Schema::new(&generator, &root, &[]).with_downstreams(&words);
+  let analysis = schema.analyze(&Limits::new(), &Options::new());
+  let color = analysis
+    .model()
+    .defs()
+    .into_iter()
+    .find(|&id| analysis.model().def(id).name() == "Color")
+    .expect("Color");
+  for held in [
+    morandi_codegen::HeldType::new(syn::parse_quote!(__MorandiK)),
+    morandi_codegen::HeldType::beside(syn::parse_quote!(__morandi_color)),
+  ] {
+    let mut plan = morandi_codegen::Plan::new(&analysis);
+    plan.hold_as(color, held);
+    let output = generate_run(
+      Run::new(&generator).with_plan(plan),
+      &analysis,
+      &schema.bind(&analysis),
+    )
+    .into_output();
+    assert!(output.file().is_none());
+    assert!(
+      output
+        .diagnostics()
+        .iter()
+        .any(|d| d.code().as_str() == "morandi::codegen::invalid-rust-type"),
+      "{:#?}",
+      output.diagnostics()
+    );
+  }
+}
+
+#[test]
+fn reserved_morandi_prefix_is_refused_in_attribute_arguments_and_derived_names() {
+  for (name, text, arguments) in [
+    (
+      "attr-arg-in-default",
+      "type Query {\n\
+         n: Int! @rust(default: \"{ #[derive(__MorandiD)] struct X; 1 }\")\n\
+       }\n",
+      false,
+    ),
+    (
+      "joined-argument-struct",
+      "type Query @rust(name: \"__\") {\n\
+         morandi(n: Int!): Int!\n\
+       }\n",
+      true,
+    ),
+    (
+      "union-import-alias-variant",
+      "use ~::Product as __MorandiR\n\
+       type Product { id: ID! }\n\
+       type Other { id: ID! }\n\
+       union Pick = __MorandiR | Other\n\
+       type Query { pick: Pick! }\n",
+      false,
+    ),
+  ] {
+    let mut options = CodegenOptions::new().with_base_form(morandi_codegen::BaseForm::File);
+    if arguments {
+      options = options.with_arguments(Some(morandi_codegen::ArgumentOptions::new()));
+    }
+    let root: Package<&str> = Package::new("schema", Layout::Flat, Tier::Std)
+      .with_files([SourceFile::new("shop.graphqlx", text)]);
+    let generator = Base::new(options);
+    let schema = Schema::new(&generator, &root, &[]);
+    let analysis = schema.analyze(&Limits::new(), &Options::new());
+    let output =
+      generate_run(Run::new(&generator), &analysis, &schema.bind(&analysis)).into_output();
+    assert!(output.file().is_none(), "{name}: expected refusal");
+    assert!(
+      output
+        .diagnostics()
+        .iter()
+        .any(|d| d.code().as_str() == "morandi::codegen::invalid-rust-type"),
+      "{name}: expected invalid-rust-type, got {:#?}",
+      output.diagnostics()
+    );
+  }
+
+  // `TypeFacts::with_field_attr` also walks attribute tokens for reserved prefixes.
+  let options = CodegenOptions::new()
+    .with_base_form(morandi_codegen::BaseForm::File)
+    .with_type_facts([
+      morandi_codegen::TypeFacts::of("crate::C").with_field_attr("#[derive(__MorandiD)]")
+    ]);
+  let root: Package<&str> =
+    Package::new("schema", Layout::Flat, Tier::Std).with_files([SourceFile::new(
+      "shop.graphqlx",
+      "scalar C @extern(lang: \"rust\", type: \"crate::C\")\ntype Query { c: C }\n",
+    )]);
+  let generator = Base::new(options);
+  let schema = Schema::new(&generator, &root, &[]);
+  let analysis = schema.analyze(&Limits::new(), &Options::new());
+  let output = generate_run(Run::new(&generator), &analysis, &schema.bind(&analysis)).into_output();
+  assert!(
+    output.file().is_none(),
+    "expected TypeFacts field_attr refusal"
+  );
+  assert!(
+    output
+      .diagnostics()
+      .iter()
+      .any(|d| d.code().as_str() == "morandi::codegen::invalid-rust-type"),
+    "{:#?}",
+    output.diagnostics()
+  );
+}
+
+/// Extracts the text inside `///` doc comments from `file`.
+fn doc_comments(file: &str) -> String {
+  file
+    .lines()
+    .filter_map(|line| line.trim_start().strip_prefix("///"))
+    .map(|line| line.strip_prefix(' ').unwrap_or(line))
+    .collect::<Vec<_>>()
+    .join("\n")
+}
+
+#[test]
+fn example_qualifies_shop_and_scope_from_example_root_and_preserves_user_super_repr() {
+  let text = "type Query { shop: Shop!  scope: Scope! }\n\
+              type Shop { id: ID! }\n\
+              type Scope { id: ID! }\n";
+  let (file, _) = build("shop-and-scope-example", text, Calls::Shared).expect("schema builds");
+  let docs = doc_comments(&file);
+  assert!(
+    docs.contains("impl shop::schema::QueryResolver for Shop"),
+    "expected rooted trait path in example: {docs}"
+  );
+  assert!(
+    docs.contains("-> ::core::result::Result<shop::schema::Shop, Self::Error>"),
+    "expected rooted shop::schema::Shop return type in example: {docs}"
+  );
+  assert!(
+    docs.contains("-> ::core::result::Result<shop::schema::Scope, Self::Error>"),
+    "expected rooted shop::schema::Scope return type in example: {docs}"
+  );
+  assert!(
+    docs.contains("cx: shop::schema::ShopCx<'_, Self>"),
+    "expected rooted shop::schema::ShopCx in example: {docs}"
+  );
+  assert!(
+    docs.contains("cx: shop::schema::ScopeCx<'_, Self>"),
+    "expected rooted shop::schema::ScopeCx in example: {docs}"
+  );
+  assert!(
+    docs.contains(
+      "Written for a schema included as `mod shop`; paths written in `@repr` stay as written."
+    ),
+    "expected module note in trait docs: {docs}"
+  );
+
+  // User-written `super::` in `@repr` must stay untouched (never rewritten on finished tokens).
+  let super_repr = "type Query { custom: Int! @repr(lang: \"rust\", type: \"super::Custom\") }\n";
+  let (super_file, _) = build_named(
+    "user-super-repr",
+    "shop.graphqlx",
+    super_repr,
+    Calls::Shared,
+  )
+  .expect("schema builds");
+  let super_docs = doc_comments(&super_file);
+  assert!(
+    super_docs.contains("-> ::core::result::Result<super::Custom, Self::Error>"),
+    "expected user-written super::Custom preserved verbatim in example: {super_docs}"
+  );
+  assert!(
+    !super_docs.contains("shop::Custom"),
+    "must not rewrite user-written super::Custom: {super_docs}"
+  );
+
+  // When `Plan::at` sets the tree root, examples use that root directly.
+  let options = CodegenOptions::new().with_base_form(morandi_codegen::BaseForm::File);
+  let words = [&resolver::words(&options)];
+  let root: Package<&str> =
+    Package::new("schema", Layout::Flat, Tier::Std).with_files([SourceFile::new(
+      "shop.graphql",
+      "type Query { item: Item! }\ntype Item { id: ID! }\n",
+    )]);
+  let generator = Base::new(options);
+  let schema = Schema::new(&generator, &root, &[]).with_downstreams(&words);
+  let analysis = schema.analyze(&Limits::new(), &Options::new());
+  let plugin = Resolvers::new(&schema, &analysis, words[0]);
+  let mut plan = plugin.plan(&analysis);
+  plan.at(syn::parse_quote!(crate::rows));
+  let output = generate_run(
+    Run::new(&generator)
+      .with_plan(plan)
+      .with_plugins(&[&plugin]),
+    &analysis,
+    &schema.bind(&analysis),
+  )
+  .into_output();
+  let planned_file = output
+    .file()
+    .unwrap_or_else(|| panic!("{:#?}", output.diagnostics()));
+  let planned_docs = doc_comments(planned_file);
+  assert!(
+    planned_docs.contains(
+      "Written for a schema included at `crate::rows`; paths written in `@repr` stay as written."
+    ),
+    "expected Plan::at root note in trait docs: {planned_docs}"
+  );
+  assert!(
+    planned_docs.contains("impl crate::rows::schema::QueryResolver for Shop"),
+    "expected Plan::at rooted trait path: {planned_docs}"
+  );
+  assert!(
+    planned_docs.contains("cx: crate::rows::schema::ItemCx<'_, Self>"),
+    "expected Plan::at rooted context path: {planned_docs}"
+  );
+  assert!(
+    planned_docs.contains("-> ::core::result::Result<crate::rows::schema::Item, Self::Error>"),
+    "expected Plan::at rooted return path: {planned_docs}"
+  );
+}
+
+#[test]
+fn example_preserves_associated_constant_specializations() {
+  let text = "type Query {\n\
+                a: Int! @repr(lang: \"rust\", type: \"crate::Ticket<{crate::Size::<4>::N}>\")\n\
+                b: Int! @repr(lang: \"rust\", type: \"crate::Ticket<{crate::Size::<8>::N}>\")\n\
+              }\n";
+  let (file, _) = build_named(
+    "assoc-const-specializations",
+    "shop.graphqlx",
+    text,
+    Calls::Shared,
+  )
+  .expect("schema builds");
+  let docs = doc_comments(&file);
+  let compact: String = docs.split_whitespace().collect();
+  assert!(
+    compact.contains("crate::Ticket<{crate::Size::<4>::N}>"),
+    "expected intact Size::<4>::N in example: {docs}"
+  );
+  assert!(
+    compact.contains("crate::Ticket<{crate::Size::<8>::N}>"),
+    "expected intact Size::<8>::N in example: {docs}"
+  );
+}
+
+#[test]
+fn interface_without_value_enum_uses_plain_cx_instead_of_missing_alias() {
+  let options = CodegenOptions::new()
+    .with_base_form(morandi_codegen::BaseForm::File)
+    .with_interfaces(morandi_codegen::InterfaceOptions::new().with_value_enum(false));
+  let words = [&resolver::words(&options)];
+  let text = "interface Node { id: ID! }\n\
+              type User implements Node { id: ID! }\n\
+              type Query {\n\
+                node: Node! @repr(lang: \"rust\", type: \"crate::shop::schema::User\")\n\
+                user: User!\n\
+              }\n";
+  let root: Package<&str> = Package::new("schema", Layout::Flat, Tier::Std)
+    .with_files([SourceFile::new("shop.graphqlx", text)]);
+  let generator = Base::new(options);
+  let schema = Schema::new(&generator, &root, &[]).with_downstreams(&words);
+  let analysis = schema.analyze(&Limits::new(), &Options::new());
+  let plugin = Resolvers::new(&schema, &analysis, words[0]);
+  let output = generate_run(
+    Run::new(&generator)
+      .with_plan(plugin.plan(&analysis))
+      .with_plugins(&[&plugin]),
+    &analysis,
+    &schema.bind(&analysis),
+  )
+  .into_output();
+  let file = output
+    .file()
+    .unwrap_or_else(|| panic!("{:#?}", output.diagnostics()));
+  let _parsed = syn::parse_file(file).expect("generated file parses");
+  let docs = doc_comments(file);
+  let compact: String = file.split_whitespace().collect();
+  let compact_docs: String = docs.split_whitespace().collect();
+  assert!(
+    !file.contains("NodeCx"),
+    "must not reference unemitted NodeCx alias:\n{file}"
+  );
+  assert!(
+    compact.contains("fnnode(&self,cx:::morandi_resolver::Cx<'_,Self>)"),
+    "expected plain ::morandi_resolver::Cx on trait method for interface without value enum:\n{file}"
+  );
+  assert!(
+    compact_docs.contains("asyncfnnode(&self,cx:::morandi_resolver::Cx<'_,Self>,)"),
+    "expected plain ::morandi_resolver::Cx in doc example for interface without value enum:\n{docs}"
+  );
+  assert!(
+    file.contains("pub type UserCx<")
+      && compact.contains("fnuser(&self,cx:super::schema::UserCx<'_,Self>)"),
+    "expected UserCx alias and trait parameter for served object:\n{file}"
+  );
+  assert!(
+    compact_docs.contains("asyncfnuser(&self,cx:shop::schema::UserCx<'_,Self>,)"),
+    "expected shop::schema::UserCx in doc example for served object:\n{docs}"
+  );
+}
+
+#[test]
+fn unregistered_resolver_words_are_refused() {
+  for form in [
+    morandi_codegen::BaseForm::Package,
+    morandi_codegen::BaseForm::File,
+  ] {
+    let options = CodegenOptions::new().with_base_form(form);
+    let unregistered = resolver::words(&options);
+    let root: Package<&str> = Package::new("schema", Layout::Flat, Tier::Std)
+      .with_files([SourceFile::new("shop.graphqlx", "type Query { x: Int! }\n")]);
+    let generator = Base::new(options.clone());
+    let schema = Schema::new(&generator, &root, &[]);
+    let analysis = schema.analyze(&Limits::new(), &Options::new());
+    let plugin = Resolvers::new(&schema, &analysis, &unregistered);
+    let output = generate_run(
+      Run::new(&generator)
+        .with_plan(plugin.plan(&analysis))
+        .with_plugins(&[&plugin]),
+      &analysis,
+      &schema.bind(&analysis),
+    )
+    .into_output();
+    assert!(
+      output.file().is_none(),
+      "{form:?}: unregistered resolver words must refuse generation"
+    );
+    assert!(
+      output
+        .diagnostics()
+        .iter()
+        .any(|d| d.code().as_str() == "morandi::codegen::model-error"),
+      "{form:?}: expected model-error, got {:#?}",
+      output.diagnostics()
+    );
+
+    // A registered downstream that does not define `@resolve` is also refused.
+    let other =
+      morandi_codegen::Downstream::new("other", &options).with_definitions("scalar Extra\n");
+    let downstreams = [&other];
+    let schema = Schema::new(&generator, &root, &[]).with_downstreams(&downstreams);
+    let analysis = schema.analyze(&Limits::new(), &Options::new());
+    let plugin = Resolvers::new(&schema, &analysis, &other);
+    let output = generate_run(
+      Run::new(&generator)
+        .with_plan(plugin.plan(&analysis))
+        .with_plugins(&[&plugin]),
+      &analysis,
+      &schema.bind(&analysis),
+    )
+    .into_output();
+    assert!(
+      output.file().is_none(),
+      "{form:?}: downstream without @resolve must refuse generation"
+    );
+    assert!(
+      output
+        .diagnostics()
+        .iter()
+        .any(|d| d.code().as_str() == "morandi::codegen::model-error"),
+      "{form:?}: expected model-error, got {:#?}",
+      output.diagnostics()
+    );
+  }
 }

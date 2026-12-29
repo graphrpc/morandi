@@ -1465,3 +1465,94 @@ fn a_bound_that_is_not_written_reads_nothing() {
   };
   assert_eq!(report.code(), DiagnosticKind::Unsupported.code());
 }
+
+#[test]
+fn named_params_matches_rust_spelling_at_unqualified_first_segment_only() {
+  use super::named_params;
+
+  let analysis = analyze(&[(
+    "schema.graphqlx",
+    "type Boxed<T, Self, type> { a: T  b: Self  c: type }\n",
+  )]);
+  let (tables, reported) = begin(&analysis, &waive_query_root());
+  assert!(reported.is_empty(), "{reported:#?}");
+  let model = analysis.model();
+  let def = model.def(def_id(model, "^::app::Boxed"));
+  let names = tables.names();
+
+  for (text, expected) in [
+    ("T", vec![0]),
+    ("Vec<T>", vec![0]),
+    ("T::NonNull", vec![0]),
+    ("Vec<Self_>", vec![1]),
+    ("Option<r#type>", vec![2]),
+    ("<T as Trait>::Item", vec![0]),
+    ("<A as Trait<T>>::Item", vec![0]),
+    ("crate::Ticket<{crate::Size::<T>::N}>", vec![0]),
+    ("fn(&dyn T::Read)", vec![0]),
+    ("fn(impl T::Read)", vec![0]),
+    ("T::default()", vec![0]),
+    ("<T as Default>::default()", vec![0]),
+    ("Self_::default()", vec![1]),
+    ("vec![T::default()]", vec![0]),
+    ("matches!(0..T::MAX, _)", vec![0]),
+    ("matches!(0..=T::MAX, _)", vec![0]),
+    ("(|T: i32| T)(7)", vec![0]),
+    // Qualified paths (`::T`, `crate::T`, `foo::T`, `<A as Trait>::T`), single-dot member access
+    // (`x.T`), lifetimes (`'T`), and `Self` (enclosing type, not `Self_`) do not match.
+    ("crate::T", vec![]),
+    ("::T", vec![]),
+    ("foo::T", vec![]),
+    ("<A as Trait>::T", vec![]),
+    ("a: ::T", vec![]),
+    ("Option<Self>", vec![]),
+    ("crate::Self_", vec![]),
+    ("foo::r#type", vec![]),
+    ("crate::T::default()", vec![]),
+    ("::T::default()", vec![]),
+    ("foo::T::default()", vec![]),
+    ("<A as Default>::T", vec![]),
+    ("vec![crate::T::default()]", vec![]),
+    ("x.T", vec![]),
+    ("stringify!('T).len() as i32", vec![]),
+    ("&'T str", vec![]),
+  ] {
+    let tokens: proc_macro2::TokenStream = text.parse().expect(text);
+    let found: Vec<u32> = named_params(def, names, false, tokens).collect();
+    assert_eq!(found, expected, "fragment `{text}`");
+  }
+}
+
+#[test]
+fn skipped_stated_package_generic_keeps_shipped_param_form_for_repr_field() {
+  let analysis = analyze(&[(
+    "schema.graphqlx",
+    "type Inner<T> { first: T!  raw: [T]! @repr(lang: \"rust\", type: \"Vec<T>\") }\n\
+     type Outer<U> { first: U!  inner: Inner<U> }\n",
+  )]);
+  let model = analysis.model();
+  let inner = def_id(model, "^::app::Inner");
+  let outer = def_id(model, "^::app::Outer");
+  let outer_inner = model
+    .def(outer)
+    .fields()
+    .into_iter()
+    .find(|&id| model.member(id).name() == "inner")
+    .expect("Outer.inner");
+
+  let mut plan = Plan::new(&analysis);
+  plan.skip(inner).leave_out(outer_inner);
+  let output = run_with(
+    &Base::new(stating(&[("app", "crate::app")])),
+    plan,
+    &[],
+    &analysis,
+  );
+  let file = output
+    .file()
+    .unwrap_or_else(|| panic!("{:#?}", output.diagnostics()));
+  assert!(
+    file.contains("U: ::vitrina::Nullness<"),
+    "expected Outer<U> in stated package to retain Nullness bound when Inner<T> is skipped: {file}"
+  );
+}

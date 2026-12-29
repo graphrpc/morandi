@@ -468,3 +468,71 @@ fn a_default_that_names_a_type_parameter_is_refused() {
   refused(&with_base(text, &on()), DiagnosticKind::Unsupported, &[at]);
   silent(&with_base(text, &waive_query_root()));
 }
+
+#[test]
+fn range_in_macro_and_trait_bound_repr_detect_type_param_while_lifetime_does_not() {
+  for (label, text, needle) in [
+    (
+      "range-exclusive-in-macro",
+      "type Boxed<T> { value: T!  find(ok: Boolean! @rust(default: \"matches!(0..T::MAX, _)\")): Int! }\n",
+      "ok: Boolean!",
+    ),
+    (
+      "range-inclusive-in-macro",
+      "type Boxed<T> { value: T!  find(ok: Boolean! @rust(default: \"matches!(0..=T::MAX, _)\")): Int! }\n",
+      "ok: Boolean!",
+    ),
+    (
+      "dyn-trait-bound-repr",
+      "type Boxed<T> { value: T!  find(x: Int! @repr(lang: \"rust\", type: \"fn(&dyn T::Read)\")): Int! }\n",
+      "x: Int!",
+    ),
+    (
+      "impl-trait-bound-repr",
+      "type Boxed<T> { value: T!  find(x: Int! @repr(lang: \"rust\", type: \"fn(impl T::Read)\")): Int! }\n",
+      "x: Int!",
+    ),
+    (
+      "closure-shadowing-stays-counted",
+      "type Boxed<T> { value: T!  find(n: Int! @rust(default: \"(|T: i32| T)(7)\")): Int! }\n",
+      "n: Int!",
+    ),
+  ] {
+    let at = text.find(needle).expect(label) + "use ^::codegen::rust\n".len();
+    refused(&with_base(text, &on()), DiagnosticKind::Unsupported, &[at]);
+  }
+
+  // Lifetimes (`'T`), qualified paths (`::T`, `crate::T`), and single-dot member access (`x.T`)
+  // do not count as naming type parameter `T`.
+  for text in [
+    "type Boxed<T> { value: T!  find(n: Int! @rust(default: \"stringify!('T).len() as i32\")): Int! }\n",
+    "type Boxed<T> { value: T!  find(n: Int! @rust(default: \"crate::T::default()\")): Int! }\n",
+    "type Boxed<T> { value: T!  find(n: Int! @rust(default: \"x.T\")): Int! }\n",
+    "type Boxed<T> { value: T!  find(x: Int! @repr(lang: \"rust\", type: \"crate::T\")): Int! }\n",
+  ] {
+    silent(&with_base(text, &on()));
+  }
+}
+
+#[test]
+fn macro_third_colon_after_path_sep_detects_type_param() {
+  for text in [
+    "type Query { page: Page<Int> }\n\
+     type Page<T> {\n\
+       row(n: Int! @rust(default: \"{ macro_rules! bytes { (:: : $t:ty) => { ::core::mem::size_of::<$t>() as i32 } } bytes!(:: : T) }\")): T\n\
+     }\n",
+    "type Query { page: Page<Int> }\n\
+     type Page<T> {\n\
+       row(n: Int! @rust(default: \"{ macro_rules! bytes { (::: $t:ty) => { ::core::mem::size_of::<$t>() as i32 } } bytes!(::: T) }\")): T\n\
+     }\n",
+  ] {
+    let at = text.find("n: Int!").expect("argument") + "use ^::codegen::rust\n".len();
+    refused(&with_base(text, &on()), DiagnosticKind::Unsupported, &[at]);
+  }
+  // A third and fourth colon form a new `::` pair, so `T` after `:: ::` stays qualified.
+  let two_pairs = "type Query { page: Page<Int> }\n\
+                   type Page<T> {\n\
+                     row(n: Int! @rust(default: \"{ macro_rules! skip { (:: :: $t:ident) => { 0 } } skip!(:: :: T) }\")): T\n\
+                   }\n";
+  silent(&with_base(two_pairs, &on()));
+}

@@ -541,3 +541,32 @@ fn a_tier_with_no_path_refuses_the_positions_that_use_a_route() {
   let output = generate(&analysis, &options);
   assert!(output.file().is_some(), "{:#?}", output.diagnostics());
 }
+
+#[test]
+fn reserved_morandi_prefix_is_invalid_rust_type() {
+  let at = Location::entire(0);
+  for bad in [
+    "__MorandiK",
+    "__morandi_c",
+    "r#__MorandiR",
+    "Vec<crate::__MorandiK>",
+    "&'__morandi_c str",
+  ] {
+    let err = read(bad, at, false).expect_err(bad);
+    assert_eq!(err.code(), DiagnosticKind::InvalidRustType.code(), "{bad}");
+    assert_eq!(err.primary(), at, "{bad}");
+  }
+  for bad in ["__MorandiMap", "foo::__morandi_map", "r#__MorandiMap"] {
+    let err = read(bad, at, true).expect_err(bad);
+    assert_eq!(err.code(), DiagnosticKind::InvalidRustType.code(), "{bad}");
+  }
+  // Unrelated names containing or resembling `Morandi` pass.
+  for ok in [
+    "MorandiK",
+    "_Morandi",
+    "crate::my__morandi::Thing",
+    "&'static str",
+  ] {
+    assert!(read(ok, at, false).is_ok(), "{ok}");
+  }
+}
