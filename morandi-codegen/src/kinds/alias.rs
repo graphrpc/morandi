@@ -11,6 +11,7 @@ use crate::{
   DiagnosticKind, GenCx, Generator, Item, Items, Position, RustType,
   docs::{attribute, of_definition},
   kinds::camel_allow_attr,
+  names::Names,
   rust_type::{Leaf, Lower},
   types::{
     Reader,
@@ -33,7 +34,7 @@ pub(crate) fn read<G: Generator + ?Sized>(
     return Some(Err(reason));
   }
   let ty = cx.in_hook(|cx| g.rust_type(cx, Position::Aliased(def)))?;
-  let named = params_of(def, &ty);
+  let named = params_of(def, cx.tables().names(), &ty);
   let unused = def
     .type_params()
     .find(|param| !named.contains(&param.index()));
@@ -96,10 +97,10 @@ fn untyped(cx: &GenCx<'_, '_>, def: Def<'_>) -> Option<String> {
 }
 
 /// The type parameters of `def`, by index, that `ty` names.
-fn params_of(def: Def<'_>, ty: &RustType) -> BTreeSet<u32> {
+fn params_of(def: Def<'_>, names: &Names, ty: &RustType) -> BTreeSet<u32> {
   // A hook's own type is its tokens.
   if ty.is_opaque() {
-    return named_params(def, ty.ty().to_token_stream()).collect();
+    return named_params(def, names, false, ty.ty().to_token_stream()).collect();
   }
   let mut named = BTreeSet::new();
   let mut stack: Vec<&Lower> = vec![ty.lower()];

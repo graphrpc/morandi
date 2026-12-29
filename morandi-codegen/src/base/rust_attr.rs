@@ -13,6 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use quote::ToTokens;
 use morandi_compiler::graphqlx::{
   Application, ApplicationArgument, ApplicationId, Cx, Def, DefId, DefKind, Diagnostic,
   DirectiveLocation, MemberId, MemberKind, Model, PackageKind, Resolution, SourceMap, TyKind,
@@ -24,7 +25,7 @@ use tokora::diagnostic::Location;
 use super::Lookups;
 use crate::{
   DiagnosticKind,
-  fragment::{self, Fragment, Refused},
+  fragment::{self, CheckedRefusal, Fragment, Refused},
 };
 
 /// Where an `@rust` stands: a definition, or a member of one.
@@ -826,10 +827,14 @@ fn refuse(
 /// `text`, the string `one` gives, parsed as a `T`, which `what` names, through the one door a
 /// Rust fragment is parsed through; or where a refusal stands, and why. A fragment past the limit
 /// is refused at its string, and any other at the argument's name.
-fn parse<T: Fragment>(one: &Given<'_>, text: &str, what: &str) -> Result<T, (Location, String)> {
+fn parse<T: Fragment + ToTokens>(
+  one: &Given<'_>,
+  text: &str,
+  what: &str,
+) -> Result<T, (Location, String)> {
   let name = one.name;
-  fragment::parse::<T>(text).map_err(|refused| match refused {
-    Refused::TooLong(length) => (
+  fragment::parse_checked::<T>(text).map_err(|refused| match refused {
+    CheckedRefusal::Fragment(Refused::TooLong(length)) => (
       one.value_at,
       format!(
         "`@rust({name}:)` holds {length} bytes, past the {} a Rust fragment may hold: each level \
@@ -838,14 +843,14 @@ fn parse<T: Fragment>(one: &Given<'_>, text: &str, what: &str) -> Result<T, (Loc
         fragment::LIMIT
       ),
     ),
-    Refused::Syntax(error) => (
+    CheckedRefusal::Fragment(Refused::Syntax(error)) => (
       one.at,
       format!(
         "`@rust({name}:)` is not {what}: `{}` ({error})",
         excerpt(text)
       ),
     ),
-    Refused::Keyword(bare) => (
+    CheckedRefusal::Fragment(Refused::Keyword(bare)) => (
       one.at,
       format!(
         "`@rust({name}:)` is not {what} in Rust 2024, the output's edition: `{}` names `{}`, a \
@@ -853,6 +858,13 @@ fn parse<T: Fragment>(one: &Given<'_>, text: &str, what: &str) -> Result<T, (Loc
         excerpt(text),
         bare.word(),
         bare.advice()
+      ),
+    ),
+    CheckedRefusal::Reserved(reserved) => (
+      one.at,
+      format!(
+        "`@rust({name}:)` names `{reserved}`, which begins with the reserved `__Morandi` / \
+         `__morandi` prefix"
       ),
     ),
   })

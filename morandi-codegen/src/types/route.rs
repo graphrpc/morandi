@@ -29,7 +29,7 @@ use tokora::diagnostic::Location;
 use crate::{
   DiagnosticKind, TypeInfo,
   facts::{self, Facts, Known, TypeKey},
-  fragment::{self, Refused},
+  fragment::{self, CheckedRefusal, Refused},
   rust_type::{FloatWidth, MapKind, SetKind},
   tree::{Heap, Tree},
 };
@@ -88,7 +88,7 @@ impl Route {
   ) -> Result<Self, Box<Diagnostic>> {
     let mut speller = Speller::new(scope, tree);
     let Some(arity) = arity else {
-      let mut ty = fragment::parse::<Type>(text)
+      let mut ty = fragment::parse_checked::<Type>(text)
         .map_err(|refused| invalid(at, refused_message(refused, text, "a Rust type")))?;
       let parameter = outer_path(&ty).is_some_and(|path| speller.in_scope(path));
       if !parameter && facts::is_option_type(&ty) {
@@ -117,7 +117,7 @@ impl Route {
       });
     };
 
-    let mut path = fragment::parse::<Path>(text)
+    let mut path = fragment::parse_checked::<Path>(text)
       .map_err(|refused| invalid(at, refused_message(refused, text, "a bare Rust path")))?;
     if !path.segments.iter().all(|seg| seg.arguments.is_none()) {
       return Err(invalid(
@@ -463,26 +463,30 @@ fn invalid(at: Location, message: String) -> Box<Diagnostic> {
   )
 }
 
-/// Formats a [`Refused`] error from [`fragment::parse`].
-fn refused_message(refused: Refused, text: &str, what: &str) -> String {
+/// Formats a [`CheckedRefusal`] error from [`fragment::parse_checked`].
+fn refused_message(refused: CheckedRefusal, text: &str, what: &str) -> String {
   match refused {
-    Refused::TooLong(length) => format!(
+    CheckedRefusal::Fragment(Refused::TooLong(length)) => format!(
       "Rust type string holds {length} bytes, past the {} a Rust fragment may hold: write a type \
        alias in Rust and name that path instead",
       fragment::LIMIT
     ),
-    Refused::Syntax(error) => {
+    CheckedRefusal::Fragment(Refused::Syntax(error)) => {
       format!(
         "Rust type string is not {what}: `{}` ({error})",
         excerpt(text)
       )
     }
-    Refused::Keyword(bare) => format!(
+    CheckedRefusal::Fragment(Refused::Keyword(bare)) => format!(
       "Rust type string is not {what} in Rust 2024, the output's edition: `{}` names `{}`, a \
        keyword there: {}",
       excerpt(text),
       bare.word(),
       bare.advice()
+    ),
+    CheckedRefusal::Reserved(reserved) => format!(
+      "Rust type string names `{reserved}`, which begins with the reserved `__Morandi` / \
+       `__morandi` prefix"
     ),
   }
 }

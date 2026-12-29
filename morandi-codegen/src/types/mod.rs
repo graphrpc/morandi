@@ -462,9 +462,22 @@ fn read_held(
         if !outline.has_module(model, def) {
           continue;
         }
-        let generic = def.type_params().next().is_some();
-        let route = Route::beside(id, name.clone(), generic, ty.info().cloned());
-        (ParsedRoute::Ok(Rc::new(route)), name.to_string())
+        match crate::safe_ident::SafeIdent::from_override(def.name(), name.clone()) {
+          Ok(safe) => {
+            let generic = def.type_params().next().is_some();
+            let ident = safe.into_ident();
+            let text = ident.to_string();
+            let route = Route::beside(id, ident, generic, ty.info().cloned());
+            (ParsedRoute::Ok(Rc::new(route)), text)
+          }
+          Err(crate::safe_ident::BadIdent::Reserved(ident)) => {
+            crate::names::collide::reserved_identifier(cx, &ident, def.location());
+            (ParsedRoute::Invalid, name.to_string())
+          }
+          Err(crate::safe_ident::BadIdent::Unspellable) => {
+            unreachable!("`SafeIdent::from_override` takes an existing `Ident`")
+          }
+        }
       }
       Spelling::Type(spelled) => {
         let text = spelled.to_token_stream().to_string();

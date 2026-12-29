@@ -17,7 +17,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
-use proc_macro2::{Span, TokenStream, TokenTree};
+use proc_macro2::{Spacing, Span, TokenStream, TokenTree};
 use quote::ToTokens;
 use morandi_compiler::graphqlx::{
   Def, DefId, DefKind, Diagnostic, MemberId, Model, TyId, TyKind, TypeExprId,
@@ -37,6 +37,7 @@ use crate::{
   kinds::camel_allow_attr,
   names::{Names, is_camel_case},
   outline::{Outline, package_of},
+  safe_ident::SafeIdent,
   tree::scope_path,
   types::{Reader, Routes, Seen, position_repr, render::Render, size::Sizes},
   walk::{Disposition, Kind, LeftOut},
@@ -272,9 +273,14 @@ impl Generics {
   /// Stage 6: computes `bounded` as a least fixed point over the generic definitions this run
   /// writes; `held_by_value` and `asks_null` over those and the ones held elsewhere, which are read
   /// from their schema alone; and `btree_keyed` over the whole program's.
+  #[allow(
+    clippy::too_many_arguments,
+    reason = "Stage 6 reads all earlier tables without bundling a one-use struct"
+  )]
   pub(crate) fn build(
     model: &Model,
     outline: &Outline,
+    names: &Names,
     rust_attrs: &RustAttrs,
     routes: &Routes,
     facts: &Facts,
@@ -365,7 +371,7 @@ impl Generics {
         node(def, by)
       })
       .collect();
-    let Forms { plain, both } = forms(model, outline, rust_attrs, &read, &recorded);
+    let Forms { plain, both } = forms(model, outline, names, rust_attrs, &read, &recorded);
 
     Self {
       bounded: bounded(model, outline, rust_attrs, &written, &plain),
@@ -481,6 +487,7 @@ struct Forms {
 fn forms(
   model: &Model,
   outline: &Outline,
+  names: &Names,
   rust_attrs: &RustAttrs,
   nodes: &[Node<'_>],
   recorded: &Recorded,
@@ -491,6 +498,10 @@ fn forms(
   let mut stands: BTreeSet<(DefId, u32)> = recorded.both.clone();
   for node in nodes {
     let def = model.def(node.def);
+    // `Names::build` assigns synthetic numbered names (`T0`, `T1`, …) to every non-emitted
+    // definition (including `Extern` and `LeftOut(Planned)` definitions read from a stated
+    // package), so match against the schema parameter's unraw Rust spelling there.
+    let synthetic = !matches!(outline.disposition(node.def), Disposition::Emit(_));
     for &member in node.members.iter().chain(node.left_out) {
       let repr = position_repr(model, model.member(member))
         // A string past the limit is no type, and one that does not parse names nothing.
@@ -498,7 +509,7 @@ fn forms(
         .and_then(|(text, _)| text.parse::<TokenStream>().ok());
       let default = rust_attrs.default(member).map(ToTokens::to_token_stream);
       for tokens in repr.into_iter().chain(default) {
-        stands.extend(named_params(def, tokens).map(|index| (node.def, index)));
+        stands.extend(named_params(def, names, synthetic, tokens).map(|index| (node.def, index)));
       }
     }
 
@@ -579,26 +590,76 @@ fn forms(
   }
 }
 
-/// The type parameters of `def` that `tokens` name: each whose name is an identifier of theirs, raw
-/// or not.
-pub(crate) fn named_params(def: Def<'_>, tokens: TokenStream) -> impl Iterator<Item = u32> {
-  let mut names: BTreeSet<String> = BTreeSet::new();
+/// The type parameters of `def` named in `tokens` by their unraw Rust spelling.
+///
+/// Walks all tokens (including macro bodies) and counts every identifier matching a parameter's
+/// Rust spelling unless immediately preceded by `::` (path tail), a single `.` (member access,
+/// excluding `..` and `..=`), or `'` (lifetime or label). Local bindings shadowing a parameter's
+/// name (such as `|T|` or `const T`) stay counted.
+pub(crate) fn named_params(
+  def: Def<'_>,
+  names: &Names,
+  synthetic: bool,
+  tokens: TokenStream,
+) -> impl Iterator<Item = u32> {
+  #[derive(Clone, Copy, PartialEq, Eq)]
+  enum Prev {
+    Other,
+    ColonJoint,
+    Colon2,
+    Dot,
+    Dots,
+    Tick,
+  }
+
+  let mut found: BTreeSet<String> = BTreeSet::new();
   let mut stack = vec![tokens];
-  while let Some(tokens) = stack.pop() {
-    for tree in tokens {
+  while let Some(stream) = stack.pop() {
+    let mut prev = Prev::Other;
+    for tree in stream {
       match tree {
-        TokenTree::Group(group) => stack.push(group.stream()),
-        TokenTree::Ident(ident) => {
-          names.insert(ident.unraw().to_string());
+        TokenTree::Group(group) => {
+          prev = Prev::Other;
+          stack.push(group.stream());
         }
-        TokenTree::Punct(_) | TokenTree::Literal(_) => {}
+        TokenTree::Ident(ident) => {
+          if !matches!(prev, Prev::Colon2 | Prev::Dot | Prev::Tick) {
+            found.insert(ident.unraw().to_string());
+          }
+          prev = Prev::Other;
+        }
+        TokenTree::Punct(punct) => {
+          prev = match (prev, punct.as_char(), punct.spacing()) {
+            (Prev::ColonJoint, ':', _) => Prev::Colon2,
+            (_, ':', Spacing::Joint) => Prev::ColonJoint,
+            (Prev::Dot | Prev::Dots, '.', _) | (_, '.', Spacing::Joint) => Prev::Dots,
+            (_, '.', Spacing::Alone) => Prev::Dot,
+            (_, '\'', Spacing::Joint) => Prev::Tick,
+            _ => Prev::Other,
+          };
+        }
+        TokenTree::Literal(_) => {
+          prev = Prev::Other;
+        }
       }
     }
   }
-  def
+  let indices: Vec<u32> = def
     .type_params()
-    .filter(move |param| names.contains(param.name()))
-    .map(|param| param.index())
+    .filter_map(|param| {
+      let rust_name = if synthetic {
+        SafeIdent::as_written(param.name())
+          .ok()
+          .map(|safe| safe.ident().unraw().to_string())
+      } else {
+        names
+          .type_param(def.id(), param.index())
+          .map(|ident| ident.unraw().to_string())
+      }?;
+      found.contains(&rust_name).then_some(param.index())
+    })
+    .collect();
+  indices.into_iter()
 }
 
 /// 1. The bounded parameters, in O(V + E) via a reverse-dependency worklist.

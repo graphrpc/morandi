@@ -37,7 +37,11 @@
 
 use core::fmt;
 
-use syn::{Expr, ExprPath, Ident, Path, Type, parse::Parse};
+use quote::ToTokens;
+use syn::{
+  Attribute, Expr, ExprPath, Ident, Path, Type,
+  parse::{Parse, Parser},
+};
 
 pub use crate::keyword::Bare;
 use crate::keyword::{self, Names};
@@ -132,6 +136,37 @@ pub fn parse<T: Fragment>(text: &str) -> Result<T, Refused> {
     Some(bare) => Err(Refused::Keyword(bare)),
     None => Ok(parsed),
   }
+}
+
+/// Why [`parse_checked`] refused a fragment.
+#[derive(Debug)]
+pub(crate) enum CheckedRefusal {
+  /// Refused by [`parse`]: past [`LIMIT`], invalid syntax, or bare Rust 2024 keyword.
+  Fragment(Refused),
+  /// Contains an identifier or lifetime whose unraw spelling begins with `__Morandi` or `__morandi`.
+  Reserved(String),
+}
+
+/// Parses `text` through [`parse`] and checks every token of the parsed fragment (attributes and
+/// macro bodies included) for the reserved `__Morandi` / `__morandi` prefix.
+pub(crate) fn parse_checked<T: Fragment + ToTokens>(text: &str) -> Result<T, CheckedRefusal> {
+  let parsed = parse::<T>(text).map_err(CheckedRefusal::Fragment)?;
+  if let Some(reserved) = keyword::reserved_tokens(parsed.to_token_stream()) {
+    return Err(CheckedRefusal::Reserved(reserved));
+  }
+  Ok(parsed)
+}
+
+/// Parses outer attributes from `text` (validated at the setter) and checks every token for the
+/// reserved `__Morandi` / `__morandi` prefix.
+pub(crate) fn parse_outer_attrs_checked(text: &str) -> Result<Vec<Attribute>, String> {
+  let parsed = Attribute::parse_outer.parse_str(text).unwrap_or_default();
+  for attr in &parsed {
+    if let Some(reserved) = keyword::reserved_tokens(attr.to_token_stream()) {
+      return Err(reserved);
+    }
+  }
+  Ok(parsed)
 }
 
 #[cfg(test)]

@@ -1,13 +1,10 @@
 //! What a run writes for the resolvers of a schema: the traits, and what the table reads.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use quote::{ToTokens, format_ident, quote};
 use morandi_compiler::graphqlx::{Def, DefId, DefKind, Member, MemberId, TyKind, TypeExprId};
-use syn::{
-  GenericArgument, Ident, Path, PathArguments, Type, ext::IdentExt, visit::Visit,
-  visit_mut::VisitMut,
-};
+use syn::{GenericArgument, Ident, Path, PathArguments, Type, ext::IdentExt};
 use tokora::diagnostic::Location;
 use vitrina_codegen::FieldIdent;
 
@@ -51,13 +48,13 @@ pub(super) fn items(all: &Resolvers, cx: &mut PluginCx<'_, '_>, def: Def<'_>) ->
     DefKind::Interface => cx.value_enum(def.id()).map(|item| {
       let value = item.ident();
       let members = variants(cx, item, def.location());
-      let context = context(&name);
+      let context = has_context_alias(all, cx, def).then(|| context(&name));
       let union = unnamed(quote!(::morandi_resolver::union!(self::#value = #served { #members });));
       quote!(#union #context)
     }),
     DefKind::Union => cx.item(def.id()).map(|item| {
       let members = variants(cx, item, def.location());
-      let context = context(&name);
+      let context = has_context_alias(all, cx, def).then(|| context(&name));
       let union = unnamed(quote!(::morandi_resolver::union!(self::#name = #served { #members });));
       quote!(#union #context)
     }),
@@ -666,7 +663,7 @@ fn object(
     )
   };
   let shared = shared(all.calls);
-  let context = context(name);
+  let context = has_context_alias(all, cx, def).then(|| context(name));
   let object = unnamed(quote!(::morandi_resolver::object!(self::#name = #served);));
   let docs = doc(&[String::from("Its answers, for the table.")]);
   let parent = if is_root {
@@ -737,7 +734,7 @@ fn method(
   let answer = rt.ty().clone();
   check_table_type(cx, field, rt, false);
   let args = cx.arguments(id).map(|item| item.ident().clone());
-  let lends = answered(cx, field).unwrap_or_else(|| quote!(::morandi_resolver::Cx));
+  let lends = context_for(all, cx, field, |def| cx.path_to(def));
 
   let (parent, result) = match way {
     _ if is_root => (None, quote!(#answer)),
@@ -759,26 +756,37 @@ fn method(
     _ => quote!(#head -> #result;),
   };
 
+  let example_root = example_root(cx);
   let owner_path = cx
-    .path_to(field.owner())
+    .path_to_from_root(field.owner(), &example_root)
     .map_or_else(|| quote!(#name), ToTokens::into_token_stream);
   let args_path = args.as_ref().map(|args| {
-    cx.arguments_path(id)
+    cx.arguments_path_from_root(id, &example_root)
       .map_or_else(|| quote!(#args), ToTokens::into_token_stream)
   });
-  let shown_parent = match way {
-    _ if is_root => None,
-    Way::Now => Some(quote!(parent: &#owner_path)),
-    _ => Some(quote!(parents: ::morandi_resolver::Level<'_, #owner_path>)),
+  let shown_lends = context_for(all, cx, field, |def| {
+    cx.path_to_from_root(def, &example_root)
+  });
+  let shown_answer = cx
+    .render_type_from_root(rt, &example_root)
+    .unwrap_or_else(|| answer.clone());
+  let (shown_parent, shown_result) = match way {
+    _ if is_root => (None, quote!(#shown_answer)),
+    Way::Now => (Some(quote!(parent: &#owner_path)), quote!(#shown_answer)),
+    _ => (
+      Some(quote!(parents: ::morandi_resolver::Level<'_, #owner_path>)),
+      quote!(::morandi_resolver::Each<#shown_answer>),
+    ),
   };
   let shown_taken: Vec<_> = shown_parent
     .into_iter()
     .chain(args_path.iter().map(|args| quote!(args: &#args)))
     .collect();
-  let shown_head = quote!(fn #method(&self, #(#shown_taken,)* cx: #lends<'_, Self>));
+  let shown_result = quote!(::core::result::Result<#shown_result, Self::Error>);
+  let shown_head = quote!(fn #method(&self, #(#shown_taken,)* cx: #shown_lends<'_, Self>));
   let shown: syn::ImplItemFn = match way {
-    Way::Later => syn::parse_quote!(async #shown_head -> #result { todo!() }),
-    _ => syn::parse_quote!(#shown_head -> #result { todo!() }),
+    Way::Later => syn::parse_quote!(async #shown_head -> #shown_result { todo!() }),
+    _ => syn::parse_quote!(#shown_head -> #shown_result { todo!() }),
   };
 
   let (takes, given) = match &args {
@@ -850,25 +858,73 @@ fn method(
   })
 }
 
-/// The context of a call that answers `field`, by the type that it answers; `None` for a leaf.
-fn answered(cx: &PluginCx<'_, '_>, field: Member<'_>) -> Option<TokenStream> {
+/// The root module path used to anchor generated items in trait doc examples.
+fn example_root(cx: &PluginCx<'_, '_>) -> Path {
+  cx.tree_root()
+    .cloned()
+    .unwrap_or_else(|| syn::parse_quote!(shop))
+}
+
+/// Whether a `<Name>Cx` context alias exists for `def`: emitted beside `def` in this run or
+/// carried beside `def` by an external crate or tree with this plugin.
+fn has_context_alias(all: &Resolvers, cx: &PluginCx<'_, '_>, def: Def<'_>) -> bool {
+  if !all.reached.contains(&def.id())
+    || def.type_params().next().is_some()
+    || cx.rust_name(def.id()).is_none()
+    || !cx.carries(def.id())
+  {
+    return false;
+  }
+  match def.kind() {
+    DefKind::Object => {
+      all.events != Some(def.id())
+        && !cx.place(def.id()).is_elsewhere()
+        && cx.item(def.id()).is_some()
+    }
+    DefKind::Interface => {
+      if cx.place(def.id()).is_elsewhere() {
+        cx.value_path(def.id()).is_some()
+      } else {
+        cx.value_enum(def.id()).is_some()
+      }
+    }
+    DefKind::Union => cx.place(def.id()).is_elsewhere() || cx.item(def.id()).is_some(),
+    _ => false,
+  }
+}
+
+/// The context type of a call that answers `field`: `<Type>Cx` when [`has_context_alias`] holds
+/// for the named output type, and `::morandi_resolver::Cx` otherwise.
+fn context_for(
+  all: &Resolvers,
+  cx: &PluginCx<'_, '_>,
+  field: Member<'_>,
+  path_to: impl FnOnce(DefId) -> Option<Path>,
+) -> TokenStream {
+  let fallback = || quote!(::morandi_resolver::Cx);
   let model = cx.model();
-  let mut ty = model.type_expr(field.ty()?).ty();
+  let Some(expr) = field.ty() else {
+    return fallback();
+  };
+  let mut ty = model.type_expr(expr).ty();
   loop {
     match model.ty(ty).kind() {
       TyKind::List(item) => ty = item,
       TyKind::Named(named) => {
         let of = model.def(named.def());
-        let has = matches!(
-          of.kind(),
-          DefKind::Object | DefKind::Interface | DefKind::Union
-        );
-        let mut path = has.then(|| cx.path_to(of.id()))??;
-        let last = path.segments.last_mut()?;
+        if !has_context_alias(all, cx, of) {
+          return fallback();
+        }
+        let Some(mut path) = path_to(of.id()) else {
+          return fallback();
+        };
+        let Some(last) = path.segments.last_mut() else {
+          return fallback();
+        };
         last.ident = format_ident!("{}Cx", last.ident);
-        return Some(path.into_token_stream());
+        return path.into_token_stream();
       }
-      _ => return None,
+      _ => return fallback(),
     }
   }
 }
@@ -881,10 +937,25 @@ fn written(
   name: &Ident,
   methods: &[Method],
 ) -> TokenStream {
-  let shown = shorten_examples(cx, owner, methods);
-  let shown: syn::File = syn::parse_quote!(impl #trait_ for Shop { #(#shown)* });
+  let root = example_root(cx);
+  let trait_path = cx
+    .path_in_from_root(owner.module(), trait_.clone(), &root)
+    .map_or_else(|| quote!(#trait_), ToTokens::into_token_stream);
+  let shown: Vec<&syn::ImplItemFn> = methods.iter().map(|method| &method.shown).collect();
+  let shown: syn::File = syn::parse_quote!(impl #trait_path for Shop { #(#shown)* });
+  let root_note = match cx.tree_root() {
+    Some(root) => format!(
+      "Written for a schema included at `{}`; paths written in `@repr` stay as written.",
+      crate::types::compact(&root.to_token_stream().to_string())
+    ),
+    None => String::from(
+      "Written for a schema included as `mod shop`; paths written in `@repr` stay as written.",
+    ),
+  };
   let mut docs = vec![
     format!("Answers the fields of `{name}` that no struct holds."),
+    String::new(),
+    root_note,
     String::new(),
     // As text: a doctest that is ignored would stand in each report of a program's tests.
     String::from("```text"),
@@ -920,187 +991,6 @@ fn written(
 fn doc(lines: &[String]) -> TokenStream {
   let lines = lines.iter().map(|line| docs::attribute(line));
   quote!(#(#lines)*)
-}
-
-/// Canonical stem of a path without generic arguments, used to detect name collisions when
-/// shortening paths in doc examples.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct PathStem {
-  leading_colon: bool,
-  segments: Vec<String>,
-}
-
-impl PathStem {
-  fn of(path: &Path) -> Option<Self> {
-    if path
-      .segments
-      .first()
-      .is_none_or(|first| first.ident == "Self")
-    {
-      return None;
-    }
-    Some(Self {
-      leading_colon: path.leading_colon.is_some(),
-      segments: facts::unraw_segments(path),
-    })
-  }
-
-  fn last(&self) -> &str {
-    self.segments.last().map_or("", String::as_str)
-  }
-
-  fn prefix(&self) -> &[String] {
-    self.segments.split_last().map_or(&[], |(_, prefix)| prefix)
-  }
-
-  /// Whether this path is anchored from the crate or extern-crate root (`::...` or `crate::...`),
-  /// so it remains valid verbatim outside the generated module.
-  fn is_anchored(&self) -> bool {
-    self.leading_colon || self.segments.first().is_some_and(|first| first == "crate")
-  }
-}
-
-#[cfg(test)]
-std::thread_local! {
-  static SHORTEN_STEPS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
-pub(super) fn counted_shorten_steps<R>(run: impl FnOnce() -> R) -> (R, usize) {
-  SHORTEN_STEPS.with(|steps| steps.set(0));
-  let answer = run();
-  (answer, SHORTEN_STEPS.with(core::cell::Cell::get))
-}
-
-#[cfg(test)]
-fn tick_shorten() {
-  SHORTEN_STEPS.with(|steps| steps.set(steps.get() + 1));
-}
-
-/// Shortens paths in the doc examples of `methods` to their last segment where unambiguous,
-/// preserving qualification whenever shortening would merge distinct types (including collisions
-/// with items emitted in `owner`'s module).
-fn shorten_examples(
-  cx: &PluginCx<'_, '_>,
-  owner: Def<'_>,
-  methods: &[Method],
-) -> Vec<syn::ImplItemFn> {
-  let owner_prefix: Option<Vec<String>> = cx
-    .path_to(owner.id())
-    .and_then(|path| PathStem::of(&path))
-    .map(|stem| stem.prefix().to_vec());
-  let mut stems: BTreeMap<String, BTreeSet<PathStem>> = BTreeMap::new();
-
-  struct Collector<'a>(&'a mut BTreeMap<String, BTreeSet<PathStem>>);
-  impl<'ast> Visit<'ast> for Collector<'_> {
-    fn visit_type_path(&mut self, ty: &'ast syn::TypePath) {
-      if ty.qself.is_none() {
-        syn::visit::visit_type_path(self, ty);
-      }
-    }
-
-    fn visit_expr_path(&mut self, expr: &'ast syn::ExprPath) {
-      if expr.qself.is_none() {
-        syn::visit::visit_expr_path(self, expr);
-      }
-    }
-
-    fn visit_path(&mut self, path: &'ast Path) {
-      syn::visit::visit_path(self, path);
-      if let Some(stem) = PathStem::of(path) {
-        self
-          .0
-          .entry(stem.last().to_owned())
-          .or_default()
-          .insert(stem);
-      }
-    }
-  }
-  for method in methods {
-    Collector(&mut stems).visit_signature(&method.shown.sig);
-  }
-
-  // Query the prebuilt per-module index only for last segments appearing in this trait's
-  // signatures so schema items such as `Option` or `Result` keep external paths qualified without
-  // scanning every definition per trait.
-  if let Some(prefix) = &owner_prefix {
-    for (last, found) in &mut stems {
-      #[cfg(test)]
-      tick_shorten();
-      if cx.has_local_item(owner.module(), last) {
-        let mut segments = prefix.clone();
-        segments.push(last.clone());
-        found.insert(PathStem {
-          leading_colon: false,
-          segments,
-        });
-      }
-    }
-  }
-
-  // Precompute `(total_stems, unanchored_stems)` once per last segment so rewriting each path is
-  // O(log K) rather than re-scanning the stem set per occurrence.
-  let counts: BTreeMap<String, (usize, usize)> = stems
-    .into_iter()
-    .map(|(last, found)| {
-      let unanchored = found.iter().filter(|stem| !stem.is_anchored()).count();
-      (last, (found.len(), unanchored))
-    })
-    .collect();
-
-  struct Shortener<'a> {
-    counts: &'a BTreeMap<String, (usize, usize)>,
-    owner_prefix: Option<&'a [String]>,
-  }
-  impl VisitMut for Shortener<'_> {
-    fn visit_type_path_mut(&mut self, ty: &mut syn::TypePath) {
-      if ty.qself.is_none() {
-        syn::visit_mut::visit_type_path_mut(self, ty);
-      }
-    }
-
-    fn visit_expr_path_mut(&mut self, expr: &mut syn::ExprPath) {
-      if expr.qself.is_none() {
-        syn::visit_mut::visit_expr_path_mut(self, expr);
-      }
-    }
-
-    fn visit_path_mut(&mut self, path: &mut Path) {
-      syn::visit_mut::visit_path_mut(self, path);
-      let Some(stem) = PathStem::of(path) else {
-        return;
-      };
-      let Some(&(total, unanchored)) = self.counts.get(stem.last()) else {
-        return;
-      };
-      let can_shorten = total <= 1
-        // When a local schema item collides only with anchored paths (`::...` or `crate::...`),
-        // shorten the local schema item while keeping anchored paths qualified so the example
-        // stays directly copyable under `use shop::*;`.
-        || (!stem.is_anchored()
-          && self
-            .owner_prefix
-            .is_some_and(|prefix| stem.prefix() == prefix)
-          && unanchored == 1);
-      if can_shorten && let Some(last) = path.segments.pop() {
-        path.leading_colon = None;
-        path.segments = core::iter::once(last).collect();
-      }
-    }
-  }
-
-  let mut shortener = Shortener {
-    counts: &counts,
-    owner_prefix: owner_prefix.as_deref(),
-  };
-  methods
-    .iter()
-    .map(|method| {
-      let mut shown = method.shown.clone();
-      shortener.visit_signature_mut(&mut shown.sig);
-      shown
-    })
-    .collect()
 }
 
 // ---- the whole table

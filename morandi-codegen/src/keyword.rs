@@ -9,7 +9,8 @@
 //! not model, a grouped import among it. A bare `gen` there reaches the file, and rustc reports
 //! it there. The check is finite, by syn's model, and no scan of tokens stands in for it.
 
-use syn::{Attribute, Expr, ExprPath, Ident, Lifetime, Path, Type, visit::Visit};
+use proc_macro2::{Spacing, TokenStream, TokenTree};
+use syn::{Attribute, Expr, ExprPath, Ident, Lifetime, Path, Type, ext::IdentExt, visit::Visit};
 
 /// Rust 2024's strict keywords, then its reserved ones: an identifier is spelled as none of them
 /// but raw.
@@ -25,6 +26,12 @@ const KEYWORDS: [&str; 52] = [
 /// where syn accepts it.
 pub(crate) fn unread(word: &str) -> bool {
   KEYWORDS.contains(&word) && syn::parse_str::<Ident>(word).is_ok()
+}
+
+/// Whether `word` (without `r#`) begins with a prefix reserved for generated generic parameters,
+/// lifetimes, and local bindings (`__Morandi` or `__morandi`).
+pub(crate) fn is_reserved_name(word: &str) -> bool {
+  word.starts_with("__Morandi") || word.starts_with("__morandi")
 }
 
 /// A keyword of Rust 2024 that syn reads as an identifier, `gen`, written bare where a parsed tree
@@ -104,6 +111,41 @@ pub(crate) fn bare<T: Names + ?Sized>(node: &T) -> Option<Bare> {
   let mut finder = Finder(None);
   node.walk(&mut finder);
   finder.0
+}
+
+/// The first identifier or lifetime in `tokens` (including inside delimited attribute arguments and
+/// macro bodies) whose unraw name begins with `__Morandi` or `__morandi`.
+pub(crate) fn reserved_tokens(tokens: TokenStream) -> Option<String> {
+  let mut stack = vec![(tokens.into_iter(), false)];
+  while let Some((iter, after_tick)) = stack.last_mut() {
+    let Some(tree) = iter.next() else {
+      stack.pop();
+      continue;
+    };
+    match tree {
+      TokenTree::Group(group) => {
+        *after_tick = false;
+        stack.push((group.stream().into_iter(), false));
+      }
+      TokenTree::Ident(ident) => {
+        if is_reserved_name(&ident.unraw().to_string()) {
+          return Some(if *after_tick {
+            format!("'{ident}")
+          } else {
+            ident.to_string()
+          });
+        }
+        *after_tick = false;
+      }
+      TokenTree::Punct(punct) => {
+        *after_tick = punct.as_char() == '\'' && punct.spacing() == Spacing::Joint;
+      }
+      TokenTree::Literal(_) => {
+        *after_tick = false;
+      }
+    }
+  }
+  None
 }
 
 /// The walk of [`bare`]: syn's own, which visits a macro's path and an attribute's, and reads no

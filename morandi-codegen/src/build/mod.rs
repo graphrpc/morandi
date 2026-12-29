@@ -96,7 +96,8 @@ use std::{
 };
 
 use morandi_compiler::graphqlx::{
-  Analysis, Bound, Diagnostics, Layout, Limits, Options, Package, SourceFile, Tier, analyze,
+  Analysis, Bound, Diagnostics, Layout, Limits, Options, Package, PackageKind, SourceFile,
+  SourceId, Tier, analyze,
 };
 use tokora::diagnostic::{Code, Diagnose, Severity};
 
@@ -115,6 +116,17 @@ pub use graphql::{
 };
 pub use render::render;
 
+/// One downstream's definition file as [`Schema::with_downstreams`] placed it.
+#[derive(Clone, Copy)]
+struct InjectedDownstream<'t> {
+  package: &'t str,
+  file: &'t str,
+  text: &'t str,
+  /// Whether `with_downstreams` placed the file in a dependency package (`BaseForm::Package`)
+  /// rather than the root package (`BaseForm::File`).
+  in_dependency: bool,
+}
+
 /// The packages of one build, with the base added in the generator's own form and names.
 ///
 /// The Package form adds the package named `codegen` (`Flat`, `Alloc`, one file), and makes every
@@ -130,6 +142,7 @@ pub struct Schema<'t, G: Generator + ?Sized> {
   /// How many of `dependencies` were given: they stand first, before the base's package and the
   /// downstreams'.
   given: usize,
+  downstreams: Vec<InjectedDownstream<'t>>,
   plugins: Vec<&'t dyn Plugin>,
 }
 
@@ -166,6 +179,7 @@ impl<'t, G: Generator + ?Sized> Schema<'t, G> {
           root: declaring(root, names.package()),
           dependencies: all,
           given: dependencies.len(),
+          downstreams: Vec::new(),
           plugins: Vec::new(),
         }
       }
@@ -174,6 +188,7 @@ impl<'t, G: Generator + ?Sized> Schema<'t, G> {
         root: stating(adding(root, [SourceFile::new(names.file(), names.text())])),
         dependencies: dependencies.to_vec(),
         given: dependencies.len(),
+        downstreams: Vec::new(),
         plugins: Vec::new(),
       },
     }
@@ -212,14 +227,75 @@ impl<'t, G: Generator + ?Sized> Schema<'t, G> {
               .with_files([file])
               .with_dependencies([base]),
           );
+          self.downstreams.push(InjectedDownstream {
+            package: name,
+            file: downstream.file(),
+            text: downstream.text(),
+            in_dependency: true,
+          });
         }
       }
       BaseForm::File => {
-        let files = supplying.map(|one| SourceFile::new(one.file(), one.text()));
-        self.root = adding(&self.root, files.chain(routes));
+        let mut files = Vec::new();
+        for one in supplying {
+          files.push(SourceFile::new(one.file(), one.text()));
+          self.downstreams.push(InjectedDownstream {
+            package: one.package(),
+            file: one.file(),
+            text: one.text(),
+            in_dependency: false,
+          });
+        }
+        self.root = adding(&self.root, files.into_iter().chain(routes));
       }
     }
     self
+  }
+
+  /// The source in `analysis` that holds the definitions and scalars
+  /// [`with_downstreams`](Self::with_downstreams) placed for `downstream`, or `None` when this
+  /// schema did not place one or `analysis` does not hold that source.
+  pub fn downstream_source(
+    &self,
+    analysis: &Analysis,
+    downstream: &Downstream,
+  ) -> Option<SourceId> {
+    if downstream.text().is_empty() {
+      return None;
+    }
+    let entry = self
+      .downstreams
+      .iter()
+      .find(|entry| core::ptr::eq(entry.text, downstream.text()))
+      .or_else(|| {
+        self.downstreams.iter().find(|entry| {
+          entry.package == downstream.package()
+            && entry.file == downstream.file()
+            && entry.text == downstream.text()
+        })
+      })?;
+    let (model, sources) = (analysis.model(), analysis.sources());
+    let texts = self.bind(analysis);
+    let matches = |source: SourceId| {
+      sources.source(source).path() == entry.file
+        && texts
+          .text(source)
+          .is_some_and(|text| core::ptr::eq(text, entry.text))
+    };
+    if entry.in_dependency {
+      model.packages().into_iter().find_map(|package| {
+        let info = model.package(package);
+        (info.kind() == PackageKind::Dependency && info.name() == entry.package)
+          .then(|| info.sources().into_iter().find(|&source| matches(source)))
+          .flatten()
+      })
+    } else {
+      model
+        .package(model.root_package())
+        .sources()
+        .into_iter()
+        .find(|&source| matches(source))
+    }
   }
 
   /// The same packages, with `plugins` beside the generator in place of those given before.

@@ -1139,6 +1139,7 @@ impl<G: Generator + ?Sized> Visitor for Driver<'_, G> {
     let generics = Generics::build(
       model,
       &outline,
+      &names,
       &rust_attrs,
       &routes,
       &facts,
@@ -1539,7 +1540,7 @@ impl<G: Generator + ?Sized> Visitor for Driver<'_, G> {
     let plugged = !self.plugins.is_empty();
     let layouts = (sound && (plugged || self.recorded)).then(|| {
       let cx = GenCx::new(cx, tables, options, None, &self.reports);
-      Layouts::build(&cx, &filed)
+      Layouts::build(&cx, &filed, self.plan.and_then(Plan::root))
     });
     let added = layouts
       .as_ref()

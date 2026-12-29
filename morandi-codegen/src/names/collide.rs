@@ -170,5 +170,19 @@ pub(crate) fn no_identifier(
   );
 }
 
+/// Reports a Rust identifier beginning with the reserved `__Morandi` / `__morandi` prefix as
+/// `morandi::codegen::invalid-rust-type`.
+pub(crate) fn reserved_identifier(cx: &mut Cx<'_>, ident: &Ident, at: Location) {
+  let kind = DiagnosticKind::InvalidRustType;
+  cx.report(
+    Diagnostic::builder(kind.code(), at)
+      .severity(kind.severity())
+      .message(format!(
+        "Rust name `{ident}` begins with the reserved `__Morandi` / `__morandi` prefix"
+      ))
+      .build(),
+  );
+}
+
 #[cfg(test)]
 mod tests;

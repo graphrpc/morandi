@@ -11,7 +11,7 @@ use quote::ToTokens;
 use morandi_compiler::graphqlx::{Collection, Cx, DefId, Diagnostic, Tier};
 use syn::{
   Attribute, ExprPath, GenericArgument, Ident, Path, PathArguments, PathSegment, ReturnType, Type,
-  TypePath, ext::IdentExt, parse::Parser, parse_quote,
+  TypePath, ext::IdentExt, parse_quote,
 };
 use tokora::diagnostic::Location;
 use vitrina_codegen::PinnedView;
@@ -20,8 +20,8 @@ use crate::{
   CodegenOptions, DiagnosticKind, Plan,
   base::RustAttrs,
   externs::{unsteady_expr, unsteady_type},
+  fragment::{self, CheckedRefusal, Fragment},
   held::Spelling,
-  options::reparse,
   outline::{Outline, package_of},
   rust_type::{MapKind, SetKind},
   tree::{Heap, Tree, package_source},
@@ -1000,22 +1000,31 @@ impl Facts {
     let model = cx.model();
     let at = package_source(model, model.root_package());
     for said in options.type_facts() {
-      let key = match said.args {
-        None => canonical(&reparse::<Type>(&said.ty)),
-        Some(args) => canonical_path(&reparse::<Path>(&said.ty), args),
+      let Some(key) = (match said.args {
+        None => parse_api_fragment::<Type>(cx, at, &said.ty).map(|ty| canonical(&ty)),
+        Some(args) => {
+          parse_api_fragment::<Path>(cx, at, &said.ty).map(|path| canonical_path(&path, args))
+        }
+      }) else {
+        continue;
       };
       let mut facts = Vec::new();
-      if let Some((view, via, is_const)) = &said.view {
-        let view = spell_type(reparse(view), &[], tree);
-        let via = spell_expr_path(reparse(via), &[], tree);
+      if let Some((view, via, is_const)) = &said.view
+        && let Some(view) = parse_api_fragment::<Type>(cx, at, view)
+        && let Some(via) = parse_api_fragment::<ExprPath>(cx, at, via)
+      {
+        let view = spell_type(view, &[], tree);
+        let via = spell_expr_path(via, &[], tree);
         self.lack(&key, view.missing.or(via.missing));
         facts.push(Fact::View(PinnedView::new(view.what, via.what), *is_const));
       }
       if said.copy {
         facts.push(Fact::Copy);
       }
-      if let Some((literal, is_const)) = &said.literal {
-        let literal = spell_expr_path(reparse(literal), &[], tree);
+      if let Some((literal, is_const)) = &said.literal
+        && let Some(literal) = parse_api_fragment::<ExprPath>(cx, at, literal)
+      {
+        let literal = spell_expr_path(literal, &[], tree);
         self.lack(&key, literal.missing);
         facts.push(Fact::Literal(literal.what, *is_const));
       }
@@ -1034,8 +1043,20 @@ impl Facts {
         self.state(cx, ledger, &key, &said.ty, stated, at);
       }
       for text in &said.field_attrs {
-        // The setter parsed it.
-        let parsed = Attribute::parse_outer.parse_str(text).unwrap_or_default();
+        let parsed = match fragment::parse_outer_attrs_checked(text) {
+          Ok(parsed) => parsed,
+          Err(reserved) => {
+            cx.report(refused(
+              DiagnosticKind::InvalidRustType,
+              at,
+              format!(
+                "`TypeFacts` field attribute names `{reserved}`, which begins with the reserved \
+                 `__Morandi` / `__morandi` prefix"
+              ),
+            ));
+            continue;
+          }
+        };
         let info = self.entries.entry(key.clone()).or_default();
         for attr in parsed {
           if !info.field_attrs.contains(&attr) {
@@ -1091,6 +1112,33 @@ impl Facts {
       return Some(info);
     }
     outer_canonical_path(ty).and_then(|key| self.entries.get(&key))
+  }
+}
+
+/// Parses a [`TypeFacts`](crate::TypeFacts) string (already syntax-checked at its setter) through
+/// [`fragment::parse_checked`], reporting `morandi::codegen::invalid-rust-type` when any token uses
+/// the reserved `__Morandi` / `__morandi` prefix.
+fn parse_api_fragment<T: Fragment + ToTokens>(
+  cx: &mut Cx<'_>,
+  at: Location,
+  text: &str,
+) -> Option<T> {
+  match fragment::parse_checked::<T>(text) {
+    Ok(parsed) => Some(parsed),
+    Err(CheckedRefusal::Reserved(reserved)) => {
+      cx.report(refused(
+        DiagnosticKind::InvalidRustType,
+        at,
+        format!(
+          "`TypeFacts` names `{reserved}`, which begins with the reserved `__Morandi` / `__morandi` \
+           prefix"
+        ),
+      ));
+      None
+    }
+    Err(CheckedRefusal::Fragment(_)) => {
+      unreachable!("`TypeFacts` setters already validated `{text}` with `fragment::parse`")
+    }
   }
 }
 

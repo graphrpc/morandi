@@ -37,12 +37,23 @@ pub(crate) struct Render<'a> {
 impl Render<'_> {
   /// `recipe`'s type; `None` when a name or a path is missing, which the mapping reported.
   pub(crate) fn ty(&self, recipe: &Lower) -> Option<Type> {
+    self.ty_at(recipe, None)
+  }
+
+  /// `recipe`'s type with generated items spelled from `root` (the module including the tree),
+  /// keeping user-written routed types verbatim.
+  #[cfg(feature = "resolver")]
+  pub(crate) fn ty_from_root(&self, recipe: &Lower, root: &Path) -> Option<Type> {
+    self.ty_at(recipe, Some(root))
+  }
+
+  fn ty_at(&self, recipe: &Lower, root: Option<&Path>) -> Option<Type> {
     #[cfg(test)]
     crate::steps::tick();
-    if let Some((path, args)) = self.applied(recipe) {
+    if let Some((path, args)) = self.applied_at(recipe, root) {
       let args = args
         .into_iter()
-        .map(|arg| self.ty(arg))
+        .map(|arg| self.ty_at(arg, root))
         .collect::<Option<Vec<Type>>>()?;
       return Some(Type::Path(TypePath {
         attrs: Vec::new(),
@@ -85,7 +96,7 @@ impl Render<'_> {
         Target::Beside { .. } => Type::Path(TypePath {
           attrs: Vec::new(),
           qself: None,
-          path: self.routed(route)?,
+          path: self.routed_at(route, root)?,
         }),
         Target::Path(_) => return None,
       },
@@ -103,6 +114,14 @@ impl Render<'_> {
   /// The path `recipe` applies to arguments, and the arguments; `None` for a recipe that is no
   /// path of the base's or a generic route's, and when the path is missing.
   pub(crate) fn applied<'l>(&self, recipe: &'l Lower) -> Option<(Path, Vec<&'l Lower>)> {
+    self.applied_at(recipe, None)
+  }
+
+  fn applied_at<'l>(
+    &self,
+    recipe: &'l Lower,
+    root: Option<&Path>,
+  ) -> Option<(Path, Vec<&'l Lower>)> {
     let heap = |heap: Heap| self.tree.heap(heap);
     Some(match recipe {
       Lower::Option(inner) => (parse_quote!(::core::option::Option), vec![inner.as_ref()]),
@@ -127,16 +146,17 @@ impl Render<'_> {
         vec![member.as_ref()],
       ),
       Lower::Leaf(Leaf::Generated { def, args }) => (
-        self.tree.path_to(self.model, self.from, *def)?,
+        self.path_to_at(*def, root)?,
         args.iter().map(Rc::as_ref).collect(),
       ),
       // The enum is not generic: it is of one instantiation.
       Lower::Leaf(Leaf::Interface { def, instance, .. }) => {
-        (self.value(*def, (*instance)?)?, Vec::new())
+        (self.value_at(*def, (*instance)?, root)?, Vec::new())
       }
-      Lower::Leaf(Leaf::ExternGeneric { route, args, .. }) => {
-        (self.routed(route)?, args.iter().map(Rc::as_ref).collect())
-      }
+      Lower::Leaf(Leaf::ExternGeneric { route, args, .. }) => (
+        self.routed_at(route, root)?,
+        args.iter().map(Rc::as_ref).collect(),
+      ),
       Lower::Leaf(_) => return None,
     })
   }
@@ -159,18 +179,38 @@ impl Render<'_> {
 
   /// The path to the value enum of the instance `at` of the interface `def`, or `None` when it has none.
   pub(crate) fn value(&self, def: DefId, at: u32) -> Option<Path> {
+    self.value_at(def, at, None)
+  }
+
+  fn value_at(&self, def: DefId, at: u32, root: Option<&Path>) -> Option<Path> {
     let elsewhere = self.tree.value_elsewhere(def).cloned();
-    elsewhere.or_else(|| self.beside(def, self.names.value(def, at)?))
+    elsewhere.or_else(|| self.beside_at(def, self.names.value(def, at)?, root))
   }
 
   /// The path to the interface `def`'s extension trait, or `None` when it has none.
   pub(crate) fn ext(&self, def: DefId) -> Option<Path> {
-    self.beside(def, self.names.ext(def)?)
+    self.beside_at(def, self.names.ext(def)?, None)
+  }
+
+  fn path_to_at(&self, def: DefId, root: Option<&Path>) -> Option<Path> {
+    #[cfg(feature = "resolver")]
+    if let Some(root) = root {
+      return self.tree.path_to_from_root(self.model, root, def);
+    }
+    let _ = root;
+    self.tree.path_to(self.model, self.from, def)
   }
 
   /// The path to `name` in `def`'s module.
-  fn beside(&self, def: DefId, name: &Ident) -> Option<Path> {
+  fn beside_at(&self, def: DefId, name: &Ident, root: Option<&Path>) -> Option<Path> {
     let module = self.model.def(def).module();
+    #[cfg(feature = "resolver")]
+    if let Some(root) = root {
+      return self
+        .tree
+        .path_in_from_root(self.model, root, module, name.clone());
+    }
+    let _ = root;
     self
       .tree
       .path_in(self.model, self.from, module, name.clone())
@@ -178,10 +218,14 @@ impl Render<'_> {
 
   /// The path `route` names, with no arguments; `None` for a whole type.
   pub(crate) fn routed(&self, route: &Route) -> Option<Path> {
+    self.routed_at(route, None)
+  }
+
+  fn routed_at(&self, route: &Route, root: Option<&Path>) -> Option<Path> {
     match route.target() {
       Target::Type(_) => None,
       Target::Path(path) => Some(path.clone()),
-      Target::Beside { def, name, .. } => self.beside(*def, name),
+      Target::Beside { def, name, .. } => self.beside_at(*def, name, root),
     }
   }
 }

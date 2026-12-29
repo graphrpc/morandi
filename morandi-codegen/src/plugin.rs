@@ -1,6 +1,8 @@
 //! Plugins: generators that add items beside the layout owner's, and what they are handed.
 
 #[cfg(feature = "resolver")]
+use core::cell::OnceCell;
+#[cfg(feature = "resolver")]
 use std::collections::BTreeSet;
 use std::{borrow::Cow, collections::BTreeMap, rc::Rc};
 
@@ -452,13 +454,103 @@ impl<'w, 'a> PluginCx<'w, 'a> {
   }
 
   /// Whether `module` contains an emitted item or child module named `name` (without `r#`).
+  ///
+  /// The per-module sets are gathered once on the first query.
   #[cfg(feature = "resolver")]
   pub(crate) fn has_local_item(&self, module: ModuleId, name: &str) -> bool {
-    self
-      .layouts
-      .module_items
+    let by_module = self.layouts.local_items.get_or_init(|| {
+      let model = self.model();
+      let names = self.tables.names();
+      let tree = self.tables.tree();
+      let mut by_module: BTreeMap<ModuleId, BTreeSet<String>> = BTreeMap::new();
+      for parent in model.modules() {
+        for &child in model.module(parent).children() {
+          if let Some(ident) = tree.module_name(child) {
+            by_module
+              .entry(parent)
+              .or_default()
+              .insert(ident.unraw().to_string());
+          }
+        }
+      }
+      for def in model.defs() {
+        #[cfg(test)]
+        crate::steps::tick();
+        if let Some(ident) = tree.item_name(def) {
+          by_module
+            .entry(model.def(def).module())
+            .or_default()
+            .insert(ident.unraw().to_string());
+        }
+      }
+      for ((def, _), ident) in names.values() {
+        by_module
+          .entry(model.def(def).module())
+          .or_default()
+          .insert(ident.unraw().to_string());
+      }
+      for (field, ident) in names.all_arguments() {
+        by_module
+          .entry(model.def(model.member(field).owner()).module())
+          .or_default()
+          .insert(ident.unraw().to_string());
+      }
+      by_module
+    });
+    by_module
       .get(&module)
-      .is_some_and(|names| names.contains(name))
+      .is_some_and(|local| local.contains(name))
+  }
+
+  /// Where the run's plan places this tree's root module (`Plan::at`), when set.
+  #[cfg(feature = "resolver")]
+  pub(crate) fn tree_root(&self) -> Option<&'w Path> {
+    self.layouts.tree_root.as_ref()
+  }
+
+  /// The path from `root` to `def`'s item; an item elsewhere keeps its own absolute path.
+  #[cfg(feature = "resolver")]
+  pub(crate) fn path_to_from_root(&self, def: DefId, root: &Path) -> Option<Path> {
+    self
+      .tables
+      .tree()
+      .path_to_from_root(self.model(), root, def)
+  }
+
+  /// The path from `root` to the item `name` of `module`.
+  #[cfg(feature = "resolver")]
+  pub(crate) fn path_in_from_root(
+    &self,
+    module: ModuleId,
+    name: Ident,
+    root: &Path,
+  ) -> Option<Path> {
+    self
+      .tables
+      .tree()
+      .path_in_from_root(self.model(), root, module, name)
+  }
+
+  /// The path from `root` to the struct of `field`'s arguments.
+  #[cfg(feature = "resolver")]
+  pub(crate) fn arguments_path_from_root(&self, field: MemberId, root: &Path) -> Option<Path> {
+    let name = self.tables.names().arguments(field)?.clone();
+    let owner = self.model().member(field).owner();
+    let module = self.model().def(owner).module();
+    self
+      .tables
+      .tree()
+      .path_in_from_root(self.model(), root, module, name)
+  }
+
+  /// Spells `rt` with generated items anchored at `root`, keeping user-written routed types and
+  /// opaque hook types verbatim.
+  #[cfg(feature = "resolver")]
+  pub(crate) fn render_type_from_root(&self, rt: &RustType, root: &Path) -> Option<Type> {
+    if rt.is_opaque() {
+      return Some(rt.ty().clone());
+    }
+    self.cx.render().ty_from_root(rt.lower(), root)
   }
 }
 
@@ -655,9 +747,12 @@ pub(crate) struct Layouts<'w> {
   values: BTreeMap<(DefId, u32), Layout<'w>>,
   /// The struct of each field's arguments.
   arguments: BTreeMap<MemberId, Layout<'w>>,
-  /// Emitted item and child-module names per module, built once per run.
+  /// Where `Plan::at` places this tree's root module, when set.
   #[cfg(feature = "resolver")]
-  module_items: BTreeMap<ModuleId, BTreeSet<String>>,
+  tree_root: Option<Path>,
+  /// Local item and child-module names (without `r#`) per module, populated lazily on first query.
+  #[cfg(feature = "resolver")]
+  local_items: OnceCell<BTreeMap<ModuleId, BTreeSet<String>>>,
 }
 
 /// One item, and the member each of its fields or variants came from, in order.
@@ -678,7 +773,9 @@ struct Held {
 
 impl<'w> Layouts<'w> {
   /// Reads `filed`, the items of the layout owner's hooks for each definition, by its id.
-  pub(crate) fn build(cx: &GenCx<'_, '_>, filed: &'w [Vec<Item>]) -> Self {
+  pub(crate) fn build(cx: &GenCx<'_, '_>, filed: &'w [Vec<Item>], tree_root: Option<&str>) -> Self {
+    #[cfg(not(feature = "resolver"))]
+    let _ = tree_root;
     let (model, tables) = (cx.model(), cx.tables());
     let (mut by_def, mut values) = (BTreeMap::new(), BTreeMap::new());
     let mut arguments = BTreeMap::new();
@@ -749,7 +846,9 @@ impl<'w> Layouts<'w> {
       values,
       arguments,
       #[cfg(feature = "resolver")]
-      module_items: tables.tree().module_item_names(model, tables.names()),
+      tree_root: tree_root.map(crate::options::reparse),
+      #[cfg(feature = "resolver")]
+      local_items: OnceCell::new(),
     }
   }
 

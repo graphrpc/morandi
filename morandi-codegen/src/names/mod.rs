@@ -10,13 +10,14 @@ use morandi_compiler::graphqlx::{
   TypeExprKind, graphql_scalar, instance_name, written_scalar,
 };
 use syn::{Ident, ext::IdentExt};
+use tokora::diagnostic::Location;
 
 use crate::{
   CodegenOptions, DiagnosticKind, VariantOf, WrittenDef,
   base::{Place, RustAttrs},
   interfaces::{Interfaces, marked::numbered},
   outline::{Outline, Whose},
-  safe_ident::SafeIdent,
+  safe_ident::{BadIdent, SafeIdent},
   tree,
   walk::{Disposition, Kind},
 };
@@ -45,7 +46,7 @@ pub(crate) fn scalar_name(name: &'static str) -> &'static str {
   )
 )]
 pub(crate) fn snake(name: &str) -> Option<Ident> {
-  SafeIdent::snake_case(name).map(SafeIdent::into_ident)
+  SafeIdent::snake_case(name).ok().map(SafeIdent::into_ident)
 }
 
 /// `name` in UpperCamelCase, spelled as a Rust 2024 identifier, or `None` when it becomes none.
@@ -57,7 +58,9 @@ pub(crate) fn snake(name: &str) -> Option<Ident> {
   )
 )]
 pub(crate) fn upper_camel(name: &str) -> Option<Ident> {
-  SafeIdent::upper_camel_case(name).map(SafeIdent::into_ident)
+  SafeIdent::upper_camel_case(name)
+    .ok()
+    .map(SafeIdent::into_ident)
 }
 
 /// `name` as written, spelled as a Rust 2024 identifier, or `None` when it becomes none.
@@ -69,7 +72,7 @@ pub(crate) fn upper_camel(name: &str) -> Option<Ident> {
   )
 )]
 pub(crate) fn as_written(name: &str) -> Option<Ident> {
-  SafeIdent::as_written(name).map(SafeIdent::into_ident)
+  SafeIdent::as_written(name).ok().map(SafeIdent::into_ident)
 }
 
 /// Whether `name` (already stripped of any `r#` prefix) satisfies rustc's `non_camel_case_types`
@@ -162,7 +165,18 @@ impl Names {
     let model = cx.model();
 
     let mut root_scope = Scope::new();
-    root_scope.reserve_scope_marker(&options.scope());
+    let scope_ident = options.scope();
+    let scope_text = scope_ident.to_string();
+    if let Some(safe) = accept(
+      cx,
+      SafeIdent::from_override(&scope_text, scope_ident),
+      &scope_text,
+      "scope marker",
+      tree::package_source(model, model.root_package()),
+      HELP_MODULE,
+    ) {
+      root_scope.reserve_scope_marker(safe.ident());
+    }
     let mut module_scopes: BTreeMap<ModuleId, Scope> = BTreeMap::new();
 
     let mut packages: Vec<Option<SafeIdent>> = vec![None; model.packages().len() as usize];
@@ -189,8 +203,7 @@ impl Names {
       let at = module
         .location()
         .unwrap_or_else(|| tree::package_source(model, pkg_id));
-      let Some(safe) = SafeIdent::snake_case(raw) else {
-        collide::no_identifier(cx, raw, what, at, HELP_MODULE);
+      let Some(safe) = accept(cx, SafeIdent::snake_case(raw), raw, what, at, HELP_MODULE) else {
         modules.push(None);
         continue;
       };
@@ -235,7 +248,8 @@ impl Names {
       // An impl for its Rust type is all that names a parameter of one that this run writes no item for.
       if elsewhere {
         for param in model.def(id).type_params() {
-          let name = SafeIdent::from_override(param.name(), numbered(param.index()));
+          let name = SafeIdent::from_override(param.name(), numbered(param.index()))
+            .expect("numbered type parameter is never reserved");
           type_params.insert((id, param.index()), name);
         }
       }
@@ -253,15 +267,12 @@ impl Names {
         HELP_ESCAPE
       };
       let def_name = match rust_attrs.name(Place::Def(id)) {
-        Some(override_ident) => Some(SafeIdent::from_override(def.name(), override_ident.clone())),
+        Some(override_ident) => SafeIdent::from_override(def.name(), override_ident.clone()),
         None => SafeIdent::as_written(def.name()),
       };
       if elsewhere {
-        match def_name {
-          None => collide::no_identifier(cx, def.name(), "definition", def.location(), help),
-          Some(safe) => {
-            defs.insert(id, safe);
-          }
+        if let Some(safe) = accept(cx, def_name, def.name(), "definition", def.location(), help) {
+          defs.insert(id, safe);
         }
         // A default names an enum's value. Nothing here names a field.
         if kind == Kind::Enum {
@@ -273,8 +284,19 @@ impl Names {
           // One that another run wrote has the names that it gave them.
           for member in outline.found(id).map_or(&[][..], WrittenDef::members) {
             if let Some(name) = member.name() {
-              let safe = SafeIdent::from_override(model.member(member.id()).name(), name);
-              variants.insert(member.id(), safe);
+              let raw_name = model.member(member.id()).name();
+              if let Some(safe) = accept(
+                cx,
+                SafeIdent::from_override(raw_name, name),
+                raw_name,
+                "enum value",
+                model.member(member.id()).location(),
+                HELP_ESCAPE,
+              ) {
+                variants.insert(member.id(), safe);
+              } else {
+                variants.remove(&member.id());
+              }
             } else {
               variants.remove(&member.id());
             }
@@ -282,22 +304,19 @@ impl Names {
         }
         continue;
       }
-      match def_name {
-        None => collide::no_identifier(cx, def.name(), "definition", def.location(), help),
-        Some(safe) => {
-          let scope = module_scopes.entry(def.module()).or_default();
-          if scope.claim(
-            cx,
-            &safe,
-            format!("the definition `{}`", safe.original()),
-            def.location(),
-            help,
-          ) {
-            if !is_camel_case(&safe.ident().unraw().to_string()) {
-              camel_allows.insert(id);
-            }
-            defs.insert(id, safe);
+      if let Some(safe) = accept(cx, def_name, def.name(), "definition", def.location(), help) {
+        let scope = module_scopes.entry(def.module()).or_default();
+        if scope.claim(
+          cx,
+          &safe,
+          format!("the definition `{}`", safe.original()),
+          def.location(),
+          help,
+        ) {
+          if !is_camel_case(&safe.ident().unraw().to_string()) {
+            camel_allows.insert(id);
           }
+          defs.insert(id, safe);
         }
       }
 
@@ -405,14 +424,14 @@ impl Names {
           }
         }
         for param in def.type_params() {
-          let Some(safe) = SafeIdent::as_written(param.name()) else {
-            collide::no_identifier(
-              cx,
-              param.name(),
-              "type parameter",
-              param.location(),
-              HELP_PARAM,
-            );
+          let Some(safe) = accept(
+            cx,
+            SafeIdent::as_written(param.name()),
+            param.name(),
+            "type parameter",
+            param.location(),
+            HELP_PARAM,
+          ) else {
             continue;
           };
           if param_scope.claim(
@@ -473,7 +492,7 @@ impl Names {
     let model = cx.model();
     let suffixes = options.interfaces();
     if interfaces.any()
-      && let Some(typename) = SafeIdent::as_written(TYPENAME)
+      && let Ok(typename) = SafeIdent::as_written(TYPENAME)
     {
       scopes.root.claim(
         cx,
@@ -490,7 +509,15 @@ impl Names {
       let def = model.def(id);
       let scope = scopes.modules.entry(def.module()).or_default();
       let mut claim = |cx: &mut Cx<'_>, base: &str, suffix: &str, what: String| {
-        let safe = SafeIdent::as_written(&format!("{base}{suffix}"))?;
+        let joined = format!("{base}{suffix}");
+        let safe = accept(
+          cx,
+          SafeIdent::as_written(&joined),
+          &joined,
+          &what,
+          def.location(),
+          HELP_DERIVED,
+        )?;
         scope
           .claim(cx, &safe, what, def.location(), HELP_DERIVED)
           .then(|| safe.into_ident())
@@ -511,7 +538,7 @@ impl Names {
           .get(&id)
           .map(|own| own.ident().unraw().to_string());
         let name = own.unwrap_or_else(|| String::from(model.def(id).name()));
-        camel(&name).map_or(name, |name| name.ident().unraw().to_string())
+        camel_text(&name).unwrap_or(name)
       };
       for (at, instance) in interfaces.enums(id) {
         #[cfg(test)]
@@ -533,9 +560,9 @@ impl Names {
           .iter()
           .map(|&(object, entry)| {
             let name = self.defs.get(&object)?.ident().unraw().to_string();
-            let safe = camel(&name)?;
-            let what = format!("the variant `{name}`");
             let at = model.type_expr(entry).location();
+            let safe = accept(cx, camel(&name), &name, "variant", at, HELP_ESCAPE)?;
+            let what = format!("the variant `{name}`");
             variants
               .claim(cx, &safe, what, at, HELP_ESCAPE)
               .then(|| safe.into_ident())
@@ -551,12 +578,20 @@ impl Names {
       let Some(name) = self.def(id).map(|name| name.unraw().to_string()) else {
         continue;
       };
-      let Some(safe) = SafeIdent::as_written(&format!("Parse{name}Error")) else {
+      let def = model.def(id);
+      let joined = format!("Parse{name}Error");
+      let what = format!("the parse error of `{}`", def.name());
+      let Some(safe) = accept(
+        cx,
+        SafeIdent::as_written(&joined),
+        &joined,
+        &what,
+        def.location(),
+        HELP_PARSE_ERROR,
+      ) else {
         continue;
       };
-      let def = model.def(id);
       let scope = scopes.modules.entry(def.module()).or_default();
-      let what = format!("the parse error of `{}`", def.name());
       if scope.claim(cx, &safe, what, def.location(), HELP_PARSE_ERROR) {
         self.parse_errors.insert(id, safe.into_ident());
       }
@@ -596,12 +631,20 @@ impl Names {
           || String::from(member.name()),
           |name| name.unraw().to_string(),
         );
-        let own = camel(&own).map_or(own, |name| name.ident().unraw().to_string());
-        let Some(safe) = SafeIdent::as_written(&format!("{name}{own}{suffix}")) else {
-          continue;
-        };
+        let own = camel_text(&own).unwrap_or(own);
+        let joined = format!("{name}{own}{suffix}");
         let whose = Whose::Arguments(field).shown(model);
         let what = format!("the arguments of `{whose}`");
+        let Some(safe) = accept(
+          cx,
+          SafeIdent::as_written(&joined),
+          &joined,
+          &what,
+          member.location(),
+          HELP_ARGUMENTS,
+        ) else {
+          continue;
+        };
         if scope.claim(cx, &safe, what, member.location(), HELP_ARGUMENTS) {
           let ident = safe.into_ident();
           self
@@ -758,11 +801,24 @@ fn name_constants(
       continue;
     }
     let (def, at) = (model.def(id), model.def(id).location());
-    let (Some(item), Some(function)) = (
+    let Some(item) = accept(
+      cx,
       SafeIdent::shouty_snake_case(def.name()),
-      SafeIdent::snake_case(def.name()),
+      def.name(),
+      "constant",
+      at,
+      HELP_CONSTANT,
     ) else {
-      collide::no_identifier(cx, def.name(), "constant", at, HELP_CONSTANT);
+      continue;
+    };
+    let Some(function) = accept(
+      cx,
+      SafeIdent::snake_case(def.name()),
+      def.name(),
+      "constant",
+      at,
+      HELP_CONSTANT,
+    ) else {
       continue;
     };
     // Of a name with no letter, `_1`, the two are one, and the function alone has it.
@@ -821,13 +877,46 @@ fn name_constants(
   out
 }
 
+/// Accepts `made` from [`SafeIdent`], reporting `no_identifier` or `reserved_identifier` when it
+/// was refused.
+fn accept(
+  cx: &mut Cx<'_>,
+  made: Result<SafeIdent, BadIdent>,
+  original: &str,
+  what: &str,
+  at: Location,
+  help: &'static str,
+) -> Option<SafeIdent> {
+  match made {
+    Ok(safe) => Some(safe),
+    Err(BadIdent::Unspellable) => {
+      collide::no_identifier(cx, original, what, at, help);
+      None
+    }
+    Err(BadIdent::Reserved(ident)) => {
+      collide::reserved_identifier(cx, &ident, at);
+      None
+    }
+  }
+}
+
 /// `name`, already stripped of any `r#`, as a variant: as it is when that is UpperCamelCase, and
 /// else converted.
-fn camel(name: &str) -> Option<SafeIdent> {
+fn camel(name: &str) -> Result<SafeIdent, BadIdent> {
   if is_camel_case(name) {
     SafeIdent::as_written(name)
   } else {
     SafeIdent::upper_camel_case(name)
+  }
+}
+
+/// The unraw Rust spelling of `name` as a variant part, preserving a reserved part's spelling so
+/// the final joined identifier is judged through [`SafeIdent`].
+fn camel_text(name: &str) -> Option<String> {
+  match camel(name) {
+    Ok(safe) => Some(safe.ident().unraw().to_string()),
+    Err(BadIdent::Reserved(ident)) => Some(ident.unraw().to_string()),
+    Err(BadIdent::Unspellable) => None,
   }
 }
 
@@ -852,7 +941,17 @@ fn name_union_members(
         if let Some(VariantOf::Member(member)) = variant.of() {
           let name = variant.name();
           let written = name.unraw().to_string();
-          out.insert(member, SafeIdent::from_override(&written, name));
+          let at = model.type_expr(member).location();
+          if let Some(safe) = accept(
+            cx,
+            SafeIdent::from_override(&written, name),
+            &written,
+            "member",
+            at,
+            HELP_ESCAPE,
+          ) {
+            out.insert(member, safe);
+          }
         }
       }
       continue;
@@ -862,11 +961,16 @@ fn name_union_members(
       let Ok(name) = member_name(model, defs, member) else {
         continue;
       };
-      if let Some(safe) = SafeIdent::as_written(&name) {
+      let at = model.type_expr(member).location();
+      if let Some(safe) = accept(
+        cx,
+        SafeIdent::as_written(&name),
+        &name,
+        "member",
+        at,
+        HELP_ESCAPE,
+      ) {
         out.insert(member, safe);
-      } else {
-        let at = model.type_expr(member).location();
-        collide::no_identifier(cx, &name, "member", at, HELP_ESCAPE);
       }
     }
   }
@@ -910,8 +1014,8 @@ fn member_name(
     let own = own.map(|own| own.ident().unraw().to_string());
     // One of GraphQL's own scalars is named by its type, as its key is.
     let scalar = written_scalar(model, part).map(scalar_name);
-    let part_name = camel(scalar.or(own.as_deref()).unwrap_or(written)).ok_or(id)?;
-    name.push_str(&part_name.ident().unraw().to_string());
+    let part_name = camel_text(scalar.or(own.as_deref()).unwrap_or(written)).ok_or(id)?;
+    name.push_str(&part_name);
     stack.extend(part.written_args().iter().rev().copied().map(Some));
   }
   Ok(name)
@@ -961,15 +1065,18 @@ fn name_fields(
   }
   for &id in ids {
     let member = model.member(id);
-    let safe = match rust_attrs.name(Place::Member(id)) {
-      Some(override_ident) => Some(SafeIdent::from_override(
-        member.name(),
-        override_ident.clone(),
-      )),
+    let made = match rust_attrs.name(Place::Member(id)) {
+      Some(override_ident) => SafeIdent::from_override(member.name(), override_ident.clone()),
       None => SafeIdent::snake_case(member.name()),
     };
-    let Some(safe) = safe else {
-      collide::no_identifier(cx, member.name(), what, member.location(), HELP_ESCAPE);
+    let Some(safe) = accept(
+      cx,
+      made,
+      member.name(),
+      what,
+      member.location(),
+      HELP_ESCAPE,
+    ) else {
       continue;
     };
     if scope.claim(
@@ -994,17 +1101,18 @@ fn variant_name(
   what: &str,
 ) -> Option<SafeIdent> {
   let member = model.member(id);
-  let safe = match rust_attrs.name(Place::Member(id)) {
-    Some(override_ident) => Some(SafeIdent::from_override(
-      member.name(),
-      override_ident.clone(),
-    )),
+  let made = match rust_attrs.name(Place::Member(id)) {
+    Some(override_ident) => SafeIdent::from_override(member.name(), override_ident.clone()),
     None => SafeIdent::upper_camel_case(member.name()),
   };
-  if safe.is_none() {
-    collide::no_identifier(cx, member.name(), what, member.location(), HELP_ESCAPE);
-  }
-  safe
+  accept(
+    cx,
+    made,
+    member.name(),
+    what,
+    member.location(),
+    HELP_ESCAPE,
+  )
 }
 
 /// Names every variant in `ids` in UpperCamelCase (or its `@rust(name:)` escape), checking

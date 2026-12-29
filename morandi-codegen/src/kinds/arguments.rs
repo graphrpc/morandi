@@ -14,7 +14,7 @@ use crate::{
   docs::of_arguments,
   fragment::LIMIT,
   kinds::object::{named_struct, with_members},
-  names::is_camel_case,
+  names::{Names, is_camel_case},
   outline::Whose,
   types::{generics::named_params, position_repr},
 };
@@ -48,10 +48,11 @@ pub(crate) fn refused(
   owner: Def<'_>,
   field: Member<'_>,
 ) -> BTreeSet<MemberId> {
-  let (model, rust_attrs) = (cx.model(), cx.tables().rust_attrs());
+  let (model, tables) = (cx.model(), cx.tables());
+  let (rust_attrs, names) = (tables.rust_attrs(), tables.names());
   let mut refused = BTreeSet::new();
-  for &argument in cx.tables().outline().arguments_of(field.id()) {
-    if !params_named(model, rust_attrs, owner, &[argument]).is_empty() {
+  for &argument in tables.outline().arguments_of(field.id()) {
+    if !params_named(model, rust_attrs, names, owner, &[argument]).is_empty() {
       cx.unsupported(
         model.member(argument).location(),
         "this argument names a type parameter, which the struct of a field's arguments does not take \
@@ -69,6 +70,7 @@ pub(crate) fn refused(
 pub(crate) fn params_named(
   model: &Model,
   rust_attrs: &RustAttrs,
+  names: &Names,
   owner: Def<'_>,
   arguments: &[MemberId],
 ) -> BTreeSet<u32> {
@@ -81,7 +83,7 @@ pub(crate) fn params_named(
   let mut stack: Vec<TyId> = Vec::new();
   for &argument in arguments {
     if let Some(default) = rust_attrs.default(argument) {
-      named.extend(named_params(owner, default.to_token_stream()));
+      named.extend(named_params(owner, names, false, default.to_token_stream()));
     }
     let argument = model.member(argument);
     if let Some((text, _)) = position_repr(model, argument) {
@@ -89,7 +91,7 @@ pub(crate) fn params_named(
       if text.len() <= LIMIT
         && let Ok(tokens) = text.parse::<TokenStream>()
       {
-        named.extend(named_params(owner, tokens));
+        named.extend(named_params(owner, names, false, tokens));
       }
       continue;
     }

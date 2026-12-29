@@ -2,8 +2,6 @@
 //! paths between them, and the tree itself, assembled once every hook has run.
 
 use std::collections::BTreeMap;
-#[cfg(feature = "resolver")]
-use std::collections::BTreeSet;
 
 use proc_macro2::{Literal, Span};
 use quote::ToTokens;
@@ -168,6 +166,23 @@ impl Tree {
     self.path_in(model, from, model.def(def).module(), name)
   }
 
+  /// The emitted item name of `def` in this tree, or `None` when `def` has no item here.
+  #[cfg(feature = "resolver")]
+  pub(crate) fn item_name(&self, def: DefId) -> Option<&Ident> {
+    self.items.get(&def)
+  }
+
+  /// The path from `root` (the module including the tree) to `def`'s item; an item elsewhere keeps
+  /// its own absolute path.
+  #[cfg(feature = "resolver")]
+  pub(crate) fn path_to_from_root(&self, model: &Model, root: &Path, def: DefId) -> Option<Path> {
+    if let Some(path) = self.elsewhere.get(&def) {
+      return Some(path.clone());
+    }
+    let name = self.items.get(&def)?.clone();
+    self.path_in_from_root(model, root, model.def(def).module(), name)
+  }
+
   /// The path to the value enum of the interface `def`, which another run of this build wrote.
   pub(crate) fn value_elsewhere(&self, def: DefId) -> Option<&Path> {
     self.values.get(&def)
@@ -196,6 +211,28 @@ impl Tree {
     let mut segments = climb(model, from);
     segments.extend(down.into_iter().rev());
     Some(path(segments))
+  }
+
+  /// The path from `root` (the module including the tree) to the item `name` of `module`.
+  #[cfg(feature = "resolver")]
+  pub(crate) fn path_in_from_root(
+    &self,
+    model: &Model,
+    root: &Path,
+    module: ModuleId,
+    name: Ident,
+  ) -> Option<Path> {
+    let mut down = vec![name];
+    let mut module = Some(module);
+    while let Some(at) = module {
+      down.push(self.module_name(at)?.clone());
+      module = model.module(at).parent();
+    }
+    let mut out = root.clone();
+    for ident in down.into_iter().rev() {
+      out.segments.push(syn::PathSegment::from(ident));
+    }
+    Some(out)
   }
 
   /// The tree's modules and items by name, the value enums and the structs of fields' arguments that `names`
@@ -230,47 +267,6 @@ impl Tree {
       entries: modules.chain(made).chain(items).collect(),
       root: None,
     }
-  }
-
-  /// Every child module and emitted item name (without `r#`) in each module of this tree, built
-  /// once per run for O(log N) collision checks.
-  #[cfg(feature = "resolver")]
-  pub(crate) fn module_item_names(
-    &self,
-    model: &Model,
-    names: &Names,
-  ) -> BTreeMap<ModuleId, BTreeSet<String>> {
-    let mut out: BTreeMap<ModuleId, BTreeSet<String>> = BTreeMap::new();
-    for module in model.modules() {
-      if let Some(parent) = model.module(module).parent()
-        && let Some(name) = self.module_name(module)
-      {
-        out
-          .entry(parent)
-          .or_default()
-          .insert(name.unraw().to_string());
-      }
-    }
-    for (&def, name) in &self.items {
-      out
-        .entry(model.def(def).module())
-        .or_default()
-        .insert(name.unraw().to_string());
-    }
-    for ((def, _), name) in names.values() {
-      out
-        .entry(model.def(def).module())
-        .or_default()
-        .insert(name.unraw().to_string());
-    }
-    for (field, name) in names.all_arguments() {
-      let owner = model.def(model.member(field).owner());
-      out
-        .entry(owner.module())
-        .or_default()
-        .insert(name.unraw().to_string());
-    }
-    out
   }
 
   /// Assembles and prints the tree. Its root module holds the scope marker; then the
