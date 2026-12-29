@@ -31,9 +31,9 @@
 //! analysis keeps GraphQL's rule on the query root and exposes no waiver.
 //!
 //! A rule that judges what an instantiation gives a type parameter reads where each type parameter
-//! stands: the table of `positions::Positions`, found once for the walk, in `begin`, by each rule
-//! that reads it, over every package's definitions, so that a dependency's generic definition used
-//! by the root package is judged by what all its contributions write. A parameter stands where its
+//! stands: the table of `positions::Positions`, shared by the rules for a walk and found on first
+//! demand over every package's definitions. A dependency's generic definition used by the root
+//! package is therefore judged by what all its contributions write. A parameter stands where its
 //! definition's members, union members, `implements` entries and applications put it, through lists
 //! and collections, and where each definition it is passed to puts that definition's parameter, a
 //! scalar's and an interface's among them. Such a rule judges every written occurrence and every

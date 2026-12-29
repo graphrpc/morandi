@@ -81,8 +81,6 @@ pub(super) struct UnionMembers {
   silence: Silence,
   /// Whether some union has a type parameter, which an instantiation can make non-null.
   generic: bool,
-  /// Where each type parameter stands: found when `generic`.
-  positions: Positions,
   /// Where, under a member of both sides, each lies.
   fits: Fits,
   /// Each type's own verdict, judged once: the slot of the first of its arguments that is non-null
@@ -123,11 +121,9 @@ impl Visitor for UnionMembers {
     let model = cx.model();
     self.silence = Silence::of(cx);
     self.generic = model.unions().any_generic();
-    self.positions = if self.generic {
-      Positions::of(model, cx.sources())
-    } else {
-      Positions::default()
-    };
+    if self.generic {
+      let _ = cx.positions();
+    }
     self.fits = Fits::default();
     self.verdicts = BTreeMap::new();
     self.derived = Derived::default();
@@ -156,18 +152,24 @@ impl Visitor for UnionMembers {
     }
     let model = cx.model();
     let occurrence = model.type_expr(ty);
-    if let Some(report) = self.forced(model, cx.def(), occurrence.location()) {
+    let def = cx.def();
+    if let Some(report) = self.forced(model, cx.positions(), def, occurrence.location()) {
       cx.report(report);
     }
     let complete = occurrence.ty();
     match occurrence.kind() {
       TypeExprKind::Named(NamedTypeExpr { args: written, .. }) => {
-        let Some(found) = self.judge(model, complete, dense(written.len())) else {
+        let Some(found) = self.judge(model, cx.positions(), complete, dense(written.len())) else {
           return;
         };
-        if let Some(report) =
-          self.report(model, found, complete, Some(written), occurrence.location())
-        {
+        if let Some(report) = self.report(
+          model,
+          cx.positions(),
+          found,
+          complete,
+          Some(written),
+          occurrence.location(),
+        ) {
           cx.report(report);
         }
       }
@@ -175,11 +177,9 @@ impl Visitor for UnionMembers {
         def: alias,
         args: written,
       }) => {
+        let positions = cx.positions();
         let Self {
-          positions,
-          verdicts,
-          derived,
-          ..
+          verdicts, derived, ..
         } = self;
         let Some((expanded, slot)) =
           derived.alias_verdict(model, alias, complete, written, |next: TyId| {
@@ -190,6 +190,7 @@ impl Visitor for UnionMembers {
         };
         if let Some(report) = self.report(
           model,
+          cx.positions(),
           Found::Own(slot),
           expanded,
           None,
@@ -212,18 +213,20 @@ impl Visitor for UnionMembers {
     }
     let model = cx.model();
     let applied = model.application(application);
-    if let Some(report) = self.forced(model, cx.def(), applied.path_location()) {
+    let def = cx.def();
+    if let Some(report) = self.forced(model, cx.positions(), def, applied.path_location()) {
       cx.report(report);
     }
     let Some(complete) = applied.ty() else {
       return;
     };
     let written = applied.type_args();
-    let Some(found) = self.judge(model, complete, dense(written.len())) else {
+    let Some(found) = self.judge(model, cx.positions(), complete, dense(written.len())) else {
       return;
     };
     if let Some(report) = self.report(
       model,
+      cx.positions(),
       found,
       complete,
       Some(written),
@@ -414,7 +417,13 @@ impl UnionMembers {
   /// What an occurrence or an application whose type is `ty`, of `model`, and that writes
   /// `written` type arguments is refused for: its type's own failure, else one among what its
   /// fill derives.
-  fn judge(&mut self, model: &Model, ty: TyId, written: u32) -> Option<Found> {
+  fn judge(
+    &mut self,
+    model: &Model,
+    positions: &Positions,
+    ty: TyId,
+    written: u32,
+  ) -> Option<Found> {
     let TyKind::Named(NamedTy { args, .. }) = model.ty(ty).kind() else {
       return None;
     };
@@ -422,10 +431,7 @@ impl UnionMembers {
       return None;
     }
     let Self {
-      positions,
-      verdicts,
-      derived,
-      ..
+      verdicts, derived, ..
     } = self;
     if let Some(slot) = verdict(model, positions, verdicts, ty) {
       return Some(Found::Own(slot));
@@ -443,6 +449,7 @@ impl UnionMembers {
   fn report(
     &self,
     model: &Model,
+    positions: &Positions,
     found: Found,
     ty: TyId,
     written: Option<&[TypeExprId]>,
@@ -470,14 +477,14 @@ impl UnionMembers {
       filled,
       ..
     } = taking(model, ty, written, whole, slot, derived)?;
-    let UnionMember { union, .. } = self.positions.union_origin(taker, slot)?;
+    let UnionMember { union, .. } = positions.union_origin(taker, slot)?;
     let name = Excerpt(parameter(model, taker, slot).as_bytes());
     let message = format!(
       "{lead} a non-null type for its type parameter `{name}`, which is a member of the union `{}`",
       Excerpt(model.def(union).name().as_bytes())
     );
     let mut report = opened(DiagnosticKind::UnionMemberNonNull, at, message);
-    if let Some(witness) = self.positions.witness(taker, slot, Place::UnionMember) {
+    if let Some(witness) = positions.witness(taker, slot, Place::UnionMember) {
       report = report.label(witness, format!("`{name}` stands here"));
     }
     if let Some(default) = filled {
@@ -489,14 +496,20 @@ impl UnionMembers {
   /// The diagnostic of the mistake of `def`, of `model`, the definition the walk is in, when it is
   /// a collection that gives its key or element, nullable, to a union's member at `at`: `None`
   /// anywhere else, so that it is reported once, where the definition gives it. One lookup.
-  fn forced(&self, model: &Model, def: Option<DefId>, at: Location) -> Option<Diagnostic> {
+  fn forced(
+    &self,
+    model: &Model,
+    positions: &Positions,
+    def: Option<DefId>,
+    at: Location,
+  ) -> Option<Diagnostic> {
     let def = def?;
     let collection = model.def(def).collection()?;
     let Mistake {
       at: witness,
       union_member,
       ..
-    } = self.positions.forced(def, Place::UnionMember)?;
+    } = positions.forced(def, Place::UnionMember)?;
     if witness != at {
       return None;
     }

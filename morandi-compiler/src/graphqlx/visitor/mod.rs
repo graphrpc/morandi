@@ -17,6 +17,7 @@ use super::{
   diagnostic::{Diagnostic, Diagnostics, Reporter},
   id::{ApplicationId, DefId, MemberId, ModuleId, PackageId, TypeExprId, ValueId},
   model::{Contribution, Model, PackageKind},
+  positions::Positions,
   source::SourceMap,
 };
 
@@ -222,6 +223,7 @@ pub trait Visitor {
 pub struct Cx<'a> {
   model: &'a Model,
   sources: &'a SourceMap,
+  positions: Option<Positions>,
   packages: Packages,
   reporter: Reporter,
   package: Option<PackageId>,
@@ -240,6 +242,7 @@ impl<'a> Cx<'a> {
     Self {
       model,
       sources,
+      positions: None,
       packages,
       reporter,
       package: None,
@@ -263,6 +266,15 @@ impl<'a> Cx<'a> {
   #[inline]
   pub fn sources(&self) -> &'a SourceMap {
     self.sources
+  }
+
+  /// The positions shared by rules for this walk.
+  pub(crate) fn positions(&mut self) -> &Positions {
+    let model = self.model;
+    let sources = self.sources;
+    self
+      .positions
+      .get_or_insert_with(|| Positions::of(model, sources))
   }
 
   /// Whether the walk covers what is written at `at`.

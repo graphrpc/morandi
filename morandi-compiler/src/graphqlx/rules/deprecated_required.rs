@@ -99,12 +99,13 @@ const PLACES: [Place; 2] = [Place::DeprecatedArgument, Place::DeprecatedInputFie
 /// or whose fill gives one, a non-null type; and each place where a collection's own definition
 /// gives its key or element, nullable, such a member's whole type.
 ///
-/// It finds where each type parameter stands in the `begin` hook, reads who wrote each definition
-/// in the `enter_def` hook, each argument's and input field's default, type and applications in
-/// the `enter_member` hook, each occurrence in the `type_expr` hook and each application in the
-/// `application` hook. It says nothing about a member, an occurrence or an application whose
-/// contribution has its `has_errors()` set, or for a written root one of the schema's: a phase
-/// already refused something in it, and a second diagnostic within it would repeat the phase's.
+/// It reads where each type parameter stands from the walk's shared table, reads who wrote each
+/// definition in the `enter_def` hook, each argument's and input field's default, type and
+/// applications in the `enter_member` hook, each occurrence in the `type_expr` hook and each
+/// application in the `application` hook. It says nothing about a member, an occurrence or an
+/// application whose contribution has its `has_errors()` set, or for a written root one of the
+/// schema's: a phase already refused something in it, and a second diagnostic within it would
+/// repeat the phase's.
 ///
 /// It costs, once per walk, the table of where each type parameter stands, which is linear in the
 /// slots, the open types the members, union members, `implements` entries and applications reach
@@ -118,16 +119,14 @@ const PLACES: [Place; 2] = [Place::DeprecatedArgument, Place::DeprecatedInputFie
 /// or element was given there, which keeps where the member applies `@deprecated`, so that a report
 /// reads no member's applications, however many collections give one member's place. It keeps,
 /// between two hooks, whether a supplied package wrote the definition the walk is in, and for the
-/// walk the table, the silence and its verdicts, keyed by the model's ids. Its messages quote names
-/// as excerpts, so each is bounded whatever the names' lengths, and print no type.
+/// walk the silence and its verdicts, keyed by the model's ids. Its messages quote names as
+/// excerpts, so each is bounded whatever the names' lengths, and print no type.
 #[derive(Default)]
 pub(super) struct DeprecatedRequired {
   /// Whether a supplied package wrote the definition the walk is in.
   judged: bool,
   /// Whether it says nothing at an occurrence.
   silence: Silence,
-  /// Where each type parameter stands.
-  positions: Positions,
   /// Each type's own verdict, judged once: the first of its arguments, at a slot that stands as a
   /// deprecated member's whole type, that is non-null, with that place.
   verdicts: BTreeMap<TyId, Option<Own>>,
@@ -158,7 +157,7 @@ impl Visitor for DeprecatedRequired {
   fn begin(&mut self, cx: &mut Cx<'_>) {
     self.judged = false;
     self.silence = Silence::of(cx);
-    self.positions = Positions::of(cx.model(), cx.sources());
+    let _ = cx.positions();
     self.verdicts = BTreeMap::new();
     self.derived = Derived::default();
   }
@@ -247,18 +246,24 @@ impl Visitor for DeprecatedRequired {
     }
     let model = cx.model();
     let occurrence = model.type_expr(ty);
-    if let Some(report) = self.forced(model, cx.def(), occurrence.location()) {
+    let def = cx.def();
+    if let Some(report) = self.forced(model, cx.positions(), def, occurrence.location()) {
       cx.report(report);
     }
     let complete = occurrence.ty();
     match occurrence.kind() {
       TypeExprKind::Named(NamedTypeExpr { args: written, .. }) => {
-        let Some(found) = self.judge(model, complete, dense(written.len())) else {
+        let Some(found) = self.judge(model, cx.positions(), complete, dense(written.len())) else {
           return;
         };
-        if let Some(report) =
-          self.report(model, found, complete, Some(written), occurrence.location())
-        {
+        if let Some(report) = self.report(
+          model,
+          cx.positions(),
+          found,
+          complete,
+          Some(written),
+          occurrence.location(),
+        ) {
           cx.report(report);
         }
       }
@@ -266,11 +271,9 @@ impl Visitor for DeprecatedRequired {
         def: alias,
         args: written,
       }) => {
+        let positions = cx.positions();
         let Self {
-          positions,
-          verdicts,
-          derived,
-          ..
+          verdicts, derived, ..
         } = self;
         let Some((expanded, own)) =
           derived.alias_verdict(model, alias, complete, written, |next: TyId| {
@@ -281,6 +284,7 @@ impl Visitor for DeprecatedRequired {
         };
         if let Some(report) = self.report(
           model,
+          cx.positions(),
           Found::Own(own),
           expanded,
           None,
@@ -302,18 +306,20 @@ impl Visitor for DeprecatedRequired {
     }
     let model = cx.model();
     let applied = model.application(application);
-    if let Some(report) = self.forced(model, cx.def(), applied.path_location()) {
+    let def = cx.def();
+    if let Some(report) = self.forced(model, cx.positions(), def, applied.path_location()) {
       cx.report(report);
     }
     let Some(complete) = applied.ty() else {
       return;
     };
     let written = applied.type_args();
-    let Some(found) = self.judge(model, complete, dense(written.len())) else {
+    let Some(found) = self.judge(model, cx.positions(), complete, dense(written.len())) else {
       return;
     };
     if let Some(report) = self.report(
       model,
+      cx.positions(),
       found,
       complete,
       Some(written),
@@ -328,7 +334,13 @@ impl DeprecatedRequired {
   /// What an occurrence or an application whose type is `ty`, of `model`, and that writes
   /// `written` type arguments is refused for: its type's own failure, else one among what its
   /// fill derives.
-  fn judge(&mut self, model: &Model, ty: TyId, written: u32) -> Option<Found> {
+  fn judge(
+    &mut self,
+    model: &Model,
+    positions: &Positions,
+    ty: TyId,
+    written: u32,
+  ) -> Option<Found> {
     let TyKind::Named(NamedTy { args, .. }) = model.ty(ty).kind() else {
       return None;
     };
@@ -336,10 +348,7 @@ impl DeprecatedRequired {
       return None;
     }
     let Self {
-      positions,
-      verdicts,
-      derived,
-      ..
+      verdicts, derived, ..
     } = self;
     if let Some(own) = verdict(model, positions, verdicts, ty) {
       return Some(Found::Own(own));
@@ -357,6 +366,7 @@ impl DeprecatedRequired {
   fn report(
     &self,
     model: &Model,
+    positions: &Positions,
     found: Found,
     ty: TyId,
     written: Option<&[TypeExprId]>,
@@ -405,7 +415,7 @@ impl DeprecatedRequired {
          {member} required"
       ))
       .primary_label(label);
-    if let Some(witness) = self.positions.witness(taker, slot, place) {
+    if let Some(witness) = positions.witness(taker, slot, place) {
       report = report.label(witness, format!("`{name}` stands here"));
     }
     if let Some(default) = filled {
@@ -421,13 +431,19 @@ impl DeprecatedRequired {
   /// required in every instantiation. `None` anywhere else: a definition's mistake is reported
   /// once, where it gives the key or element that place. A lookup for each place, and the label
   /// is the `@deprecated` the table kept with the mistake, so no member's applications are read.
-  fn forced(&self, model: &Model, def: Option<DefId>, at: Location) -> Option<Diagnostic> {
+  fn forced(
+    &self,
+    model: &Model,
+    positions: &Positions,
+    def: Option<DefId>,
+    at: Location,
+  ) -> Option<Diagnostic> {
     let def = def?;
     let collection = model.def(def).collection()?;
     let (place, member, deprecated) =
       PLACES
         .into_iter()
-        .find_map(|place: Place| match self.positions.forced(def, place) {
+        .find_map(|place: Place| match positions.forced(def, place) {
           Some(Mistake {
             at: witness,
             member: Some(member),

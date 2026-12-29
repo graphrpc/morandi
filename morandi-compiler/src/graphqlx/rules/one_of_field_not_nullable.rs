@@ -81,12 +81,12 @@ const LABEL: &str = "field of a @oneOf input object is non-null";
 /// whose fill gives one, a non-null type; and each place where a collection's own definition gives
 /// its key or element, nullable, such a field's whole type.
 ///
-/// It finds where each type parameter stands in the `begin` hook, reads whether an input object is
-/// OneOf in the `enter_def` hook, each input field's type in the `enter_member` hook, each
-/// occurrence in the `type_expr` hook and each application in the `application` hook. It says
-/// nothing about a field, an occurrence or an application whose contribution has its
-/// `has_errors()` set, or for a written root one of the schema's: a phase already refused something
-/// in it, and a second diagnostic within it would repeat the phase's.
+/// It reads where each type parameter stands from the walk's shared table, reads whether an input
+/// object is OneOf in the `enter_def` hook, each input field's type in the `enter_member` hook,
+/// each occurrence in the `type_expr` hook and each application in the `application` hook. It says
+/// nothing about a field, an occurrence or an application whose contribution has its `has_errors()`
+/// set, or for a written root one of the schema's: a phase already refused something in it, and a
+/// second diagnostic within it would repeat the phase's.
 ///
 /// It costs, once per walk, the table of where each type parameter stands, which is linear in the
 /// slots, the open types the members, union members, `implements` entries and applications reach
@@ -98,16 +98,14 @@ const LABEL: &str = "field of a @oneOf input object is non-null";
 /// for its definition, the types of its defaults; and in a collection's definition, for each
 /// occurrence and application, a lookup of what its key or element was given there. It keeps,
 /// between two hooks, whether the definition the walk is in is a OneOf input object, and for the
-/// walk the table, the silence and its verdicts, keyed by the model's ids. Its messages quote names
-/// as excerpts, so each is bounded whatever the names' lengths, and print no type.
+/// walk the silence and its verdicts, keyed by the model's ids. Its messages quote names as
+/// excerpts, so each is bounded whatever the names' lengths, and print no type.
 #[derive(Default)]
 pub(super) struct OneOfFieldNotNullable {
   /// Whether the definition the walk is in is a OneOf input object.
   one_of: bool,
   /// Whether it says nothing at an occurrence.
   silence: Silence,
-  /// Where each type parameter stands.
-  positions: Positions,
   /// Each type's own verdict, judged once: the slot of the first of its arguments, at a slot that
   /// stands as a OneOf's field, that is non-null.
   verdicts: BTreeMap<TyId, Option<u32>>,
@@ -128,7 +126,7 @@ impl Visitor for OneOfFieldNotNullable {
   fn begin(&mut self, cx: &mut Cx<'_>) {
     self.one_of = false;
     self.silence = Silence::of(cx);
-    self.positions = Positions::of(cx.model(), cx.sources());
+    let _ = cx.positions();
     self.verdicts = BTreeMap::new();
     self.derived = Derived::default();
   }
@@ -175,18 +173,24 @@ impl Visitor for OneOfFieldNotNullable {
     }
     let model = cx.model();
     let occurrence = model.type_expr(ty);
-    if let Some(report) = self.forced(model, cx.def(), occurrence.location()) {
+    let def = cx.def();
+    if let Some(report) = self.forced(model, cx.positions(), def, occurrence.location()) {
       cx.report(report);
     }
     let complete = occurrence.ty();
     match occurrence.kind() {
       TypeExprKind::Named(NamedTypeExpr { args: written, .. }) => {
-        let Some(found) = self.judge(model, complete, dense(written.len())) else {
+        let Some(found) = self.judge(model, cx.positions(), complete, dense(written.len())) else {
           return;
         };
-        if let Some(report) =
-          self.report(model, found, complete, Some(written), occurrence.location())
-        {
+        if let Some(report) = self.report(
+          model,
+          cx.positions(),
+          found,
+          complete,
+          Some(written),
+          occurrence.location(),
+        ) {
           cx.report(report);
         }
       }
@@ -194,11 +198,9 @@ impl Visitor for OneOfFieldNotNullable {
         def: alias,
         args: written,
       }) => {
+        let positions = cx.positions();
         let Self {
-          positions,
-          verdicts,
-          derived,
-          ..
+          verdicts, derived, ..
         } = self;
         let Some((expanded, slot)) =
           derived.alias_verdict(model, alias, complete, written, |next: TyId| {
@@ -209,6 +211,7 @@ impl Visitor for OneOfFieldNotNullable {
         };
         if let Some(report) = self.report(
           model,
+          cx.positions(),
           Found::Own(slot),
           expanded,
           None,
@@ -230,18 +233,20 @@ impl Visitor for OneOfFieldNotNullable {
     }
     let model = cx.model();
     let applied = model.application(application);
-    if let Some(report) = self.forced(model, cx.def(), applied.path_location()) {
+    let def = cx.def();
+    if let Some(report) = self.forced(model, cx.positions(), def, applied.path_location()) {
       cx.report(report);
     }
     let Some(complete) = applied.ty() else {
       return;
     };
     let written = applied.type_args();
-    let Some(found) = self.judge(model, complete, dense(written.len())) else {
+    let Some(found) = self.judge(model, cx.positions(), complete, dense(written.len())) else {
       return;
     };
     if let Some(report) = self.report(
       model,
+      cx.positions(),
       found,
       complete,
       Some(written),
@@ -256,7 +261,13 @@ impl OneOfFieldNotNullable {
   /// What an occurrence or an application whose type is `ty`, of `model`, and that writes
   /// `written` type arguments is refused for: its type's own failure, else one among what its
   /// fill derives.
-  fn judge(&mut self, model: &Model, ty: TyId, written: u32) -> Option<Found> {
+  fn judge(
+    &mut self,
+    model: &Model,
+    positions: &Positions,
+    ty: TyId,
+    written: u32,
+  ) -> Option<Found> {
     let TyKind::Named(NamedTy { args, .. }) = model.ty(ty).kind() else {
       return None;
     };
@@ -264,10 +275,7 @@ impl OneOfFieldNotNullable {
       return None;
     }
     let Self {
-      positions,
-      verdicts,
-      derived,
-      ..
+      verdicts, derived, ..
     } = self;
     if let Some(slot) = verdict(model, positions, verdicts, ty) {
       return Some(Found::Own(slot));
@@ -285,6 +293,7 @@ impl OneOfFieldNotNullable {
   fn report(
     &self,
     model: &Model,
+    positions: &Positions,
     found: Found,
     ty: TyId,
     written: Option<&[TypeExprId]>,
@@ -312,7 +321,7 @@ impl OneOfFieldNotNullable {
       filled,
       ..
     } = taking(model, ty, written, whole, slot, derived)?;
-    let field = model.member(self.positions.origin(taker, slot, Place::OneOfField)?);
+    let field = model.member(positions.origin(taker, slot, Place::OneOfField)?);
     let name = Excerpt(parameter(model, taker, slot).as_bytes());
     let mut report = Diagnostic::builder(schema::ONE_OF_FIELD_NOT_NULLABLE, at)
       .message(format!(
@@ -322,7 +331,7 @@ impl OneOfFieldNotNullable {
         Excerpt(model.def(field.owner()).name().as_bytes())
       ))
       .primary_label(LABEL);
-    if let Some(witness) = self.positions.witness(taker, slot, Place::OneOfField) {
+    if let Some(witness) = positions.witness(taker, slot, Place::OneOfField) {
       report = report.label(witness, format!("`{name}` stands here"));
     }
     if let Some(default) = filled {
@@ -337,14 +346,20 @@ impl OneOfFieldNotNullable {
   /// nullable, to a type parameter that stands as a OneOf's field's whole type, which it makes
   /// non-null in every instantiation. `None` anywhere else: a definition's mistake is reported
   /// once, where it gives the key or element that place. One lookup.
-  fn forced(&self, model: &Model, def: Option<DefId>, at: Location) -> Option<Diagnostic> {
+  fn forced(
+    &self,
+    model: &Model,
+    positions: &Positions,
+    def: Option<DefId>,
+    at: Location,
+  ) -> Option<Diagnostic> {
     let def = def?;
     let collection = model.def(def).collection()?;
     let Mistake {
       at: witness,
       member,
       ..
-    } = self.positions.forced(def, Place::OneOfField)?;
+    } = positions.forced(def, Place::OneOfField)?;
     if witness != at {
       return None;
     }

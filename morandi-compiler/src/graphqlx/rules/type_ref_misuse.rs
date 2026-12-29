@@ -73,12 +73,13 @@ use super::{Nesting, Silence, own_contribution};
 /// hold an input field of type `TypeRef`; and each occurrence and application whose type gives a
 /// type parameter an operation's argument reaches, or whose fill gives one, such a type.
 ///
-/// It finds where each type parameter stands and what a value of each input object can reach in
-/// the `begin` hook, over every package's definitions; reads an occurrence, where it sits and the
-/// member that holds it in the `type_expr` hook; each field's argument in the `enter_member` hook;
-/// and each application in the `application` hook. It says nothing about an occurrence, an
-/// argument or an application whose contribution, or for a root the schema's, a phase refused
-/// something in. It reports only what a supplied package wrote: the walk reaches nothing else.
+/// It reads where each type parameter stands from the walk's shared table and finds what a value of
+/// each input object can reach in `begin`, over every package's definitions; reads an occurrence,
+/// where it sits and the member that holds it in the `type_expr` hook; each field's argument in the
+/// `enter_member` hook; and each application in the `application` hook. It says nothing about an
+/// occurrence, an argument or an application whose contribution, or for a root the schema's, a
+/// phase refused something in. It reports only what a supplied package wrote: the walk reaches
+/// nothing else.
 ///
 /// It costs, once per walk, the table of where each type parameter stands and the graph of what a
 /// value of each input object can reach, each linear in what the definitions and the members hold,
@@ -91,17 +92,15 @@ use super::{Nesting, Silence, own_contribution};
 /// definition the type names under its lists. A report names the definition its argument names,
 /// which its verdict's reach kept for that argument: it reads one kept answer, so a chain of lists,
 /// a default's among them, is walked once for the walk, and never for a report. It keeps a count
-/// and two flags between two occurrences, and for the walk the table, what each type can reach and
-/// names, and its verdicts, keyed by the model's ids. Its messages quote names as excerpts, so each
-/// is bounded whatever the names' lengths, and print no type.
+/// and two flags between two occurrences, and for the walk what each type can reach and names, and
+/// its verdicts, keyed by the model's ids. Its messages quote names as excerpts, so each is bounded
+/// whatever the names' lengths, and print no type.
 #[derive(Default)]
 pub(super) struct TypeRefMisuse {
   /// Where each occurrence stands in its tree.
   nesting: Nesting,
   /// Whether it says nothing at an occurrence.
   silence: Silence,
-  /// Where each type parameter stands.
-  positions: Positions,
   /// What a value of each type can reach, and what it names under its lists.
   reach: Reach,
   /// Each type's own verdict, judged once: the first of its arguments, at a slot an operation's
@@ -135,8 +134,7 @@ impl Visitor for TypeRefMisuse {
     let model = cx.model();
     self.nesting = Nesting::default();
     self.silence = Silence::of(cx);
-    self.positions = Positions::of(model, cx.sources());
-    self.reach = Reach::of(model, &self.positions);
+    self.reach = Reach::of(model, cx.positions());
     self.verdicts = BTreeMap::new();
     self.derived = Derived::default();
   }
@@ -150,7 +148,7 @@ impl Visitor for TypeRefMisuse {
       return;
     }
     let occurrence = model.type_expr(constant.ty());
-    let Some(held) = self.reach.type_ref(model, &self.positions, occurrence.ty()) else {
+    let Some(held) = self.reach.type_ref(model, cx.positions(), occurrence.ty()) else {
       return;
     };
     let held = model.member(held);
@@ -192,7 +190,7 @@ impl Visitor for TypeRefMisuse {
       return;
     }
     let occurrence = model.type_expr(ty);
-    let Some(held) = self.reach.type_ref(model, &self.positions, occurrence.ty()) else {
+    let Some(held) = self.reach.type_ref(model, cx.positions(), occurrence.ty()) else {
       return;
     };
     let held = model.member(held);
@@ -238,12 +236,18 @@ impl Visitor for TypeRefMisuse {
       TypeExprKind::Named(NamedTypeExpr { def, args: written }) => {
         if def != type_ref {
           // `TypeRef` takes no type parameter, so only another definition's instantiation is judged.
-          let Some(found) = self.judge(model, complete, dense(written.len())) else {
+          let Some(found) = self.judge(model, cx.positions(), complete, dense(written.len()))
+          else {
             return;
           };
-          if let Some(report) =
-            self.report(model, found, complete, Some(written), occurrence.location())
-          {
+          if let Some(report) = self.report(
+            model,
+            cx.positions(),
+            found,
+            complete,
+            Some(written),
+            occurrence.location(),
+          ) {
             cx.report(report);
           }
           return;
@@ -254,16 +258,16 @@ impl Visitor for TypeRefMisuse {
         def: alias,
         args: written,
       }) => {
+        let positions = cx.positions();
         let is_type_ref = model.def(alias).aliased().and_then(|aliased: TypeExprId| {
           self
             .reach
-            .named(model, &self.positions, model.type_expr(aliased).ty())
+            .named(model, positions, model.type_expr(aliased).ty())
         }) == Some(type_ref);
         if is_type_ref {
           true
         } else {
           let Self {
-            positions,
             reach,
             verdicts,
             derived,
@@ -275,6 +279,7 @@ impl Visitor for TypeRefMisuse {
             })
             && let Some(report) = self.report(
               model,
+              positions,
               Found::Own(held),
               expanded,
               None,
@@ -329,11 +334,12 @@ impl Visitor for TypeRefMisuse {
       return;
     };
     let written = applied.type_args();
-    let Some(found) = self.judge(model, complete, dense(written.len())) else {
+    let Some(found) = self.judge(model, cx.positions(), complete, dense(written.len())) else {
       return;
     };
     if let Some(report) = self.report(
       model,
+      cx.positions(),
       found,
       complete,
       Some(written),
@@ -353,7 +359,13 @@ impl TypeRefMisuse {
   /// What an occurrence or an application whose type is `ty`, of `model`, and that writes
   /// `written` type arguments is refused for: its type's own failure, else one among what its
   /// fill derives.
-  fn judge(&mut self, model: &Model, ty: TyId, written: u32) -> Option<Found> {
+  fn judge(
+    &mut self,
+    model: &Model,
+    positions: &Positions,
+    ty: TyId,
+    written: u32,
+  ) -> Option<Found> {
     let TyKind::Named(NamedTy { args, .. }) = model.ty(ty).kind() else {
       return None;
     };
@@ -361,7 +373,6 @@ impl TypeRefMisuse {
       return None;
     }
     let Self {
-      positions,
       reach,
       verdicts,
       derived,
@@ -383,6 +394,7 @@ impl TypeRefMisuse {
   fn report(
     &mut self,
     model: &Model,
+    positions: &Positions,
     found: Found,
     ty: TyId,
     written: Option<&[TypeExprId]>,
@@ -416,7 +428,7 @@ impl TypeRefMisuse {
     // The verdict asked what `argument` can reach, which keeps what it names under its lists.
     let taken = Excerpt(
       model
-        .def(self.reach.named(model, &self.positions, argument)?)
+        .def(self.reach.named(model, positions, argument)?)
         .name()
         .as_bytes(),
     );
@@ -429,7 +441,7 @@ impl TypeRefMisuse {
         Excerpt(model.def(field.owner()).name().as_bytes())
       ))
       .primary_label(DiagnosticKind::TypeRefMisuse.title());
-    if let Some(witness) = self.positions.witness(taker, slot, Place::Operation) {
+    if let Some(witness) = positions.witness(taker, slot, Place::Operation) {
       report = report.label(
         witness,
         format!("`{name}` is reached from an operation's argument here"),

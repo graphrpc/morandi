@@ -86,12 +86,12 @@ const POSITIONS: [Position; 4] = [
 /// and each occurrence and application whose type gives a type parameter, or whose fill gives one,
 /// a type of a kind where the parameter stands does not take.
 ///
-/// It finds where each type parameter stands in the `begin` hook, reads who wrote each definition
-/// in the `enter_def` hook, each member's type in the `enter_member` hook, a field's arguments
-/// among them, each occurrence in the `type_expr` hook and each application in the `application`
-/// hook. It says nothing about a member, an occurrence or an application whose contribution has its
-/// `has_errors()` set, or for a written root one of the schema's: a phase already refused something
-/// in it, and a second diagnostic within it would repeat the phase's.
+/// It reads where each type parameter stands from the walk's shared table and who wrote each
+/// definition in the `enter_def` hook, each member's type in the `enter_member` hook, a field's
+/// arguments among them, each occurrence in the `type_expr` hook and each application in the
+/// `application` hook. It says nothing about a member, an occurrence or an application whose
+/// contribution has its `has_errors()` set, or for a written root one of the schema's: a phase
+/// already refused something in it, and a second diagnostic within it would repeat the phase's.
 ///
 /// It costs, once per walk, the table of where each type parameter stands, which is linear in the
 /// slots, the open types the members, union members, `implements` entries and applications reach
@@ -106,17 +106,15 @@ const POSITIONS: [Position; 4] = [
 /// stops writing the way. So a written tree is read once, however many reports nest in it, and a
 /// path a default fills is walked once, when its types are judged, and never for a report. Nothing
 /// recurses. It keeps, between two hooks, whether a supplied package wrote the definition the walk
-/// is in, and for the walk the table, the silence, its verdicts and those answers, each keyed by
-/// the model's ids. Its messages quote names as excerpts, so each is bounded whatever the names'
-/// lengths, and print no type.
+/// is in, and for the walk the silence, its verdicts and those answers, each keyed by the model's
+/// ids. Its messages quote names as excerpts, so each is bounded whatever the names' lengths, and
+/// print no type.
 #[derive(Default)]
 pub(super) struct MemberTypeKind {
   /// Whether a supplied package wrote the definition the walk is in.
   judged: bool,
   /// Whether it says nothing at an occurrence.
   silence: Silence,
-  /// Where each type parameter stands.
-  positions: Positions,
   /// Whether the types it asked about fit the classes their positions take, and where, under each
   /// written occurrence a report asked about, what does not fit lies.
   fits: Fits,
@@ -154,7 +152,7 @@ impl Visitor for MemberTypeKind {
   fn begin(&mut self, cx: &mut Cx<'_>) {
     self.judged = false;
     self.silence = Silence::of(cx);
-    self.positions = Positions::of(cx.model(), cx.sources());
+    let _ = cx.positions();
     self.fits = Fits::default();
     self.verdicts = BTreeMap::new();
     self.base_named = BTreeMap::new();
@@ -216,12 +214,17 @@ impl Visitor for MemberTypeKind {
     let complete = occurrence.ty();
     match occurrence.kind() {
       TypeExprKind::Named(NamedTypeExpr { args: written, .. }) => {
-        let Some(found) = self.judge(model, complete, dense(written.len())) else {
+        let Some(found) = self.judge(model, cx.positions(), complete, dense(written.len())) else {
           return;
         };
-        if let Some(report) =
-          self.report(model, found, complete, Some(written), occurrence.location())
-        {
+        if let Some(report) = self.report(
+          model,
+          cx.positions(),
+          found,
+          complete,
+          Some(written),
+          occurrence.location(),
+        ) {
           cx.report(report);
         }
       }
@@ -229,8 +232,8 @@ impl Visitor for MemberTypeKind {
         def: alias,
         args: written,
       }) => {
+        let positions = cx.positions();
         let Self {
-          positions,
           fits,
           verdicts,
           derived,
@@ -245,6 +248,7 @@ impl Visitor for MemberTypeKind {
         };
         if let Some(report) = self.report(
           model,
+          cx.positions(),
           Found::Own(own),
           expanded,
           None,
@@ -270,11 +274,12 @@ impl Visitor for MemberTypeKind {
       return;
     };
     let written = applied.type_args();
-    let Some(found) = self.judge(model, complete, dense(written.len())) else {
+    let Some(found) = self.judge(model, cx.positions(), complete, dense(written.len())) else {
       return;
     };
     if let Some(report) = self.report(
       model,
+      cx.positions(),
       found,
       complete,
       Some(written),
@@ -408,7 +413,13 @@ impl MemberTypeKind {
   /// What an occurrence or an application whose type is `ty`, of `model`, and that writes
   /// `written` type arguments is refused for: its type's own failure, else one among what its
   /// fill derives.
-  fn judge(&mut self, model: &Model, ty: TyId, written: u32) -> Option<Found> {
+  fn judge(
+    &mut self,
+    model: &Model,
+    positions: &Positions,
+    ty: TyId,
+    written: u32,
+  ) -> Option<Found> {
     let TyKind::Named(NamedTy { args, .. }) = model.ty(ty).kind() else {
       return None;
     };
@@ -416,7 +427,6 @@ impl MemberTypeKind {
       return None;
     }
     let Self {
-      positions,
       fits,
       verdicts,
       derived,
@@ -438,6 +448,7 @@ impl MemberTypeKind {
   fn report(
     &mut self,
     model: &Model,
+    positions: &Positions,
     found: Found,
     ty: TyId,
     written: Option<&[TypeExprId]>,
@@ -480,7 +491,7 @@ impl MemberTypeKind {
           .message(message)
           .primary_label(position.label());
         if let Some(place) = position.place()
-          && let Some(witness) = self.positions.witness(def, slot, place)
+          && let Some(witness) = positions.witness(def, slot, place)
         {
           report = report.label(witness, format!("`{name}` stands here"));
         }
@@ -531,7 +542,7 @@ impl MemberTypeKind {
           .message(message)
           .primary_label(position.label());
         if let Some(place) = position.place()
-          && let Some(witness) = self.positions.witness(derived_def, slot, place)
+          && let Some(witness) = positions.witness(derived_def, slot, place)
         {
           report = report.label(witness, format!("`{name}` stands here"));
         }

@@ -331,10 +331,26 @@ pub(crate) struct Mistake {
   pub(crate) deprecated: Option<Location>,
 }
 
+// `std` as well as `test`: `thread_local!` is `std`'s, so a `no_std` row's test build has no
+// counter and the construction-count test in `rules/tests.rs` is `std`-gated to match.
+#[cfg(all(test, feature = "std"))]
+std::thread_local! {
+  /// Number of [`Positions`] tables constructed on this thread.
+  static CONSTRUCTIONS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+/// Returns how many [`Positions`] tables have been constructed on this thread.
+#[cfg(all(test, feature = "std"))]
+pub(crate) fn constructions() -> usize {
+  CONSTRUCTIONS.with(core::cell::Cell::get)
+}
+
 impl Positions {
   /// The positions of `model`'s every type parameter, found once, `sources` saying who wrote each
   /// definition and application, which tells a OneOf input object.
   pub(crate) fn of(model: &Model, sources: &SourceMap) -> Self {
+    #[cfg(all(test, feature = "std"))]
+    CONSTRUCTIONS.with(|count: &core::cell::Cell<usize>| count.set(count.get() + 1));
     let base = bases(model);
     let slots = base.last().copied().unwrap_or(0);
     let held = containment(model, &base);
