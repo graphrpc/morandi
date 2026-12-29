@@ -220,3 +220,13 @@ fn no_buffer_is_offered_after_the_end() {
     );
   }
 }
+
+#[test]
+fn a_split_content_length_over_discard_max_closes() {
+  answers(
+    || Options::new().with_discard_max(10),
+    refused(&["Content-Length: ", "Content-Length: 20"]),
+    &unsupported_and_closed(),
+    TransportState::Lingering,
+  );
+}

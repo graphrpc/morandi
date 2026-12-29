@@ -15,6 +15,16 @@ fn part(from: u64, end: u64) -> Decision {
     from,
     end: Some(end),
     part: true,
+    if_range: false,
+  }
+}
+
+fn if_range_part(from: u64, end: u64) -> Decision {
+  Decision::Send {
+    from,
+    end: Some(end),
+    part: true,
+    if_range: true,
   }
 }
 
@@ -80,7 +90,7 @@ fn every_verdict_has_an_answer() {
       Verdict::RangeApplies {
         status: Suggested::PartialContent,
       },
-      part(0, 10),
+      if_range_part(0, 10),
     ),
     (
       Verdict::RangeNotSatisfiable {
@@ -130,11 +140,11 @@ fn a_range_is_applied_to_a_length() {
   ] {
     let read = RangesSpecifier::parse(range.as_bytes()).unwrap();
     assert_eq!(
-      apply(Some(&read), Some(length)),
+      apply(Some(&read), Some(length), false),
       expected,
       "{range} of {length}"
     );
   }
-  assert_eq!(apply(None, Some(5)), whole(Some(5)));
-  assert_eq!(apply(None, None), whole(None));
+  assert_eq!(apply(None, Some(5), false), whole(Some(5)));
+  assert_eq!(apply(None, None, false), whole(None));
 }

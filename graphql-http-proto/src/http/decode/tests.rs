@@ -172,3 +172,18 @@ fn every_operations_that_is_not_one() {
     assert!(refused.is_err(), "{:?}", String::from_utf8_lossy(text));
   }
 }
+
+#[test]
+fn max_uploads_bounds_mapped_paths_as_well_as_files() {
+  let operations = r#"{"query":"q","variables":{"files":[null,null]}}"#;
+  let map = r#"{"0":["variables.files.0","variables.files.1"]}"#;
+  let refused = form(
+    operations.as_bytes().to_vec(),
+    map.as_bytes(),
+    head(),
+    exchange(),
+    1,
+    DEFAULT_MAX_DEPTH,
+  );
+  assert!(refused.is_err());
+}

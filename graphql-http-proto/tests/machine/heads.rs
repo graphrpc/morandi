@@ -1,5 +1,7 @@
 //! What a request's head decides.
 
+use core::num::NonZeroU32;
+
 use graphql_http_proto::{LimitKind, Options, RoutePath, TransportState};
 
 use crate::{
@@ -275,7 +277,7 @@ fn a_malformed_head_is_answered_and_closed() {
       Options::new,
       |harness| {
         harness.feed(request.as_bytes());
-        assert_eq!(harness.transport(), TransportState::CloseAfterFlush);
+        assert_eq!(harness.transport(), TransportState::Lingering);
         assert!(harness.events().is_empty());
       },
       &reply(status, &[NO_BODY, CLOSE], ""),
@@ -305,4 +307,49 @@ fn every_split_gives_the_same_octets() {
     assert_eq!(statuses(&harness), [415, 404]);
     assert_eq!(harness.tickets().len(), 1, "cut at {cuts:?}");
   });
+}
+
+#[test]
+fn a_split_content_length_over_plain_body_max_is_413() {
+  let options = || {
+    Options::new()
+      .with_plain_body_max(10)
+      .with_max_body_bytes(100)
+  };
+  let head = request(
+    "POST /graphql",
+    &[JSON, "Content-Length: ", "Content-Length: 20"],
+  );
+  check(
+    options,
+    |harness| {
+      harness.feed(head.as_bytes());
+      assert_eq!(harness.questions(), 0);
+      assert_eq!(harness.transport(), TransportState::Lingering);
+      assert_eq!(
+        harness.events().first(),
+        Some(&Event::LimitHit {
+          limit: LimitKind::RequestBody
+        })
+      );
+      assert_eq!(statuses(harness), [413]);
+    },
+    &reply("413 Content Too Large", &[NO_BODY, VARY, CLOSE], ""),
+  );
+}
+
+#[test]
+fn a_legal_max_head_with_leading_empty_lines_fits_the_minimum_buffer() {
+  let options = Options::new()
+    .with_input_buffer_max(NonZeroU32::MIN)
+    .with_header_timeout(core::time::Duration::ZERO);
+  let prefix = "GET /graphql?query=%7Bhello%7D HTTP/1.1\r\nHost: x\r\nX-Pad: ";
+  let suffix = "\r\n\r\n";
+  let pad = "a".repeat(16_384 - prefix.len() - suffix.len());
+  let head = format!("\r\n\r\n\r\n\r\n{prefix}{pad}{suffix}");
+
+  let mut harness = Harness::new(options);
+  harness.feed(head.as_bytes());
+  assert_eq!(harness.transport(), TransportState::Open);
+  assert_eq!(harness.questions(), 1);
 }

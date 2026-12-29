@@ -22,7 +22,7 @@ use morandi_compiler::schema::Schema;
 use morandi_parser::graphql::{Syntactic, ast::InputValue};
 
 const OPERATOR: &str = "scalar Upload \
-                        type Query { hello: String slow: String big(n: Int!): String tag: String \
+                        type Query { hello: String slow: String strict: String! big(n: Int!): String tag: String \
                           peek(file: Upload!): String } \
                         type Mutation { write(v: Int): Int upload(file: Upload!): String \
                           uploads(files: [Upload!]!): [String] \

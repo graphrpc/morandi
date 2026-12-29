@@ -401,7 +401,7 @@ fn a_disk_that_fails() {
     assert_eq!(ends(&harness), [Ok(()), Err(error)]);
     assert_eq!(harness.content(starts(&harness)[1]), b"bye");
     assert_eq!(discards(&harness), 1);
-    assert_eq!(statuses(&harness), [200]);
+    assert_eq!(statuses(&harness), [294]);
     let output = harness.take_output();
     assert!(output.contains(&error.to_string()), "{output}");
   }
@@ -440,7 +440,7 @@ fn a_form_error_after_the_opening() {
   let mut harness = sent(Options::new(), &post(&body(TWO, EACH, &files)), |_| {});
   assert_eq!(ends(&harness), [Ok(()), Err(UploadError::Malformed)]);
   assert_eq!(harness.content(starts(&harness)[0]), b"hello");
-  assert_eq!(statuses(&harness), [200]);
+  assert_eq!(statuses(&harness), [294]);
   let output = harness.take_output();
   assert!(output.contains(&UploadError::Malformed.to_string()));
 }
@@ -647,7 +647,13 @@ fn cut_inside(options: Options, query: &str, cut: Cut) -> Harness {
   }
   assert_eq!(ends(&harness), [Err(UploadError::Truncated)], "{cut:?}");
   assert_eq!(discards(&harness), 1, "{cut:?}");
-  assert_eq!(harness.transport(), TransportState::CloseAfterFlush);
+  assert_eq!(
+    harness.transport(),
+    match cut {
+      Cut::Eof => TransportState::CloseAfterFlush,
+      Cut::Chunk => TransportState::Lingering,
+    }
+  );
   let output = harness.take_output();
   match cut {
     Cut::Eof => assert_eq!(output, ""),
@@ -724,9 +730,13 @@ fn a_waiting_reader_hears_of_the_cut() {
 #[test]
 fn a_cut_body_ends_a_query() {
   for cut in CUTS {
-    let harness = cut_inside(Options::new(), PEEK, cut);
+    let mut harness = cut_inside(Options::new(), PEEK, cut);
     assert_eq!(reasons(&harness), [EndReason::Closed], "{cut:?}");
-    assert!(harness.finished());
+    if matches!(cut, Cut::Chunk) {
+      assert_eq!(harness.transport(), TransportState::Lingering);
+      harness.advance(5_000);
+    }
+    assert!(harness.finished(), "{cut:?}");
   }
 }
 

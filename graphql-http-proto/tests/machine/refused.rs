@@ -17,17 +17,17 @@ fn a_refused_request_leaves_the_connection_usable() {
     r#"{"query":"query ($n: Int!) { big(n: $n) }","variables":{"n":null}}"#.to_owned();
   let rows = [
     (post(&asks_for("{ hello(")), Class::Operator, 400),
-    (post(&asks_for("{ nope }")), Class::Operator, 400),
+    (post(&asks_for("{ nope }")), Class::Operator, 422),
     (
       post(&asks_for("query A { hello } query B { hello }")),
       Class::Operator,
-      400,
+      422,
     ),
-    (post(&variables), Class::Operator, 400),
+    (post(&variables), Class::Operator, 422),
     (
       post(&asks_for("subscription { ticks }")),
       Class::Operator,
-      400,
+      422,
     ),
     (
       request("GET /graphql?query=mutation%7Bwrite%7D", &[]),
@@ -37,7 +37,7 @@ fn a_refused_request_leaves_the_connection_usable() {
     (
       post(&asks_for("{ __schema { queryType { name } } }")),
       Class::Incurious,
-      400,
+      422,
     ),
   ];
   let mut harness = Harness::new(Options::new());
@@ -73,7 +73,7 @@ fn a_broken_body_ends_what_runs() {
       "zz\r\n",
       reply("400 Bad Request", &[NO_BODY, CLOSE], ""),
       400,
-      TransportState::CloseAfterFlush,
+      TransportState::Lingering,
     ),
     (
       Options::new().with_max_body_bytes(10),
@@ -120,4 +120,23 @@ fn a_body_cut_short_ends_its_exchange() {
     assert!(harness.events().is_empty());
     assert_eq!(harness.begun(), 0);
   }
+}
+
+#[test]
+fn a_protocol_error_with_unread_input_lingers() {
+  let head = request(SLOW, &["Transfer-Encoding: chunked"]);
+  let mut harness = Harness::new(Options::new());
+  harness.feed(head.as_bytes());
+  harness.authenticate(who(Class::Operator));
+  harness.feed(b"zz\r\n");
+  assert_output(
+    &harness,
+    &reply("400 Bad Request", &[NO_BODY, CLOSE], ""),
+    "broken chunked body",
+  );
+  assert_eq!(harness.transport(), TransportState::Lingering);
+  harness.advance(4_999);
+  assert_eq!(harness.transport(), TransportState::Lingering);
+  harness.advance(1);
+  assert_eq!(harness.transport(), TransportState::Closed);
 }

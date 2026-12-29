@@ -1,5 +1,7 @@
 //! Files, sent by way of the machine.
 
+use core::num::NonZeroU32;
+
 use graphql_http_proto::{
   AllowedOrigins, Body, Challenge, CorsPolicy, Denial, DownloadError, DownloadMethod, EndReason,
   Options, Origin, Representation, RoutePath, StaleKind, TransportState,
@@ -276,7 +278,14 @@ fn a_range_nobody_honours() {
 #[test]
 fn if_range() {
   let range = "Range: bytes=0-99";
-  get(&[range, "If-Range: \"x\""], &file(), &part(0, 99));
+  let content_range = "Content-Range: bytes 0-99/1000";
+  let length = "Content-Length: 100";
+  let expected = response(
+    "206 Partial Content",
+    &[ETAG, RANGES, content_range, length, VARY_DOWNLOAD],
+    &octets(1_000)[0..=99],
+  );
+  get(&[range, "If-Range: \"x\""], &file(), &expected);
   let by_date = format!("If-Range: {YESTERDAY}");
   for condition in ["If-Range: \"y\"", "If-Range: W/\"x\"", &by_date] {
     get(&[range, condition], &file(), &whole());
@@ -845,4 +854,74 @@ fn data_nobody_asked_for_breaks_the_contract() {
   });
   harness.tick();
   breaks_the_contract(&harness);
+}
+
+#[test]
+fn download_extra_headers_respect_response_header_limits() {
+  let count_limited = options().with_max_response_headers(0);
+  let byte_limited = options().with_response_header_bytes_max(NonZeroU32::new(8).unwrap());
+  for opts in [count_limited, byte_limited] {
+    let script = with(|file| file.extra_headers = vec![extra("X-Extra", b"value")]);
+    let input = request(GET, &[]);
+    let harness = serve(opts, Ack::Whole, input.as_bytes(), &[], &[Ok(script)]);
+    assert_eq!(statuses(&harness), [500]);
+    assert_eq!(closes(&harness), 1);
+    assert!(
+      harness
+        .events()
+        .iter()
+        .any(|event| matches!(event, Event::DownloadRefused { .. }))
+    );
+  }
+}
+
+#[test]
+fn a_matching_if_range_omits_representation_headers() {
+  let script = with(|file| {
+    file.extra_headers = vec![
+      extra("Content-Encoding", b"gzip"),
+      extra("Content-Language", b"en"),
+      extra("X-Extra", b"v"),
+    ];
+  });
+  let input = request(GET, &["Range: bytes=0-9", r#"If-Range: "x""#]);
+  let harness = serve(options(), Ack::Whole, input.as_bytes(), &[], &[Ok(script)]);
+  let output = String::from_utf8_lossy(harness.output());
+  let (head, _) = output.split_once("\r\n\r\n").expect("a reply has a head");
+  assert!(
+    head.starts_with("HTTP/1.1 206 Partial Content\r\n"),
+    "{head}"
+  );
+  assert!(head.contains("Content-Range: bytes 0-9/1000\r\n"), "{head}");
+  assert!(!head.contains("Content-Type:"), "{head}");
+  assert!(!head.contains("Last-Modified:"), "{head}");
+  assert!(!head.contains("Content-Encoding:"), "{head}");
+  assert!(!head.contains("Content-Language:"), "{head}");
+  assert!(head.contains("X-Extra: v\r\n"), "{head}");
+}
+
+#[test]
+fn a_matching_if_range_keeps_non_representation_application_headers() {
+  let script = with(|file| {
+    file.extra_headers = vec![
+      extra("Set-Cookie", b"language=fr"),
+      extra("X-Custom", b"ok"),
+      extra("Content-Encoding", b"gzip"),
+      extra("Content-Language", b"en"),
+    ];
+  });
+  let input = request(GET, &["Range: bytes=0-9", r#"If-Range: "x""#]);
+  let harness = serve(options(), Ack::Whole, input.as_bytes(), &[], &[Ok(script)]);
+  let output = String::from_utf8_lossy(harness.output());
+  let (head, _) = output.split_once("\r\n\r\n").expect("a reply has a head");
+  assert!(
+    head.starts_with("HTTP/1.1 206 Partial Content\r\n"),
+    "{head}"
+  );
+  assert!(head.contains("Set-Cookie: language=fr\r\n"), "{head}");
+  assert!(head.contains("X-Custom: ok\r\n"), "{head}");
+  assert!(!head.contains("Content-Encoding:"), "{head}");
+  assert!(!head.contains("Content-Language:"), "{head}");
+  assert!(!head.contains("Content-Type:"), "{head}");
+  assert!(!head.contains("Last-Modified:"), "{head}");
 }

@@ -1,10 +1,12 @@
 //! What one request and one result may cost.
 
+use core::{num::NonZeroU32, time::Duration};
+
 use graphql_http_proto::{EndReason, LimitKind, Options, TransportState};
 
 use crate::{
   app::Class,
-  harness::{Event, Harness, assert_output, check, who},
+  harness::{Event, Harness, assert_output, check, closes, who},
   reply::{
     ACCEPT_G, CLOSE, G, JSON, NO_BODY, NO_STORE, VARY, asks_for, hello, one_error, post, reply,
     request, statuses,
@@ -97,4 +99,91 @@ fn chunk_framing_has_a_budget() {
     },
     &reply("400 Bad Request", &[NO_BODY, VARY, CLOSE], ""),
   );
+}
+
+#[test]
+fn generated_error_bodies_respect_response_bytes_max() {
+  let small = NonZeroU32::new(16).unwrap();
+  let options = || Options::new().with_response_bytes_max(small);
+
+  let mut malformed = Harness::new(options());
+  malformed.feed(post("{}").as_bytes());
+  malformed.authenticate(who(Class::Operator));
+  let output = malformed.take_output();
+  let (_, body) = output.split_once("\r\n\r\n").expect("a reply has a head");
+  assert!(
+    body.len() <= 16,
+    "malformed POST body exceeded response_bytes_max: {} bytes ({body})",
+    body.len()
+  );
+
+  let mut get_mutation = Harness::new(options());
+  get_mutation.feed(request("GET /graphql?query=mutation%7Bwrite%7D", &[]).as_bytes());
+  get_mutation.authenticate(who(Class::Operator));
+  let output = get_mutation.take_output();
+  let (_, body) = output.split_once("\r\n\r\n").expect("a reply has a head");
+  assert!(
+    body.len() <= 16,
+    "refused GET mutation body exceeded response_bytes_max: {} bytes ({body})",
+    body.len()
+  );
+
+  let mut sse = Harness::new(options());
+  let body = asks_for("{ big(n: 100) }");
+  let length = format!("Content-Length: {}", body.len());
+  let req = request(
+    "POST /graphql",
+    &[JSON, &length, "Accept: text/event-stream"],
+  ) + &body;
+  sse.feed(req.as_bytes());
+  sse.authenticate(who(Class::Operator));
+  let output = sse.take_output();
+  for line in output.lines() {
+    if let Some(payload) = line.strip_prefix("data: ") {
+      assert!(
+        payload.len() <= 16,
+        "SSE fallback payload exceeded response_bytes_max: {} bytes ({payload})",
+        payload.len()
+      );
+    }
+  }
+}
+
+#[test]
+fn websocket_generated_error_frames_respect_response_bytes_max() {
+  let small = NonZeroU32::new(16).unwrap();
+  let options = || Options::new().with_response_bytes_max(small);
+  let limit_hit = Event::LimitHit {
+    limit: LimitKind::ResponseBytes,
+  };
+
+  // Fallback for an oversized result exceeds `response_bytes_max`: closes 4500 without sending it.
+  let mut oversized = Harness::acked(options());
+  oversized.subscribe("1", "{ big(n: 100) }");
+  assert_eq!(oversized.ws_frames(), [closes(4_500)]);
+  assert_eq!(oversized.raised(limit_hit), 1);
+
+  // Per-socket operation limit error exceeds `response_bytes_max`: closes 4500 without sending it.
+  let mut full = Harness::acked(options());
+  for id in 0..32 {
+    full.subscribe(&id.to_string(), "subscription { ticks }");
+  }
+  full.subscribe("32", "subscription { ticks }");
+  assert_eq!(full.ws_frames(), [closes(4_500)]);
+  assert_eq!(
+    full.raised(Event::LimitHit {
+      limit: LimitKind::Operations,
+    }),
+    1
+  );
+  assert_eq!(full.raised(limit_hit), 1);
+
+  // Drain cut error exceeds `response_bytes_max`: closes with the drain code without sending it.
+  let mut drained = Harness::acked(options().with_drain_timeout(Duration::from_secs(1)));
+  drained.subscribe("m", "mutation { write(v: 1) }");
+  let ticket = drained.last_ticket();
+  drained.revoke(ticket, "withdrawn");
+  drained.advance(1_000);
+  assert_eq!(drained.ws_frames(), [closes(4_403)]);
+  assert_eq!(drained.raised(limit_hit), 1);
 }

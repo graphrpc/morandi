@@ -156,7 +156,7 @@ pub fn uploaded(value: &str) -> String {
 pub fn failed(error: UploadError) -> String {
   let body = failure(error);
   let length = format!("Content-Length: {}", body.len());
-  reply("200 OK", &[NO_STORE, J, &length, VARY], &body)
+  reply("294 Partial Success", &[NO_STORE, J, &length, VARY], &body)
 }
 
 /// The result of [`QUERY`] whose one field failed with `error`.
@@ -258,8 +258,10 @@ fn no_csrf_header() {
   assert!(harness.tickets().is_empty());
 }
 
-/// Requests that are no form of a request, and hold less than a kilobyte.
-fn malformed() -> Vec<String> {
+/// Requests that are no form of a request, and hold less than a kilobyte, paired with their
+/// expected HTTP status (`400` for framing/boundary syntax errors, `422` for well-formed multipart
+/// bodies that are not well-formed GraphQL-over-HTTP requests).
+fn malformed() -> Vec<(String, u16, &'static str)> {
   let request = operations(QUERY, r#"{"f":null}"#);
   let first = part("name=\"operations\"", &[], &request);
   let second = part("name=\"map\"", &[], MAP);
@@ -267,20 +269,40 @@ fn malformed() -> Vec<String> {
   let encoding = ["Content-Transfer-Encoding: base64"];
   let encoded = part("name=\"operations\"", &encoding, &request);
   let whole = post(&upload_of(&a_txt()));
-  let mut inputs: Vec<String> = [
-    second.clone() + &first + END,
-    a_txt() + &first + &second + END,
-    body(&batch, MAP, &a_txt()),
-    END.to_owned(),
-    encoded + &second + END,
-    body(&request, "[]", ""),
-    first,
+  let mut inputs: Vec<(String, u16, &'static str)> = [
+    (
+      second.clone() + &first + END,
+      422,
+      "422 Unprocessable Content",
+    ),
+    (
+      a_txt() + &first + &second + END,
+      422,
+      "422 Unprocessable Content",
+    ),
+    (
+      body(&batch, MAP, &a_txt()),
+      422,
+      "422 Unprocessable Content",
+    ),
+    (END.to_owned(), 422, "422 Unprocessable Content"),
+    (encoded + &second + END, 422, "422 Unprocessable Content"),
+    (body(&request, "[]", ""), 422, "422 Unprocessable Content"),
+    (first, 400, "400 Bad Request"),
   ]
-  .iter()
-  .map(|body| post(body))
+  .into_iter()
+  .map(|(body, code, line)| (post(&body), code, line))
   .collect();
-  inputs.push(whole.replacen("; boundary=b", "", 1));
-  inputs.push(whole.replacen("; boundary=b", "; boundary=b; boundary=b", 1));
+  inputs.push((
+    whole.replacen("; boundary=b", "", 1),
+    400,
+    "400 Bad Request",
+  ));
+  inputs.push((
+    whole.replacen("; boundary=b", "; boundary=b; boundary=b", 1),
+    400,
+    "400 Bad Request",
+  ));
   inputs
 }
 
@@ -288,13 +310,21 @@ fn malformed() -> Vec<String> {
 fn refused_before_the_operation() {
   let request = operations(QUERY, r#"{"f":null}"#);
   let long = [
-    post(&body(&padded(&request, 1_048_577), MAP, &a_txt())),
-    post(&body(&request, &padded(MAP, 65_537), &a_txt())),
+    (
+      post(&body(&padded(&request, 1_048_577), MAP, &a_txt())),
+      422,
+      "422 Unprocessable Content",
+    ),
+    (
+      post(&body(&request, &padded(MAP, 65_537), &a_txt())),
+      422,
+      "422 Unprocessable Content",
+    ),
   ];
-  for input in malformed().into_iter().chain(long) {
+  for (input, code, status_line) in malformed().into_iter().chain(long) {
     let mut harness = sent(Options::new(), &input, |_| {});
-    one_error(&harness.take_output(), "400 Bad Request", J);
-    assert_eq!(statuses(&harness), [400]);
+    one_error(&harness.take_output(), status_line, J);
+    assert_eq!(statuses(&harness), [code]);
     assert_eq!(harness.events().len(), 1);
     assert_eq!(harness.transport(), TransportState::Open);
     assert_unopened(&harness);
@@ -414,11 +444,15 @@ fn a_part_head_is_kept_once() {
     &map,
     &file(&format!("; filename=\"{name}\""), &[]),
   );
-  let harness = sent(Options::new(), &post(&input), |harness| {
-    for number in 0..1_000 {
-      harness.reader(number, Reader::Never);
-    }
-  });
+  let harness = sent(
+    Options::new().with_max_uploads(1_000),
+    &post(&input),
+    |harness| {
+      for number in 0..1_000 {
+        harness.reader(number, Reader::Never);
+      }
+    },
+  );
   let mut places = Vec::new();
   for seen in harness.actions() {
     if let Seen::UploadStart { filename, .. } = seen {
@@ -504,14 +538,14 @@ fn a_continue_waits_for_the_answer() {
 #[test]
 fn a_refused_form_frees_its_operation() {
   let request = operations(QUERY, r#"{"f":null}"#);
-  for content in [
-    body(&operations("mutation {", "{}"), "{}", ""),
-    body(&operations("{ nope }", "{}"), "{}", ""),
-    body(&request, "{ x }", ""),
+  for (content, status) in [
+    (body(&operations("mutation {", "{}"), "{}", ""), 400),
+    (body(&operations("{ nope }", "{}"), "{}", ""), 422),
+    (body(&request, "{ x }", ""), 400),
   ] {
     let input = post_with(&content, &[ACCEPT_G]) + &post_hello();
     let mut harness = sent(Options::new(), &input, |_| {});
-    assert_eq!(statuses(&harness), [400, 200]);
+    assert_eq!(statuses(&harness), [status, 200]);
     let output = harness.take_output();
     assert!(output.ends_with(hello(G).as_str()), "{output}");
   }
@@ -567,11 +601,41 @@ fn uncoerced() -> String {
 fn an_operation_refused_after_begin() {
   let input = post_with(&body(&uncoerced(), MAP, &a_txt()), &[ACCEPT_G]);
   let mut harness = sent(Options::new(), &input, |_| {});
-  one_error(&harness.take_output(), "400 Bad Request", G);
+  one_error(&harness.take_output(), "422 Unprocessable Content", G);
   assert_eq!(harness.begun(), 1);
   assert!(starts(&harness).is_empty());
   assert_eq!(ends(&harness), [Err(UploadError::Truncated)]);
   assert_eq!(harness.transport(), TransportState::Open);
+}
+
+#[test]
+fn multipart_post_preconditions_fail_before_upload_or_resolver() {
+  let failed_reply = reply("412 Precondition Failed", &[NO_BODY, VARY], "");
+  for header in [
+    r#"If-Match: "x""#,
+    r#"If-Match: W/"stale""#,
+    "If-None-Match: *",
+  ] {
+    let input = post_with(&upload_of(&a_txt()), &[header]);
+    let mut harness = sent(Options::new(), &input, |harness| {
+      harness.adds("begin", "X-Trace-Id", "7");
+      harness.adds("begin", "Cache-Control", "public, max-age=60");
+    });
+    assert_eq!(harness.asked(), 0, "{header}");
+    assert!(starts(&harness).is_empty(), "{header}");
+    assert_eq!(ends(&harness), [Err(UploadError::Truncated)], "{header}");
+    assert_eq!(harness.ended().len(), 1, "{header}");
+    assert_eq!(harness.ended()[0].1, EndReason::Closed, "{header}");
+    assert_eq!(harness.transport(), TransportState::Open, "{header}");
+    assert_eq!(harness.take_output(), failed_reply, "{header}");
+  }
+
+  for header in ["If-Match: *", r#"If-None-Match: "x""#] {
+    let input = post_with(&upload_of(&a_txt()), &[header]);
+    let mut harness = sent(Options::new(), &input, |_| {});
+    assert_eq!(harness.take_output(), uploaded("a.txt:5"), "{header}");
+    assert_eq!(ends(&harness), [Ok(())], "{header}");
+  }
 }
 
 #[test]
@@ -584,7 +648,7 @@ fn the_tail_is_still_to_come() {
     let check = |cuts: &[usize]| {
       let mut harness = split(options(), input.as_bytes(), cuts);
       let output = harness.take_output();
-      assert!(output.starts_with("HTTP/1.1 400 "), "{output}");
+      assert!(output.starts_with("HTTP/1.1 422 "), "{output}");
       assert_eq!(output.contains(CLOSE), !stays, "{behind} at {cuts:?}");
       let is_open = harness.transport() == TransportState::Open;
       assert_eq!(is_open, stays, "{behind} at {cuts:?}");
@@ -628,7 +692,7 @@ fn the_opening_pumps_a_full_buffer() {
 fn a_tail_never_becomes_a_request() {
   let smuggled = part("name=\"0\"", &[], "GET /x HTTP/1.1\r\n\r\n");
   let content = body(&uncoerced(), MAP, &smuggled);
-  for (accept, status) in [(ACCEPT_G, 400), ("Accept: text/event-stream", 200)] {
+  for (accept, status) in [(ACCEPT_G, 422), ("Accept: text/event-stream", 200)] {
     let input = post_with(&content, &[accept]) + &post_hello();
     let mut harness = sent(Options::new(), &input, |_| {});
     assert_eq!(statuses(&harness), [status, 200], "{accept}");
@@ -760,7 +824,7 @@ fn a_reader_that_lets_go() {
 #[test]
 fn every_split_reads_the_same_form() {
   let mut inputs = vec![post(&upload_of(&a_txt()))];
-  inputs.extend(malformed());
+  inputs.extend(malformed().into_iter().map(|(input, _, _)| input));
   inputs.extend(unreadable_heads());
   for input in inputs {
     let mut whole = split(Options::new(), input.as_bytes(), &[]);
@@ -772,4 +836,22 @@ fn every_split_reads_the_same_form() {
       assert_eq!(of_uploads(&harness), uploads, "{cuts:?} of {input}");
     });
   }
+}
+
+#[test]
+fn max_uploads_refuses_one_file_mapped_to_too_many_paths() {
+  let options = Options::new().with_max_uploads(1);
+  let ops = operations(
+    "mutation ($files: [Upload!]!) { uploads(files: $files) }",
+    r#"{"files":[null,null]}"#,
+  );
+  let map = r#"{"0":["variables.files.0","variables.files.1"]}"#;
+  let input = post(&body(&ops, map, &a_txt()));
+  let harness = sent(options, &input, |_| {});
+  assert_eq!(harness.begun(), 0);
+  assert!(
+    matches!(statuses(&harness)[..], [400 | 422]),
+    "{:?}",
+    statuses(&harness)
+  );
 }

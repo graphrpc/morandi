@@ -38,10 +38,25 @@ fn release(harness: &mut Harness) {
 
 #[test]
 fn a_complete_goes_first() {
+  // Under output backpressure, `complete` overtakes queued pings and cancels the operation
+  // immediately without emitting its waiting result.
   let mut harness = held();
   harness.subscribe("1", TICKS);
   let op = harness.asked_sources()[0];
   harness.send(PING);
+  harness.give(op, TestValue::Int(1));
+  harness.complete("1");
+  assert_eq!(harness.ended(), &[(op, EndReason::Cancelled)]);
+  release(&mut harness);
+  assert_eq!(harness.ws_frames(), [pong()]);
+
+  // Behind a waiting `subscribe`, reading stops so `complete` waits until room returns, and still
+  // runs ahead of queued outputs once room frees.
+  let mut harness = held();
+  harness.subscribe("1", TICKS);
+  let op = harness.asked_sources()[0];
+  harness.send(PING);
+  harness.subscribe("2", TICKS);
   harness.give(op, TestValue::Int(1));
   harness.complete("1");
   assert!(harness.ended().is_empty());
@@ -84,7 +99,7 @@ fn a_complete_drops_what_waits_to_open() {
   harness.feed(&input);
   assert_eq!(harness.begun(), 0);
   harness.complete("1");
-  assert_eq!(harness.raised(COMPLETED), 0);
+  assert_eq!(harness.raised(COMPLETED), 1);
   release(&mut harness);
   assert_eq!(harness.begun(), 0);
   assert_eq!(harness.raised(COMPLETED), 1);

@@ -141,7 +141,7 @@ fn an_operation_that_is_refused_states_what_begin_added() {
     (subscription, Class::Operator),
   ] {
     let output = traced(Options::new, sends(input, class));
-    assert!(output.starts_with("HTTP/1.1 400 "), "{output}");
+    assert!(output.starts_with("HTTP/1.1 422 "), "{output}");
   }
   let get = request("GET /graphql?query=mutation%7Bwrite%7D", &[]);
   let output = traced(Options::new, sends(get, Class::Operator));
@@ -467,7 +467,12 @@ fn a_rule_for_caches() {
       let output = harness.take_output();
       let (_, body) = output.split_once("\r\n\r\n").unwrap();
       assert_eq!(body.contains("errors"), fails, "{body}");
-      assert_eq!(output, json_with("200 OK", stated, media, body));
+      let status = if fails {
+        "294 Partial Success"
+      } else {
+        "200 OK"
+      };
+      assert_eq!(output, json_with(status, stated, media, body));
     }
   }
 }

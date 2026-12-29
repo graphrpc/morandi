@@ -68,7 +68,6 @@ fn what_is_no_request_is_refused() {
     "/graphql?x=1",
     "/graphql?query=a&query=b",
     "/graphql?query=a&variables=&variables=",
-    "/graphql?query=%00",
     "/graphql?query=%FF",
     "/graphql?query=%7",
     "/graphql?query=%zz",
@@ -78,4 +77,10 @@ fn what_is_no_request_is_refused() {
   ] {
     assert!(read(target).is_err(), "{target}");
   }
+}
+
+#[test]
+fn a_percent_encoded_nul_in_a_comment_is_decoded() {
+  let decoded = read("/graphql?query=%23%00%0A%7B%20hello%20%7D").unwrap();
+  assert_eq!(decoded.query, "#\0\n{ hello }");
 }

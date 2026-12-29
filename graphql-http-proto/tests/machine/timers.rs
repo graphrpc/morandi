@@ -226,3 +226,26 @@ fn zero_is_no_limit() {
     &unsupported_and_closed(),
   );
 }
+
+#[test]
+fn a_body_timeout_preserves_a_queued_final_response() {
+  let options = no_rates()
+    .with_body_idle_timeout(Duration::from_secs(5))
+    .with_write_stall_timeout(Duration::from_secs(30));
+  let mut harness = Harness::new(options);
+  harness.set_ack(Ack::Hold);
+  harness.feed(counted().as_bytes());
+  assert!(harness.queued() > 0);
+
+  harness.advance(5_000);
+  assert_ne!(harness.transport(), TransportState::Closed);
+  assert!(harness.queued() > 0);
+
+  harness.set_ack(Ack::Whole);
+  harness.tick();
+  assert_output(
+    &harness,
+    &unsupported(),
+    "queued final response survives body timeout",
+  );
+}

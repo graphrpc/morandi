@@ -81,3 +81,14 @@ fn a_declared_length_costs_no_memory() {
   assert_eq!(body.as_slice(), b"a");
   assert!(body.capacity() < 65_536, "{} octets", body.capacity());
 }
+
+#[test]
+fn content_length_with_leading_empty_line_matches_parser() {
+  let five = Content::Counted(NonZeroU64::new(5).unwrap());
+  for framing in [
+    "Content-Length: \r\nContent-Length: 5\r\n",
+    "Content-Length: ,\r\nContent-Length: 5\r\n",
+  ] {
+    assert_eq!(read(&post(framing)), (five, Some(5), false), "{framing:?}");
+  }
+}

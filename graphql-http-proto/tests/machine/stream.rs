@@ -246,7 +246,7 @@ fn errors_before_the_stream() {
     (
       asks_for("query A { hello } query B { hello }"),
       Class::Operator,
-      false,
+      true,
       false,
     ),
     (variables.to_owned(), Class::Operator, true, true),
@@ -337,8 +337,10 @@ fn a_result_has_a_limit_on_a_stream() {
   let mut harness = sent(twenty, &post(TICKS, &[EXACT]), |harness| {
     harness.source("ticks", ticks(&[1, 22]));
   });
-  let expected = [K, &tick(1), &too_large, D, LAST];
+  // `too_large` (45 bytes) also exceeds the 20-byte ceiling, so the stream ends without it.
+  let expected = [K, &tick(1), LAST];
   assert_stream(&harness.take_output(), false, &expected);
+  assert_eq!(harness.transport(), TransportState::CloseAfterFlush);
   assert_eq!(reasons(&harness), [EndReason::Failed]);
 }
 
@@ -588,7 +590,7 @@ fn an_event_stream_is_no_download() {
   let input = post(TICKS, &[EXACT]).replacen("HTTP/1.1", "HTTP/1.0", 1);
   let mut harness = sent(silent(), &input, |harness| harness.set_ack(Ack::Hold));
   harness.advance(30_000);
-  assert_eq!(harness.transport(), TransportState::Closed);
+  assert_eq!(harness.transport(), TransportState::Abort);
 }
 
 /// The head of a stream was written, and its comment, and no event.
@@ -729,4 +731,81 @@ fn answers_and_pieces_change_nothing() {
     harness.authenticate(who(Class::Operator));
     assert_output(&harness, &expected, &format!("cut at {cuts:?}"));
   });
+}
+
+#[test]
+fn a_cut_http_1_0_event_stream_aborts() {
+  let input = post(TICKS, &[EXACT]).replacen("HTTP/1.1", "HTTP/1.0", 1);
+
+  let mut stalled = sent(silent(), &input, |harness| harness.set_ack(Ack::Hold));
+  stalled.advance(30_000);
+  assert_eq!(stalled.transport(), TransportState::Abort);
+
+  let mut cut = sent(silent(), &input, |_| {});
+  cut.shutdown(0);
+  assert_eq!(cut.transport(), TransportState::Abort);
+}
+
+#[test]
+fn an_explicit_stream_weight_streams_validation_errors() {
+  let input = post("{ nope }", &["Accept: text/event-stream;q=1"]);
+  let mut harness = sent(Options::new(), &input, |_| {});
+  let output = harness.take_output();
+  let body = output
+    .strip_prefix(head(false).as_str())
+    .unwrap_or_else(|| panic!("expected event stream response, got: {output}"));
+  let (events, rest) = chunks(body);
+  assert_eq!(rest, "");
+  assert_eq!(events.len(), 4, "{events:?}");
+  assert_eq!(events[0], K);
+  assert!(events[1].starts_with("event: next\ndata: {\"errors\":["));
+  assert!(!events[1].contains("\"data\""));
+  assert_eq!(events[2], D);
+  assert_eq!(events[3], LAST);
+}
+
+#[test]
+fn validation_errors_stream_when_no_json_is_accepted() {
+  let input = post(
+    "{ nope }",
+    &["Accept: text/event-stream, application/json;q=0"],
+  );
+  let mut harness = sent(Options::new(), &input, |_| {});
+  assert_errors_stream(&harness.take_output());
+}
+
+#[test]
+fn stream_errors_use_accepted_json_or_stream_no_operation() {
+  let accept =
+    "Accept: text/event-stream, application/graphql-response+json;q=0.5, application/json;q=0";
+  // With `application/json;q=0` and `application/graphql-response+json;q=0.5`, pre-stream errors
+  // (parse, not-well-formed, validation, no operation) use the accepted JSON type, never refused
+  // `application/json`.
+  for body in [
+    "{}".to_owned(),
+    asks_for("{ hello("),
+    asks_for("{ nope }"),
+    r#"{"query":"query A { hello }","operationName":"B"}"#.to_owned(),
+  ] {
+    let mut harness = sent(Options::new(), &post_body(&body, &[accept]), |_| {});
+    one_error(&harness.take_output(), "400 Bad Request", G);
+  }
+
+  // With no JSON type accepted at all, `NoOperation` streams as an error event like validation.
+  let no_op = r#"{"query":"query A { hello }","operationName":"B"}"#;
+  let mut harness = sent(Options::new(), &post_body(no_op, &[EXACT]), |_| {});
+  assert_errors_stream(&harness.take_output());
+}
+
+#[test]
+fn oversized_error_from_open_source_emits_response_bytes_limit_hit() {
+  let options = Options::new().with_response_bytes_max(NonZeroU32::MIN);
+  let harness = sent(options, &post(TICKS, &[EXACT]), |harness| {
+    harness.source("ticks", [SourceStep::Fail("failed")]);
+  });
+  let hit = Event::LimitHit {
+    limit: LimitKind::ResponseBytes,
+  };
+  assert_eq!(harness.raised(hit), 1);
+  assert_eq!(harness.transport(), TransportState::CloseAfterFlush);
 }

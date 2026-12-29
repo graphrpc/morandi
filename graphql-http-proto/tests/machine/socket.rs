@@ -382,3 +382,57 @@ fn a_reset_ends_a_socket() {
   assert_eq!(closed(&harness), [1_006]);
   assert_eq!(harness.transport(), TransportState::Closed);
 }
+
+#[test]
+fn eof_under_backpressure_ends_socket_and_starts_mutation_drain_timeout() {
+  let options = Options::new()
+    .with_transmit_high_water(NonZeroU32::MIN)
+    .with_write_stall_timeout(Duration::ZERO)
+    .with_rate_window(Duration::ZERO)
+    .with_ws_keepalive(None)
+    .with_drain_timeout(Duration::from_secs(5));
+  let mut harness = Harness::acked(options);
+  harness.subscribe("m", "mutation { write(v: 1) }");
+  harness.subscribe("s", TICKS);
+  assert_eq!(harness.asked(), 1);
+
+  harness.set_ack(Ack::Hold);
+  let sub = harness.asked_sources()[0];
+  harness.give(sub, TestValue::Int(1));
+  assert!(harness.queued() > 0);
+
+  harness.eof();
+  assert_eq!(closed(&harness), [1_006]);
+  assert_eq!(reasons(&harness), [EndReason::Closed]);
+  assert_eq!(harness.transport(), TransportState::CloseAfterFlush);
+  assert_eq!(harness.next_timeout(), Some(5_000));
+
+  harness.advance(5_000);
+  assert_eq!(reasons(&harness), [EndReason::Closed, EndReason::Closed]);
+}
+
+#[test]
+fn close_timeout_starts_when_close_frame_is_written() {
+  let options = Options::new()
+    .with_ws_close_timeout(Duration::from_secs(5))
+    .with_write_stall_timeout(Duration::from_secs(30))
+    .with_rate_window(Duration::ZERO)
+    .with_ws_keepalive(None);
+  let mut harness = Harness::acked(options);
+  harness.set_ack(Ack::Hold);
+  harness.subscribe("1", "{ big(n: 1000) }");
+  harness.send("{");
+  assert!(harness.queued() > 1_000);
+
+  harness.advance(5_000);
+  assert_eq!(harness.transport(), TransportState::Open);
+  assert!(harness.queued() > 1_000);
+
+  harness.set_ack(Ack::Whole);
+  harness.tick();
+  assert!(harness.ws_frames().contains(&closes(4_400)));
+  harness.advance(4_999);
+  assert_eq!(harness.transport(), TransportState::Open);
+  harness.advance(1);
+  assert_eq!(harness.transport(), TransportState::Closed);
+}

@@ -98,10 +98,10 @@ fn each_request_asks_again() {
   harness.authenticate(who(Class::Agent));
   let output = harness.take_output();
   assert!(
-    output.starts_with("HTTP/1.1 400 Bad Request\r\n"),
+    output.starts_with("HTTP/1.1 422 Unprocessable Content\r\n"),
     "{output}"
   );
-  one_error(&output, "400 Bad Request", G);
+  one_error(&output, "422 Unprocessable Content", G);
   assert_eq!(harness.begun(), 1);
 }
 

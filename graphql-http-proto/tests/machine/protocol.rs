@@ -1,5 +1,7 @@
 //! graphql-transport-ws: what each message does, and what the server says.
 
+use core::{num::NonZeroU32, time::Duration};
+
 use graphql_http_proto::{
   AuthInput, Denial, DropReason, EndReason, LimitKind, Options, StaleKind, TransportState,
 };
@@ -8,7 +10,8 @@ use morandi_proto::json::Value;
 use crate::{
   app::{Class, SourceStep, TestValue},
   harness::{
-    Event, Frame, Harness, Seen, closes, done, failed, next, subscribe, tick, ticks, who, ws_frame,
+    Ack, Event, Frame, Harness, Seen, closes, done, failed, next, subscribe, tick, ticks, who,
+    ws_frame, ws_text,
   },
   reply::{G, SWITCHED, asks_for, hello, post, post_hello, upgrade, upgrade_with},
 };
@@ -478,4 +481,371 @@ fn an_answer_to_a_request_before_the_upgrade() {
   harness.answer("slow", TestValue::Text("b".to_owned()));
   let slow = next("1", r#"{"data":{"slow":"b"}}"#);
   assert_eq!(harness.ws_frames(), [slow, done("1")]);
+}
+
+#[test]
+fn a_subscribe_queued_before_ack_under_backpressure_closes_4401() {
+  let options = Options::new().with_transmit_high_water(NonZeroU32::MIN);
+  let mut harness = Harness::up(options);
+  harness.set_ack(Ack::Hold);
+  let mut input = ws_text(INIT);
+  input.extend(ws_text(r#"{"type":"ping"}"#));
+  input.extend(ws_text(&subscribe("1", "{ hello }")));
+  harness.feed(&input);
+
+  if harness.questions() > 0 {
+    harness.authenticate(who(Class::Operator));
+  }
+  harness.set_ack(Ack::Whole);
+  harness.tick();
+  assert_eq!(harness.begun(), 0);
+  assert_eq!(harness.raised(Event::WsClosed { code: 4_401 }), 1);
+  assert!(harness.ws_frames().contains(&closes(4_401)));
+}
+
+#[test]
+fn init_timeout_starts_when_upgrade_response_is_written() {
+  let options = Options::new()
+    .with_init_timeout(Duration::from_secs(3))
+    .with_write_stall_timeout(Duration::from_secs(30))
+    .with_rate_window(Duration::ZERO);
+  let mut harness = Harness::new(options);
+  harness.set_ack(Ack::Hold);
+  harness.feed(upgrade().as_bytes());
+  harness.advance(3_000);
+
+  harness.set_ack(Ack::Whole);
+  harness.tick();
+  assert_eq!(harness.raised(Event::WsClosed { code: 4_408 }), 0);
+  assert_eq!(harness.take_output_octets(), SWITCHED.as_bytes());
+
+  harness.advance(2_999);
+  assert!(harness.ws_frames().is_empty());
+  harness.advance(1);
+  assert_eq!(harness.ws_frames(), [closes(4_408)]);
+}
+
+#[test]
+fn an_init_behind_a_ping_under_backpressure_does_not_time_out_4408() {
+  let options = Options::new()
+    .with_transmit_high_water(NonZeroU32::MIN)
+    .with_init_timeout(Duration::from_secs(3))
+    .with_write_stall_timeout(Duration::from_secs(30))
+    .with_rate_window(Duration::ZERO);
+  let mut harness = Harness::up(options);
+  harness.set_ack(Ack::Hold);
+  let mut input = ws_text(r#"{"type":"ping"}"#);
+  input.extend(ws_text(INIT));
+  harness.feed(&input);
+
+  harness.advance(3_000);
+  assert_eq!(harness.raised(Event::WsClosed { code: 4_408 }), 0);
+  assert_eq!(harness.questions(), 1);
+}
+
+#[test]
+fn a_subscribe_while_connection_ack_is_unwritten_closes_4401() {
+  let mut harness = Harness::up(Options::new());
+  harness.send(INIT);
+  harness.set_ack(Ack::Hold);
+  harness.authenticate(who(Class::Operator));
+  assert!(harness.queued() > 0);
+
+  // `connection_ack` is queued in `tx` but has not been transmitted yet.
+  harness.subscribe("1", "{ hello }");
+  harness.set_ack(Ack::Whole);
+  harness.tick();
+  assert_eq!(harness.begun(), 0);
+  assert_eq!(harness.raised(Event::WsClosed { code: 4_401 }), 1);
+  assert!(harness.ws_frames().contains(&closes(4_401)));
+}
+
+#[test]
+fn an_empty_pre_ack_fragment_followed_by_post_ack_subscribe_closes_4401() {
+  let mut harness = Harness::up(Options::new());
+  harness.send(INIT);
+  // Empty non-final text frame starts a fragmented message before `connection_ack`.
+  harness.feed(&ws_frame(false, 1, b""));
+  harness.authenticate(who(Class::Operator));
+  assert_eq!(harness.ws_frames(), [ack()]);
+
+  // Continuation completes the `subscribe` after `connection_ack` was transmitted.
+  let payload = subscribe("1", "{ hello }");
+  harness.feed(&ws_frame(true, 0, payload.as_bytes()));
+  assert_eq!(harness.begun(), 0);
+  assert_eq!(harness.raised(Event::WsClosed { code: 4_401 }), 1);
+  assert_eq!(harness.ws_frames(), [closes(4_401)]);
+}
+
+#[test]
+fn an_init_in_a_later_read_behind_queued_pings_under_backpressure_succeeds() {
+  let options = Options::new()
+    .with_transmit_high_water(NonZeroU32::MIN)
+    .with_init_timeout(Duration::from_secs(3))
+    .with_write_stall_timeout(Duration::from_secs(30))
+    .with_rate_window(Duration::ZERO);
+  let mut harness = Harness::up(options);
+  harness.set_ack(Ack::Hold);
+  // First ping fills `tx` above high-water; second ping waits while `tx` stays full.
+  let mut pings = ws_text(r#"{"type":"ping"}"#);
+  pings.extend(ws_text(r#"{"type":"ping"}"#));
+  harness.feed(&pings);
+  assert_eq!(harness.questions(), 0);
+
+  // `connection_init` arrives in a separate read while output is still blocked.
+  harness.feed(&ws_text(INIT));
+  assert_eq!(harness.questions(), 1);
+  harness.advance(3_000);
+  assert_eq!(harness.raised(Event::WsClosed { code: 4_408 }), 0);
+
+  harness.authenticate(who(Class::Operator));
+  harness.set_ack(Ack::Whole);
+  harness.tick();
+  let frames = harness.ws_frames();
+  assert!(frames.contains(&ack()), "{frames:?}");
+}
+
+#[test]
+fn a_partial_pre_ack_frame_header_followed_by_post_ack_subscribe_closes_4401() {
+  let mut harness = Harness::up(Options::new());
+  harness.send(INIT);
+  harness.set_ack(Ack::Hold);
+  harness.authenticate(who(Class::Operator));
+  assert!(harness.queued() > 0);
+
+  // Five bytes of a six-byte masked text frame header arrive before `connection_ack` is written.
+  let frame = ws_text(&subscribe("1", "{ hello }"));
+  harness.feed(&frame[..5]);
+
+  // Transmit `connection_ack`, then feed the remaining mask byte and payload.
+  harness.set_ack(Ack::Whole);
+  harness.tick();
+  assert_eq!(harness.ws_frames(), [ack()]);
+
+  harness.feed(&frame[5..]);
+  assert_eq!(harness.begun(), 0);
+  assert_eq!(harness.raised(Event::WsClosed { code: 4_401 }), 1);
+  assert_eq!(harness.ws_frames(), [closes(4_401)]);
+
+  // A partial WebSocket Ping control frame header before `connection_ack` must not taint a
+  // post-ack `subscribe` that follows it.
+  let mut harness = Harness::up(Options::new());
+  harness.send(INIT);
+  harness.set_ack(Ack::Hold);
+  harness.authenticate(who(Class::Operator));
+  let ping = ws_frame(true, 9, b"hi");
+  harness.feed(&ping[..5]);
+  harness.set_ack(Ack::Whole);
+  harness.tick();
+  assert_eq!(harness.ws_frames(), [ack()]);
+  harness.feed(&ping[5..]);
+  harness.subscribe("1", "{ hello }");
+  assert_eq!(harness.begun(), 1);
+  assert_eq!(harness.raised(Event::WsClosed { code: 4_401 }), 0);
+}
+
+#[test]
+fn a_split_utf8_char_under_backpressure_keeps_unread_octets_bounded() {
+  let options = Options::new()
+    .with_transmit_high_water(NonZeroU32::MIN)
+    .with_ws_feed_chunk(NonZeroU32::MIN)
+    .with_ws_max_message(NonZeroU32::new(64).unwrap())
+    .with_rate_window(Duration::ZERO);
+  let mut harness = Harness::up(options);
+  harness.set_ack(Ack::Hold);
+
+  // Two pre-init pings fill `tx` above high-water and leave 15 octets deferred.
+  let mut input = ws_text(r#"{"type":"ping"}"#);
+  input.extend(ws_text(r#"{"type":"ping"}"#));
+  // 49 ASCII bytes + 2-byte UTF-8 `é` + 3-byte suffix = 54 bytes (<= 64 max message).
+  let third = format!(
+    r#"{{"type":"ping","payload":{{"x":"{}é"}}}}"#,
+    "a".repeat(18)
+  );
+  assert_eq!(third.len(), 54);
+  input.extend(ws_text(&third));
+  harness.feed(&input);
+
+  // Once output room returns, all three pings are answered with pongs.
+  harness.set_ack(Ack::Whole);
+  harness.tick();
+  let pongs = harness
+    .ws_frames()
+    .into_iter()
+    .filter(|frame| matches!(frame, Frame::Text(text) if text.contains(r#""type":"pong""#)))
+    .count();
+  assert_eq!(pongs, 3);
+}
+
+#[test]
+fn many_ws_control_pings_under_backpressure_do_not_block_init() {
+  let options = Options::new()
+    .with_transmit_high_water(NonZeroU32::MIN)
+    .with_init_timeout(Duration::from_secs(3))
+    .with_write_stall_timeout(Duration::from_secs(30))
+    .with_rate_window(Duration::ZERO);
+  let mut harness = Harness::up(options);
+  harness.set_ack(Ack::Hold);
+
+  // Send more RFC 6455 Ping control frames than `websocket-proto`'s pending-pong cap (16),
+  // leaving their Pong replies unwritten behind a full output queue.
+  let mut pings = Vec::new();
+  for _ in 0..24 {
+    pings.extend(ws_frame(true, 9, b""));
+  }
+  harness.feed(&pings);
+  // `connection_init` arrives in a separate read before the 3s init deadline.
+  harness.feed(&ws_text(INIT));
+
+  harness.advance(3_000);
+  assert_eq!(harness.raised(Event::WsClosed { code: 4_408 }), 0);
+  assert_eq!(harness.questions(), 1);
+
+  harness.authenticate(who(Class::Operator));
+  harness.set_ack(Ack::Whole);
+  harness.tick();
+  assert!(harness.ws_frames().contains(&ack()));
+}
+
+#[test]
+fn exact_limit_ascii_init_under_backpressure_does_not_stall() {
+  let options = Options::new()
+    .with_transmit_high_water(NonZeroU32::MIN)
+    .with_ws_feed_chunk(NonZeroU32::MIN)
+    .with_ws_max_message(NonZeroU32::new(26).unwrap())
+    .with_init_timeout(Duration::from_secs(3))
+    .with_write_stall_timeout(Duration::from_secs(30))
+    .with_rate_window(Duration::ZERO);
+  let mut harness = Harness::up(options);
+  harness.set_ack(Ack::Hold);
+
+  // A GraphQL ping leaves its pong queued above high-water, then an exact-limit 26-byte ASCII
+  // `connection_init` arrives.
+  assert_eq!(INIT.len(), 26);
+  harness.feed(&ws_text(r#"{"type":"ping"}"#));
+  harness.feed(&ws_text(INIT));
+
+  assert_eq!(harness.questions(), 1);
+  harness.advance(3_000);
+  assert_eq!(harness.raised(Event::WsClosed { code: 4_408 }), 0);
+}
+
+#[test]
+fn ack_arrives_under_a_ping_flood() {
+  let narrow = || {
+    Options::new()
+      .with_transmit_high_water(NonZeroU32::MIN)
+      .with_ws_keepalive(None)
+      .with_write_stall_timeout(Duration::ZERO)
+      .with_rate_window(Duration::ZERO)
+  };
+  let cases = [
+    (ws_frame(true, 9, b""), "WebSocket"),
+    (ws_text(r#"{"type":"ping"}"#), "GraphQL"),
+  ];
+  for (ping, kind) in cases {
+    let mut harness = Harness::up(narrow());
+    harness.set_ack(Ack::Hold);
+    let mut first = ping.clone();
+    first.extend_from_slice(&ping);
+    first.extend(ws_text(INIT));
+    harness.feed(&first);
+    assert_eq!(harness.questions(), 1);
+    harness.authenticate(who(Class::Operator));
+    let mut frames = Vec::new();
+    for _ in 0..8 {
+      harness.feed(&ping);
+      let queued = harness.queued();
+      assert!(queued > 0);
+      harness.ack(queued);
+      frames.extend(harness.ws_frames());
+      if frames.contains(&ack()) {
+        break;
+      }
+    }
+    assert!(
+      frames.contains(&ack()),
+      "connection_ack starved behind sustained {kind} pings: {frames:?}"
+    );
+  }
+}
+
+#[test]
+fn everything_that_waited_is_sent_after_a_ping_flood_ends() {
+  let options = Options::new()
+    .with_transmit_high_water(NonZeroU32::MIN)
+    .with_ws_keepalive(None)
+    .with_write_stall_timeout(Duration::ZERO)
+    .with_rate_window(Duration::ZERO);
+  let mut harness = Harness::acked(options);
+  harness.subscribe("s", TICKS);
+  harness.subscribe("q", "{ slow }");
+  let sub_op = harness.asked_sources()[0];
+  let demands_of = |harness: &Harness| {
+    harness
+      .actions()
+      .iter()
+      .filter(|seen| matches!(seen, Seen::SourceDemand { op } if *op == sub_op))
+      .count()
+  };
+  assert_eq!(demands_of(&harness), 1);
+
+  // Fill `tx` with tick 1 so the next `SourceDemand` waits, and resolve `"q"` behind full output.
+  harness.set_ack(Ack::Hold);
+  harness.give(sub_op, TestValue::Int(1));
+  assert!(harness.queued() > 0);
+  harness.answer("slow", TestValue::Text("ok".to_owned()));
+
+  // Flood more WebSocket Pings than `websocket-proto`'s 16-entry Pong cap, plus GraphQL pings and
+  // a waiting `subscribe` behind them.
+  let gql_count = 32_usize;
+  let mut flood = Vec::new();
+  for _ in 0..24 {
+    flood.extend(ws_frame(true, 9, b"p"));
+  }
+  for i in 0..gql_count {
+    flood.extend(ws_text(&format!(
+      r#"{{"type":"ping","payload":{{"n":{i}}}}}"#
+    )));
+  }
+  flood.extend(ws_text(&subscribe("late", "{ hello }")));
+  harness.feed(&flood);
+
+  let mut frames = Vec::new();
+  for _ in 0..6 {
+    harness.feed(&ws_frame(true, 9, b"p"));
+    let queued = harness.queued();
+    assert!(queued > 0);
+    harness.ack(queued);
+    frames.extend(harness.ws_frames());
+  }
+
+  // End the flood and let everything drain.
+  harness.set_ack(Ack::Whole);
+  harness.tick();
+  frames.extend(harness.ws_frames());
+
+  assert!(demands_of(&harness) > 1);
+  harness.give(sub_op, TestValue::Int(2));
+  frames.extend(harness.ws_frames());
+
+  let gql_pongs: Vec<&str> = frames
+    .iter()
+    .filter_map(|frame| match frame {
+      Frame::Text(text) if text.contains(r#""type":"pong""#) => Some(text.as_str()),
+      _ => None,
+    })
+    .collect();
+  let expected_pongs: Vec<String> = (0..gql_count)
+    .map(|i| format!(r#"{{"type":"pong","payload":{{"n":{i}}}}}"#))
+    .collect();
+  assert_eq!(gql_pongs, expected_pongs);
+  assert!(frames.contains(&tick("s", 1)) && frames.contains(&tick("s", 2)));
+  assert!(frames.contains(&next("q", r#"{"data":{"slow":"ok"}}"#)) && frames.contains(&done("q")));
+  assert!(
+    frames.contains(&next("late", r#"{"data":{"hello":"world"}}"#))
+      && frames.contains(&done("late"))
+  );
+  assert!(frames.contains(&Frame::Pong(b"p".to_vec())));
+  assert_eq!(harness.queued(), 0);
 }

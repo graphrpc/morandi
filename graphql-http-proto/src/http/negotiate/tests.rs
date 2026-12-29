@@ -94,19 +94,23 @@ fn a_request_that_names_nothing_gets_what_the_options_say() {
 
 #[test]
 fn a_stream_is_picked_by_its_name() {
-  let loose = Some(Media::EventStream { exact: false });
+  let loose = Some(Media::EventStream(Some(ResponseMedia::Json)));
   for accept in [
     "text/event-stream, application/json",
     "application/json, text/event-stream",
-    "text/event-stream, text/html",
     "text/event-stream;q=0.5, application/json;q=0.5",
-    "text/event-stream; charset=utf-8",
     "text/event-stream, */*",
   ] {
     assert_eq!(picked(&[accept]), loose, "{accept:?}");
   }
-  let exact = Some(Media::EventStream { exact: true });
-  for accept in ["text/event-stream", " Text/Event-Stream "] {
+  let exact = Some(Media::EventStream(None));
+  for accept in [
+    "text/event-stream",
+    " Text/Event-Stream ",
+    "text/event-stream;q=1",
+    "text/event-stream; charset=utf-8",
+    "text/event-stream, text/html",
+  ] {
     assert_eq!(picked(&[accept]), exact, "{accept:?}");
   }
   for accept in [
@@ -120,4 +124,84 @@ fn a_stream_is_picked_by_its_name() {
   for accept in ["text/event-stream;q=0", "text/*"] {
     assert_eq!(picked(&[accept]), None, "{accept:?}");
   }
+}
+
+#[test]
+fn quoted_comma_in_accept_parameter_is_not_a_separate_range() {
+  assert_eq!(
+    picked(&[r#"text/html; ext="a, application/json, b""#]),
+    None
+  );
+  assert_eq!(
+    picked(&[r#"text/html; ext="a, application/json, b", application/graphql-response+json"#]),
+    GRAPHQL
+  );
+  assert_eq!(
+    picked(&[r#"application/graphql-response+json; ext="a,b""#]),
+    None
+  );
+}
+
+#[test]
+fn more_specific_zero_weight_excludes_media_type() {
+  for accept in [
+    "application/json; charset=utf-8; q=0, application/json; q=0.8",
+    "application/json; q=0.8, application/json; charset=utf-8; q=0",
+  ] {
+    assert_eq!(picked(&[accept]), None, "{accept:?}");
+  }
+  assert_eq!(
+    picked(&[
+      "application/json; charset=utf-8; q=0, application/json; q=1, \
+       application/graphql-response+json; q=0.5"
+    ]),
+    GRAPHQL
+  );
+}
+
+#[test]
+fn unsupported_accept_parameters_match_nothing() {
+  assert_eq!(
+    picked(&["application/json, application/json;profile=v2;q=0"]),
+    JSON
+  );
+  assert_eq!(
+    picked(&["application/json;profile=v2, application/json;q=0"]),
+    None
+  );
+  assert_eq!(picked(&["application/json;profile=v2"]), None);
+}
+
+#[test]
+fn repeated_charset_parameter_does_not_increase_specificity() {
+  assert_eq!(
+    picked(&["application/json;charset=utf-8;q=0, \
+       application/json;charset=utf-8;charset=utf-8;q=1, \
+       application/graphql-response+json;q=0.5"]),
+    GRAPHQL
+  );
+}
+
+#[test]
+fn stream_carries_accepted_json_type_beside_stream() {
+  let exact = Some(Media::EventStream(None));
+  let graphql = Some(Media::EventStream(Some(ResponseMedia::GraphqlResponseJson)));
+  let plain = Some(Media::EventStream(Some(ResponseMedia::Json)));
+  assert_eq!(
+    picked(&["text/event-stream, application/graphql-response+json;q=0.5, application/json;q=0"]),
+    graphql
+  );
+  assert_eq!(
+    picked(&["text/event-stream, application/graphql-response+json;q=0.5"]),
+    graphql
+  );
+  assert_eq!(
+    picked(&["text/event-stream, */*;q=0.5, application/json;q=0"]),
+    graphql
+  );
+  assert_eq!(
+    picked(&["text/event-stream, application/graphql-response+json;q=0.5, application/json;q=0.5"]),
+    plain
+  );
+  assert_eq!(picked(&["text/event-stream, application/json;q=0"]), exact);
 }

@@ -456,3 +456,737 @@ fn ws_discarded_and_silent_outputs_do_not_retain_oversized_scratch() {
     }
   }
 }
+
+#[test]
+fn batch_ws_complete_forward_and_outlive_avoid_quadratic_scans() {
+  use core::{fmt, num::NonZeroU32};
+  use std::sync::Arc;
+
+  use bytes_1::Bytes;
+  use morandi_proto::{
+    FieldRequest, Leaf, Owned, SourceField,
+    coerce::{Build, Input, Literal, Refusal},
+    json::{Error as JsonError, Json},
+    session::{FieldCx, Resolution, Resolve, Space},
+  };
+  use morandi_compiler::schema::Schema;
+  use morandi_parser::graphql::Syntactic;
+
+  use crate::{
+    Action, App, Authorized, ClassConfig, Connection, Handler, Options, Principal, RequestContext,
+    SchemaClass, SchemaSet, Ticket, Transmit, WriteLeaf,
+  };
+
+  #[derive(Clone)]
+  struct User(SchemaClass);
+  impl Principal for User {
+    fn class(&self) -> SchemaClass {
+      self.0
+    }
+
+    fn share_key(&self) -> &[u8] {
+      b"user"
+    }
+  }
+  struct BatchSpace;
+  impl Build for BatchSpace {
+    type Value = ();
+
+    fn null(&mut self) {}
+    fn int(&mut self, _: i32) {}
+    fn float(&mut self, _: f64) {}
+    fn string(&mut self, _: &str) {}
+    fn boolean(&mut self, _: bool) {}
+    fn enum_value(&mut self, _: &str) {}
+    fn list(&mut self, _: Vec<()>) {}
+    fn object(&mut self, _: Vec<(&str, ())>) {}
+    fn custom_scalar(&mut self, _: &str, _: &impl Input) -> Result<(), Refusal> {
+      Err(Refusal::new("unsupported"))
+    }
+    fn custom_scalar_literal(&mut self, _: &str, _: &impl Literal) -> Result<(), Refusal> {
+      Err(Refusal::new("unsupported"))
+    }
+  }
+  impl Space for BatchSpace {
+    fn is_null(&self, _: &()) -> bool {
+      true
+    }
+    fn as_bool(&self, _: &()) -> Option<bool> {
+      None
+    }
+    fn as_str<'a>(&'a self, _: &'a ()) -> Option<&'a str> {
+      None
+    }
+    fn list_len(&self, _: &()) -> Option<usize> {
+      None
+    }
+    fn list_item(&mut self, _: &(), _: usize) {}
+    fn type_name<'a>(&'a self, _: &'a ()) -> Option<&'a str> {
+      None
+    }
+    fn coerce_leaf(&mut self, _: (), _: Leaf<'_>) -> Option<()> {
+      Some(())
+    }
+  }
+  impl WriteLeaf for BatchSpace {
+    fn write_leaf<W: fmt::Write>(&self, _: &(), json: &mut Json<W>) -> Result<(), JsonError> {
+      json.null()
+    }
+  }
+  enum BatchApp {}
+  impl App for BatchApp {
+    type Principal = User;
+    type Value = ();
+    type Space = BatchSpace;
+    type Peer = ();
+  }
+  struct PendingHandler;
+  impl Resolve<'static, Bytes, BatchSpace, RequestContext<BatchApp>, Owned<Bytes>>
+    for PendingHandler
+  {
+    fn field(
+      &mut self,
+      _: &mut FieldCx<'_, Bytes, BatchSpace, RequestContext<BatchApp>>,
+      _: &FieldRequest<'_, 'static, Bytes, (), Owned<Bytes>>,
+    ) -> Resolution<()> {
+      Resolution::Pending
+    }
+
+    fn source(
+      &mut self,
+      _: &mut FieldCx<'_, Bytes, BatchSpace, RequestContext<BatchApp>>,
+      _: &SourceField<'_, 'static, Bytes, (), Owned<Bytes>>,
+    ) -> Resolution<()> {
+      Resolution::Pending
+    }
+  }
+  impl Handler<BatchApp> for PendingHandler {
+    fn begin(&mut self, _: &RequestContext<BatchApp>) -> (BatchSpace, ()) {
+      (BatchSpace, ())
+    }
+  }
+
+  fn ws_masked_text(text: &str) -> Vec<u8> {
+    const MASK: [u8; 4] = [0x12, 0x34, 0x56, 0x78];
+    let payload = text.as_bytes();
+    let mut out = vec![0x81];
+    match payload.len() {
+      len @ 0..=125 => out.push(0x80 | u8::try_from(len).unwrap()),
+      len @ 126..=65_535 => {
+        out.push(0x80 | 126);
+        out.extend_from_slice(&u16::try_from(len).unwrap().to_be_bytes());
+      }
+      len => {
+        out.push(0x80 | 127);
+        out.extend_from_slice(&u64::try_from(len).unwrap().to_be_bytes());
+      }
+    }
+    out.extend_from_slice(&MASK);
+    for (i, &b) in payload.iter().enumerate() {
+      out.push(b ^ MASK[i % 4]);
+    }
+    out
+  }
+
+  fn feed(conn: &mut Connection<BatchApp>, mut bytes: &[u8]) {
+    while !bytes.is_empty() {
+      let buf = conn.read_buffer().unwrap();
+      let n = buf.len().min(bytes.len());
+      buf[..n].copy_from_slice(&bytes[..n]);
+      bytes = &bytes[n..];
+      conn.handle_read(NOW, n);
+    }
+  }
+
+  fn drain(conn: &mut Connection<BatchApp>) {
+    while let Transmit::Bytes(chunk) = conn.transmit() {
+      let n = chunk.len();
+      conn.handle_transmitted(NOW, n);
+    }
+  }
+
+  const N: usize = 128;
+  let sdl = "type Query { a: String } type Mutation { write: String }";
+  let parsed = Syntactic::new().type_system_document(sdl, &mut ()).unwrap();
+  let schema = Arc::new(Schema::build(parsed.document()).unwrap());
+  let mut set = SchemaSet::new();
+  let class = set
+    .insert(ClassConfig::new(schema).with_subscriptions_per_socket(NonZeroU32::new(256).unwrap()));
+  let schemas = Arc::new(set);
+
+  let mut conn = Connection::new(Arc::new(Options::new()), schemas, NOW);
+  let upgrade = "GET /graphql HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n\
+                 Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+                 Sec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: graphql-transport-ws\r\n\r\n";
+  feed(&mut conn, upgrade.as_bytes());
+  drain(&mut conn);
+  feed(&mut conn, &ws_masked_text(r#"{"type":"connection_init"}"#));
+  let mut ticket: Option<Ticket> = None;
+  while let Some(action) = conn.poll_action() {
+    if let Action::Authenticate { ticket: t, .. } = action {
+      ticket = Some(t);
+    }
+  }
+  conn.handle_authenticated(NOW, ticket.unwrap(), Ok(Authorized::new(User(class))));
+  drain(&mut conn);
+
+  // 1. Batch subscribe + complete before `poll_resolve` compacts `socket.ready` logarithmically.
+  let mut batch = Vec::new();
+  for i in 0..N {
+    batch.extend_from_slice(&ws_masked_text(&format!(
+      r#"{{"id":"q{i}","type":"subscribe","payload":{{"query":"{{ a }}"}}}}"#
+    )));
+  }
+  for i in 0..N {
+    batch.extend_from_slice(&ws_masked_text(&format!(
+      r#"{{"id":"q{i}","type":"complete"}}"#
+    )));
+  }
+  feed(&mut conn, &batch);
+  let socket = conn.phase.socket().expect("socket open");
+  assert_eq!(socket.ready_scans, 3);
+  assert!(!socket.has_ready_operation());
+  assert_eq!(socket.ready_len(), 0);
+
+  // 2. Ending a batch of outliving mutations filters `actions` in one pass.
+  let mut mutations = Vec::new();
+  for i in 0..N {
+    mutations.extend_from_slice(&ws_masked_text(&format!(
+      r#"{{"id":"m{i}","type":"subscribe","payload":{{"query":"mutation {{ write }}"}}}}"#
+    )));
+  }
+  feed(&mut conn, &mutations);
+  let mut handler = PendingHandler;
+  while conn.wants_poll() {
+    conn.poll_resolve(NOW, &mut handler, 64);
+  }
+  // Client reset spares all N begun mutations into `Outliving`.
+  conn.handle_reset(NOW);
+  assert_eq!(conn.outliving.as_ref().map(|o| o.count()), Some(N));
+  conn.forward_action_scans = 0;
+  conn.shutdown(NOW, core::time::Duration::ZERO);
+  assert!(conn.is_finished());
+  assert_eq!(conn.forward_action_scans, 1);
+  let mut ended = 0_usize;
+  while let Some(action) = conn.poll_action() {
+    if matches!(action, Action::OpEnded { .. }) {
+      ended += 1;
+    }
+  }
+  assert_eq!(ended, N);
+}
+
+#[test]
+fn pre_ack_deferred_pings_avoid_quadratic_reparsing() {
+  use core::num::NonZeroU32;
+  use std::sync::Arc;
+
+  use morandi_compiler::schema::Schema;
+  use morandi_parser::graphql::Syntactic;
+
+  use crate::{Action, ClassConfig, Connection, Options, SchemaClass, SchemaSet, Transmit};
+
+  #[derive(Clone)]
+  struct User(SchemaClass);
+  impl crate::Principal for User {
+    fn class(&self) -> SchemaClass {
+      self.0
+    }
+    fn share_key(&self) -> &[u8] {
+      b"user"
+    }
+  }
+  struct Space;
+  impl morandi_proto::coerce::Build for Space {
+    type Value = ();
+    fn null(&mut self) {}
+    fn int(&mut self, _: i32) {}
+    fn float(&mut self, _: f64) {}
+    fn string(&mut self, _: &str) {}
+    fn boolean(&mut self, _: bool) {}
+    fn enum_value(&mut self, _: &str) {}
+    fn list(&mut self, _: Vec<()>) {}
+    fn object(&mut self, _: Vec<(&str, ())>) {}
+    fn custom_scalar(
+      &mut self,
+      _: &str,
+      _: &impl morandi_proto::coerce::Input,
+    ) -> Result<(), morandi_proto::coerce::Refusal> {
+      Err(morandi_proto::coerce::Refusal::new("unsupported"))
+    }
+    fn custom_scalar_literal(
+      &mut self,
+      _: &str,
+      _: &impl morandi_proto::coerce::Literal,
+    ) -> Result<(), morandi_proto::coerce::Refusal> {
+      Err(morandi_proto::coerce::Refusal::new("unsupported"))
+    }
+  }
+  impl morandi_proto::session::Space for Space {
+    fn is_null(&self, _: &()) -> bool {
+      true
+    }
+    fn as_bool(&self, _: &()) -> Option<bool> {
+      None
+    }
+    fn as_str<'a>(&'a self, _: &'a ()) -> Option<&'a str> {
+      None
+    }
+    fn list_len(&self, _: &()) -> Option<usize> {
+      None
+    }
+    fn list_item(&mut self, _: &(), _: usize) {}
+    fn type_name<'a>(&'a self, _: &'a ()) -> Option<&'a str> {
+      None
+    }
+    fn coerce_leaf(&mut self, _: (), _: morandi_proto::Leaf<'_>) -> Option<()> {
+      Some(())
+    }
+  }
+  impl crate::WriteLeaf for Space {
+    fn write_leaf<W: core::fmt::Write>(
+      &self,
+      _: &(),
+      json: &mut morandi_proto::json::Json<W>,
+    ) -> Result<(), morandi_proto::json::Error> {
+      json.null()
+    }
+  }
+  enum MiniApp {}
+  impl crate::App for MiniApp {
+    type Principal = User;
+    type Value = ();
+    type Space = Space;
+    type Peer = ();
+  }
+
+  fn ws_masked_text(text: &str) -> Vec<u8> {
+    const MASK: [u8; 4] = [0x21, 0x43, 0x65, 0x87];
+    let payload = text.as_bytes();
+    let mut out = vec![0x81];
+    out.push(0x80 | u8::try_from(payload.len()).unwrap());
+    out.extend_from_slice(&MASK);
+    for (i, &b) in payload.iter().enumerate() {
+      out.push(b ^ MASK[i % 4]);
+    }
+    out
+  }
+
+  let sdl = "type Query { a: String }";
+  let parsed = Syntactic::new().type_system_document(sdl, &mut ()).unwrap();
+  let schema = Arc::new(Schema::build(parsed.document()).unwrap());
+  let mut set = SchemaSet::new();
+  let _ = set.insert(ClassConfig::new(schema));
+  let options = Options::new().with_transmit_high_water(NonZeroU32::MIN);
+  let mut conn: Connection<MiniApp> = Connection::new(Arc::new(options), Arc::new(set), NOW);
+  let upgrade = "GET /graphql HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n\
+                 Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+                 Sec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: graphql-transport-ws\r\n\r\n";
+  let buf = conn.read_buffer().unwrap();
+  buf[..upgrade.len()].copy_from_slice(upgrade.as_bytes());
+  conn.handle_read(NOW, upgrade.len());
+  while let Transmit::Bytes(chunk) = conn.transmit() {
+    let n = chunk.len();
+    conn.handle_transmitted(NOW, n);
+  }
+
+  // Feed 64 pings followed by 64 pongs and `connection_init` under backpressure.
+  let mut input = Vec::new();
+  for _ in 0..64 {
+    input.extend_from_slice(&ws_masked_text(r#"{"type":"ping"}"#));
+  }
+  for _ in 0..64 {
+    input.extend_from_slice(&ws_masked_text(r#"{"type":"pong"}"#));
+  }
+  input.extend_from_slice(&ws_masked_text(r#"{"type":"connection_init"}"#));
+  let mut slice = input.as_slice();
+  while !slice.is_empty() {
+    let buf = conn.read_buffer().unwrap();
+    let n = buf.len().min(slice.len());
+    buf[..n].copy_from_slice(&slice[..n]);
+    slice = &slice[n..];
+    conn.handle_read(NOW, n);
+  }
+  // A second turn while pings stay blocked must not reparse any queued ping.
+  conn.handle_timeout(NOW);
+  let mut saw_init = false;
+  while let Some(action) = conn.poll_action() {
+    if matches!(action, Action::Authenticate { .. }) {
+      saw_init = true;
+    }
+  }
+  assert!(saw_init);
+  let socket = conn.phase.socket().expect("socket open");
+  assert_eq!(socket.message_parses, 129);
+}
+
+#[test]
+fn sse_unwritable_fallback_over_limit_emits_response_bytes_limit_hit() {
+  use core::{fmt, num::NonZeroU32};
+  use std::sync::Arc;
+
+  use bytes_1::Bytes;
+  use morandi_proto::{
+    FieldRequest, Leaf, Owned, SourceField,
+    coerce::{Build, Input, Literal, Refusal},
+    json::{Error as JsonError, Json},
+    session::{FieldCx, Resolution, Resolve, Space},
+  };
+  use morandi_compiler::schema::Schema;
+  use morandi_parser::graphql::Syntactic;
+
+  use crate::{
+    Action, App, Authorized, ClassConfig, Connection, Event, Handler, LimitKind, Options,
+    Principal, RequestContext, SchemaClass, SchemaSet, Ticket, Transmit, WriteLeaf,
+  };
+
+  #[derive(Clone)]
+  struct User(SchemaClass);
+  impl Principal for User {
+    fn class(&self) -> SchemaClass {
+      self.0
+    }
+    fn share_key(&self) -> &[u8] {
+      b"user"
+    }
+  }
+  struct NanSpace;
+  impl Build for NanSpace {
+    type Value = ();
+    fn null(&mut self) {}
+    fn int(&mut self, _: i32) {}
+    fn float(&mut self, _: f64) {}
+    fn string(&mut self, _: &str) {}
+    fn boolean(&mut self, _: bool) {}
+    fn enum_value(&mut self, _: &str) {}
+    fn list(&mut self, _: Vec<()>) {}
+    fn object(&mut self, _: Vec<(&str, ())>) {}
+    fn custom_scalar(&mut self, _: &str, _: &impl Input) -> Result<(), Refusal> {
+      Err(Refusal::new("unsupported"))
+    }
+    fn custom_scalar_literal(&mut self, _: &str, _: &impl Literal) -> Result<(), Refusal> {
+      Err(Refusal::new("unsupported"))
+    }
+  }
+  impl Space for NanSpace {
+    fn is_null(&self, _: &()) -> bool {
+      false
+    }
+    fn as_bool(&self, _: &()) -> Option<bool> {
+      None
+    }
+    fn as_str<'a>(&'a self, _: &'a ()) -> Option<&'a str> {
+      None
+    }
+    fn list_len(&self, _: &()) -> Option<usize> {
+      None
+    }
+    fn list_item(&mut self, _: &(), _: usize) {}
+    fn type_name<'a>(&'a self, _: &'a ()) -> Option<&'a str> {
+      None
+    }
+    fn coerce_leaf(&mut self, _: (), _: Leaf<'_>) -> Option<()> {
+      Some(())
+    }
+  }
+  impl WriteLeaf for NanSpace {
+    fn write_leaf<W: fmt::Write>(&self, _: &(), json: &mut Json<W>) -> Result<(), JsonError> {
+      json.double(f64::NAN)
+    }
+  }
+  enum NanApp {}
+  impl App for NanApp {
+    type Principal = User;
+    type Value = ();
+    type Space = NanSpace;
+    type Peer = ();
+  }
+  struct NanHandler;
+  impl Resolve<'static, Bytes, NanSpace, RequestContext<NanApp>, Owned<Bytes>> for NanHandler {
+    fn field(
+      &mut self,
+      _: &mut FieldCx<'_, Bytes, NanSpace, RequestContext<NanApp>>,
+      _: &FieldRequest<'_, 'static, Bytes, (), Owned<Bytes>>,
+    ) -> Resolution<()> {
+      Resolution::Value(())
+    }
+    fn source(
+      &mut self,
+      _: &mut FieldCx<'_, Bytes, NanSpace, RequestContext<NanApp>>,
+      _: &SourceField<'_, 'static, Bytes, (), Owned<Bytes>>,
+    ) -> Resolution<()> {
+      Resolution::Pending
+    }
+  }
+  impl Handler<NanApp> for NanHandler {
+    fn begin(&mut self, _: &RequestContext<NanApp>) -> (NanSpace, ()) {
+      (NanSpace, ())
+    }
+  }
+
+  let sdl = "type Query { a: Float }";
+  let parsed = Syntactic::new().type_system_document(sdl, &mut ()).unwrap();
+  let schema = Arc::new(Schema::build(parsed.document()).unwrap());
+  let mut set = SchemaSet::new();
+  let class = set.insert(ClassConfig::new(schema));
+  let options = Options::new().with_response_bytes_max(NonZeroU32::new(16).unwrap());
+  let mut conn: Connection<NanApp> = Connection::new(Arc::new(options), Arc::new(set), NOW);
+  let body = r#"{"query":"{ a }"}"#;
+  let req = format!(
+    "POST /graphql HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n\
+     Accept: text/event-stream\r\nContent-Length: {}\r\n\r\n{body}",
+    body.len()
+  );
+  let buf = conn.read_buffer().unwrap();
+  buf[..req.len()].copy_from_slice(req.as_bytes());
+  conn.handle_read(NOW, req.len());
+  let mut ticket: Option<Ticket> = None;
+  while let Some(action) = conn.poll_action() {
+    if let Action::Authenticate { ticket: t, .. } = action {
+      ticket = Some(t);
+    }
+  }
+  conn.handle_authenticated(NOW, ticket.unwrap(), Ok(Authorized::new(User(class))));
+  let mut handler = NanHandler;
+  while conn.wants_poll() {
+    conn.poll_resolve(NOW, &mut handler, 8);
+  }
+  while let Transmit::Bytes(chunk) = conn.transmit() {
+    let n = chunk.len();
+    conn.handle_transmitted(NOW, n);
+  }
+  let mut saw_limit = false;
+  while let Some(event) = conn.poll_event() {
+    if event
+      == (Event::LimitHit {
+        limit: LimitKind::ResponseBytes,
+      })
+    {
+      saw_limit = true;
+    }
+  }
+  assert!(saw_limit);
+}
+
+#[test]
+fn complete_in_later_read_under_backpressure_cancels_before_source_opens() {
+  use core::{fmt, num::NonZeroU32};
+  use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+  };
+
+  use bytes_1::Bytes;
+  use morandi_proto::{
+    FieldRequest, Leaf, Owned, SourceField,
+    coerce::{Build, Input, Literal, Refusal},
+    json::{Error as JsonError, Json},
+    session::{FieldCx, Resolution, Resolve, Space},
+  };
+  use morandi_compiler::schema::Schema;
+  use morandi_parser::graphql::Syntactic;
+
+  use crate::{
+    Action, App, Authorized, ClassConfig, Connection, EndReason, Handler, Options, Principal,
+    RequestContext, SchemaClass, SchemaSet, Ticket, Transmit, WriteLeaf,
+  };
+
+  #[derive(Clone)]
+  struct User(SchemaClass);
+  impl Principal for User {
+    fn class(&self) -> SchemaClass {
+      self.0
+    }
+    fn share_key(&self) -> &[u8] {
+      b"user"
+    }
+  }
+  struct SubSpace;
+  impl Build for SubSpace {
+    type Value = ();
+    fn null(&mut self) {}
+    fn int(&mut self, _: i32) {}
+    fn float(&mut self, _: f64) {}
+    fn string(&mut self, _: &str) {}
+    fn boolean(&mut self, _: bool) {}
+    fn enum_value(&mut self, _: &str) {}
+    fn list(&mut self, _: Vec<()>) {}
+    fn object(&mut self, _: Vec<(&str, ())>) {}
+    fn custom_scalar(&mut self, _: &str, _: &impl Input) -> Result<(), Refusal> {
+      Err(Refusal::new("unsupported"))
+    }
+    fn custom_scalar_literal(&mut self, _: &str, _: &impl Literal) -> Result<(), Refusal> {
+      Err(Refusal::new("unsupported"))
+    }
+  }
+  impl Space for SubSpace {
+    fn is_null(&self, _: &()) -> bool {
+      false
+    }
+    fn as_bool(&self, _: &()) -> Option<bool> {
+      None
+    }
+    fn as_str<'a>(&'a self, _: &'a ()) -> Option<&'a str> {
+      None
+    }
+    fn list_len(&self, _: &()) -> Option<usize> {
+      None
+    }
+    fn list_item(&mut self, _: &(), _: usize) {}
+    fn type_name<'a>(&'a self, _: &'a ()) -> Option<&'a str> {
+      None
+    }
+    fn coerce_leaf(&mut self, _: (), _: Leaf<'_>) -> Option<()> {
+      Some(())
+    }
+  }
+  impl WriteLeaf for SubSpace {
+    fn write_leaf<W: fmt::Write>(&self, _: &(), json: &mut Json<W>) -> Result<(), JsonError> {
+      json.null()
+    }
+  }
+  enum SubApp {}
+  impl App for SubApp {
+    type Principal = User;
+    type Value = ();
+    type Space = SubSpace;
+    type Peer = ();
+  }
+  struct SubHandler {
+    sources: Arc<AtomicUsize>,
+  }
+  impl Resolve<'static, Bytes, SubSpace, RequestContext<SubApp>, Owned<Bytes>> for SubHandler {
+    fn field(
+      &mut self,
+      _: &mut FieldCx<'_, Bytes, SubSpace, RequestContext<SubApp>>,
+      _: &FieldRequest<'_, 'static, Bytes, (), Owned<Bytes>>,
+    ) -> Resolution<()> {
+      Resolution::Value(())
+    }
+    fn source(
+      &mut self,
+      _: &mut FieldCx<'_, Bytes, SubSpace, RequestContext<SubApp>>,
+      _: &SourceField<'_, 'static, Bytes, (), Owned<Bytes>>,
+    ) -> Resolution<()> {
+      self.sources.fetch_add(1, Ordering::Relaxed);
+      Resolution::Pending
+    }
+  }
+  impl Handler<SubApp> for SubHandler {
+    fn begin(&mut self, _: &RequestContext<SubApp>) -> (SubSpace, ()) {
+      (SubSpace, ())
+    }
+  }
+  fn ws_masked_text(text: &str) -> Vec<u8> {
+    const MASK: [u8; 4] = [0x37, 0xfa, 0x21, 0x3d];
+    let payload = text.as_bytes();
+    let mut out = vec![0x81, 0x80 | u8::try_from(payload.len()).unwrap()];
+    out.extend_from_slice(&MASK);
+    for (i, &b) in payload.iter().enumerate() {
+      out.push(b ^ MASK[i % 4]);
+    }
+    out
+  }
+  fn feed(conn: &mut Connection<SubApp>, bytes: &[u8]) {
+    let buf = conn.read_buffer().unwrap();
+    buf[..bytes.len()].copy_from_slice(bytes);
+    conn.handle_read(NOW, bytes.len());
+  }
+  fn drain(conn: &mut Connection<SubApp>) {
+    while let Transmit::Bytes(chunk) = conn.transmit() {
+      let n = chunk.len();
+      conn.handle_transmitted(NOW, n);
+    }
+  }
+
+  let sdl = "type Query { a: String } type Subscription { ticks: Int }";
+  let parsed = Syntactic::new().type_system_document(sdl, &mut ()).unwrap();
+  let schema = Arc::new(Schema::build(parsed.document()).unwrap());
+  let mut set = SchemaSet::new();
+  let class = set.insert(ClassConfig::new(schema));
+  let options = Options::new()
+    .with_transmit_high_water(NonZeroU32::MIN)
+    .with_rate_window(Duration::ZERO);
+  let mut conn: Connection<SubApp> = Connection::new(Arc::new(options), Arc::new(set), NOW);
+  let upgrade = "GET /graphql HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n\
+                 Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+                 Sec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: graphql-transport-ws\r\n\r\n";
+  feed(&mut conn, upgrade.as_bytes());
+  drain(&mut conn);
+  feed(&mut conn, &ws_masked_text(r#"{"type":"connection_init"}"#));
+  let mut ticket: Option<Ticket> = None;
+  while let Some(action) = conn.poll_action() {
+    if let Action::Authenticate { ticket: t, .. } = action {
+      ticket = Some(t);
+    }
+  }
+  conn.handle_authenticated(NOW, ticket.unwrap(), Ok(Authorized::new(User(class))));
+  drain(&mut conn);
+
+  // 1. Subscribe `s` and open it with budget 0 so its source is not asked yet.
+  let sources = Arc::new(AtomicUsize::new(0));
+  let mut handler = SubHandler {
+    sources: Arc::clone(&sources),
+  };
+  feed(
+    &mut conn,
+    &ws_masked_text(
+      r#"{"id":"s","type":"subscribe","payload":{"query":"subscription { ticks }"}}"#,
+    ),
+  );
+  conn.poll_resolve(NOW, &mut handler, 0);
+  assert_eq!(sources.load(Ordering::Relaxed), 0);
+
+  // 2. A GraphQL ping fills `tx` above high-water; a second ping queues behind it.
+  feed(&mut conn, &ws_masked_text(r#"{"type":"ping"}"#));
+  feed(&mut conn, &ws_masked_text(r#"{"type":"ping"}"#));
+  // 3. `complete` arrives in a separate read while output stays blocked.
+  feed(
+    &mut conn,
+    &ws_masked_text(r#"{"id":"s","type":"complete"}"#),
+  );
+
+  // 4. `poll_resolve` must not invoke `Resolve::source`; `s` was already cancelled.
+  conn.poll_resolve(NOW, &mut handler, 1);
+  assert_eq!(sources.load(Ordering::Relaxed), 0);
+  let mut cancelled = false;
+  while let Some(action) = conn.poll_action() {
+    if matches!(
+      action,
+      Action::OpEnded {
+        reason: EndReason::Cancelled,
+        ..
+      }
+    ) {
+      cancelled = true;
+    }
+  }
+  assert!(cancelled);
+
+  // 5. Behind a waiting `subscribe`, reading stops and a later `complete` does not overtake it.
+  drain(&mut conn);
+  feed(
+    &mut conn,
+    &ws_masked_text(
+      r#"{"id":"s2","type":"subscribe","payload":{"query":"subscription { ticks }"}}"#,
+    ),
+  );
+  conn.poll_resolve(NOW, &mut handler, 0);
+  feed(&mut conn, &ws_masked_text(r#"{"type":"ping"}"#));
+  // Waiting `subscribe` stops reading; `complete` for `s2` behind it must wait too.
+  feed(
+    &mut conn,
+    &ws_masked_text(r#"{"id":"s3","type":"subscribe","payload":{"query":"{ a }"}}"#),
+  );
+  feed(
+    &mut conn,
+    &ws_masked_text(r#"{"id":"s2","type":"complete"}"#),
+  );
+  let mut ended_early = false;
+  while let Some(action) = conn.poll_action() {
+    if matches!(action, Action::OpEnded { .. }) {
+      ended_early = true;
+    }
+  }
+  assert!(!ended_early);
+}

@@ -216,3 +216,53 @@ fn more_than_was_given_was_never_written() {
     assert_eq!(files.written(other, 1, out), Found::Nothing);
   });
 }
+
+#[test]
+fn begin_looks_up_files_by_key_without_scanning_all_files() {
+  use ::fulmar::proto::formdata::{Event as FormEvent, FormData, Limits as FormLimits};
+
+  const COUNT: u16 = 200;
+  let ex = exchange();
+  let options = Options::new();
+  let built: Vec<File> = (0..COUNT)
+    .map(|index| {
+      let part = PartId::new(ex, index);
+      File::new(&format!("f{index}"), part, vec![UploadId::new(part, 0)])
+    })
+    .collect();
+  let mut files = Files::new(ex, built, &options);
+  files.give_ids();
+
+  let mut body = Vec::new();
+  for index in 0..COUNT {
+    body.extend_from_slice(
+      format!(
+        "--b\r\nContent-Disposition: form-data; name=\"f{index}\"; filename=\"a.txt\"\r\n\r\nx\r\n"
+      )
+      .as_bytes(),
+    );
+  }
+  body.extend_from_slice(b"--b--\r\n");
+
+  let limits = FormLimits::new().with_max_parts(usize::from(COUNT) + 4);
+  let mut parser = FormData::from_content_type_with_scratch(
+    b"multipart/form-data; boundary=b",
+    vec![0_u8; 4096].into_boxed_slice(),
+    limits,
+  )
+  .unwrap();
+  let mut started = 0_usize;
+  let actions = asked(|out| {
+    let mut events = parser.feed(&body);
+    while let Some(event) = events.next() {
+      if let Ok(FormEvent::Part(part)) = event {
+        let index = files.begin(&part, out).expect("file key indexed");
+        assert_eq!(index, started);
+        started += 1;
+      }
+    }
+  });
+  assert_eq!(started, usize::from(COUNT));
+  assert_eq!(actions.len(), usize::from(COUNT));
+  assert_eq!(files.begin_probes, usize::from(COUNT));
+}

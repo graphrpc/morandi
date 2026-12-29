@@ -108,11 +108,12 @@ fn the_feed_slice_reads_at_most_the_input_buffer() {
 #[test]
 fn the_input_buffer_holds_at_least_the_largest_request_head() {
   for (set, read) in [
-    (1, 16_384),
-    (8_192, 16_384),
-    (16_383, 16_384),
-    (16_384, 16_384),
-    (16_385, 16_385),
+    (1, 16_392),
+    (8_192, 16_392),
+    (16_384, 16_392),
+    (16_391, 16_392),
+    (16_392, 16_392),
+    (16_393, 16_393),
   ] {
     let opts = Options::new()
       .with_input_buffer_max(NonZeroU32::new(set).unwrap())

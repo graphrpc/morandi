@@ -63,3 +63,37 @@ fn fragments_make_one_message() {
   assert_eq!(messages, [Some("one".to_owned()), None]);
   assert_eq!(in_flight, 2);
 }
+
+#[test]
+fn empty_initial_fragment_keeps_in_message_active() {
+  let now = WsInstant::new(Instant::from_duration(Duration::ZERO));
+  let mut connection = Connection::new(
+    &Negotiated::none(),
+    ConnectionConfig::new(),
+    Server::new(),
+    now,
+  );
+  let mut assembler = WsAssembler::new(64);
+  let mut first = frame(0x01, b"");
+  {
+    let mut events = connection.handle(now, &mut first).unwrap();
+    while let Some(event) = events.next() {
+      assert!(assembler.push(&event).unwrap().is_none());
+    }
+  }
+  assert_eq!(assembler.in_flight(), 0);
+  assert!(assembler.in_message());
+
+  let mut rest = frame(0x80, b"hi");
+  let mut got = None;
+  {
+    let mut events = connection.handle(now, &mut rest).unwrap();
+    while let Some(event) = events.next() {
+      if let Some(Assembled::Text(text)) = assembler.push(&event).unwrap() {
+        got = Some(text.as_str().to_owned());
+      }
+    }
+  }
+  assert_eq!(got.as_deref(), Some("hi"));
+  assert!(!assembler.in_message());
+}

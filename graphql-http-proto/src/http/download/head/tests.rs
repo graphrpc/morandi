@@ -1,7 +1,11 @@
 use super::{Modified, check};
-use crate::{Body, Representation};
+use crate::{Body, Options, Representation, response_headers::Limits};
 
 const NOW: i64 = 1_700_000_000;
+
+fn limits() -> Limits {
+  Limits::of(&Options::new())
+}
 
 fn plain() -> Representation {
   Representation {
@@ -23,14 +27,14 @@ fn with(name: &str, value: &[u8]) -> Representation {
 
 #[test]
 fn what_can_be_stated_is_taken() {
-  assert!(check(&plain(), NOW).is_ok());
+  assert!(check(&plain(), NOW, limits()).is_ok());
   for (name, value) in [
     ("Content-Disposition", &b"attachment; filename=\"a\""[..]),
     ("Vary", b"Accept"),
     ("Content-Encoding", b"gzip"),
     ("X-Empty", b""),
   ] {
-    assert!(check(&with(name, value), NOW).is_ok(), "{name}");
+    assert!(check(&with(name, value), NOW, limits()).is_ok(), "{name}");
   }
 }
 
@@ -56,7 +60,10 @@ fn what_cannot_is_refused() {
     },
   ];
   for representation in refused {
-    assert!(check(&representation, NOW).is_err(), "{representation:?}");
+    assert!(
+      check(&representation, NOW, limits()).is_err(),
+      "{representation:?}"
+    );
   }
 }
 
