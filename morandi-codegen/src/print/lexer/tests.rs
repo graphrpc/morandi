@@ -91,6 +91,7 @@ fn each_rule_refuses_its_text() {
     ("cannot be a raw identifier, super", "r#super"),
     ("cannot be a raw identifier, crate", "r#crate"),
     ("cannot be a raw identifier, underscore", "r#_"),
+    ("forced keyword identifier", "k#name"),
     ("lifetimes cannot start with a number", "'1a"),
     ("cannot be a raw lifetime", "'r#self"),
     ("cannot be a raw lifetime, underscore", "'r#_"),
