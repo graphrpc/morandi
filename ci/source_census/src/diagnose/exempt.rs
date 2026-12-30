@@ -284,6 +284,18 @@ pub const EXEMPTIONS: &[Exemption] = &[
              `Severity` for a message the driver may have written itself, which is the one \
              convention the type deliberately leaves to the driver's `extensions`.",
   },
+  Exemption {
+    path: "morandi::proto::RequestErrors",
+    kind: Kind::NotDiagnostic,
+    element: None,
+    issue: None,
+    reason: "The bounded `Report` sink that collects diagnostics from parsing or validation into a \
+             draft §7.1.3 `RequestErrorResult`, not a diagnostic of its own. Each error handed to \
+             it through `list` or `Report::error` is already a `Diagnose` diagnostic by itself and \
+             is converted into a `RequestError` wire entry under the caller's `Limits`, so \
+             answering `Diagnose` on the sink would invent a code, severity and primary location \
+             for a list that may be empty or hold many distinct diagnostics.",
+  },
   // ── The lossless tower's caller-built door ───────────────────────────────────────────────────
   Exemption {
     path: "morandi::parser::lossless::runner::MintError",

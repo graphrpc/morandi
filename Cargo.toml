@@ -120,7 +120,6 @@ thiserror = { version = "2", default-features = false }
 
 graphql-http-proto = { path = "graphql-http-proto", version = "0.0.1", default-features = false }
 morandi-proto = { path = "morandi-proto", version = "0.0.1", default-features = false }
-morandi = { path = "morandi", version = "0.0.1", default-features = false }
 morandi-lexer = { path = "morandi-lexer", version = "0.0.1", default-features = false }
 morandi-parser = { path = "morandi-parser", version = "0.0.1", default-features = false }
 morandi-compiler = { path = "morandi-compiler", version = "0.0.1", default-features = false }

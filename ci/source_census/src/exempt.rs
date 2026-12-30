@@ -984,6 +984,28 @@ pub const EXEMPTIONS: &[Exemption] = &[
              `coerce::Refusal::new`; test 3 does not acquit it because `FieldError<V>` is \
              parameterised by the driver's value type and carries no source type parameter.",
   },
+  Exemption {
+    module: "morandi::proto::request::error::listed",
+    entry: "RequestErrors::finish",
+    param: "otherwise",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: "A fallback error message supplied by the driver when no diagnostic was collected in \
+             `RequestErrors`, never a GraphQL document. It mirrors `RequestError::new` and \
+             `FieldError::new`; test 4 does not acquit it because `RequestErrors<'l, V>` is \
+             parameterised by the driver's value type and carries no source type parameter.",
+  },
+  Exemption {
+    module: "morandi::proto::values",
+    entry: "EnumLeaf::new",
+    param: "name",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: "A schema-defined GraphQL enum type name paired with its `TypeId` in `Leaf::Enum`, \
+             borrowed from the schema's ASCII name arena rather than from a caller's request \
+             document. It mirrors `Build::enum_value` and `Build::custom_scalar`; test 4 does not \
+             acquit it because `EnumLeaf<'a>` carries no source type parameter.",
+  },
 ];
 
 /// The writer's output-side `&str`s: not a caller's document in either direction.

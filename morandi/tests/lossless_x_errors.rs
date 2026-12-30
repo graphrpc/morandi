@@ -173,7 +173,7 @@ fn the_two_layers_agree_on_what_end_of_input_reports() {
   }
 
   let stop = Halt::lexer(11_usize);
-  let lossless_stop: GraphqlxLosslessErrors<&str> = stop.clone().into();
+  let lossless_stop: GraphqlxLosslessErrors<&str> = stop.into();
   let syntactic_stop: GraphqlxErrors<&str> = stop.into();
   is_the_stop!("lossless", lossless_stop);
   is_the_stop!("syntactic", syntactic_stop);
