@@ -5,8 +5,8 @@ use std::{collections::BTreeSet, ops::Range};
 
 use serde::Deserialize;
 use morandi_codegen::{
-  ArgumentOptions, BaseForm, BaseNames, CodegenOptions, Derives, DiagnosticKind as CodegenKind,
-  ExternPackage, InterfaceOptions, SerdeOptions,
+  Accessor, ArgumentOptions, BaseForm, BaseNames, CodegenOptions, Derives,
+  DiagnosticKind as CodegenKind, ExternPackage, InterfaceOptions, SerdeOptions,
   diagnostic::Code,
   fragment::{self, Fragment},
   graphqlx::{DiagnosticKind, IntegerArithmetic, Layout, Limits, Lowering, Options, Tier, schema},
@@ -403,6 +403,7 @@ fn options(written: &RawOutput, mistakes: &mut Mistakes<'_>) -> CodegenOptions {
   if let Some(derives) = &written.derives {
     options = options.with_derives(self::derives(derives, mistakes));
   }
+  options = options.with_accessors(accessors(&written.accessors, mistakes));
   if let Some(interfaces) = &written.interfaces {
     options = options.with_interfaces(self::interfaces(interfaces, mistakes));
   }
@@ -434,6 +435,28 @@ fn options(written: &RawOutput, mistakes: &mut Mistakes<'_>) -> CodegenOptions {
     options = options.with_serde(Some(self::serde(serde, mistakes)));
   }
   options
+}
+
+/// The families of accessors that `written` names, `all` for every one.
+fn accessors(written: &[Spanned<String>], mistakes: &mut Mistakes<'_>) -> Vec<Accessor> {
+  let mut asked = Vec::new();
+  for word in written {
+    if word.get_ref() == "all" {
+      asked.extend(Accessor::ALL);
+    } else if let Some(family) = Accessor::from_word(word.get_ref()) {
+      asked.push(family);
+    } else {
+      mistakes.at(
+        word.span(),
+        format!(
+          "`accessors`: `{}` is no family of accessors: they are {}, and `all`",
+          word.get_ref(),
+          Accessor::ALL.map(Accessor::word).join(", ")
+        ),
+      );
+    }
+  }
+  asked
 }
 
 /// Every code morandi reports with. Which of them a waiver can waive is the generator's to say.
@@ -650,6 +673,8 @@ struct RawOutput {
   vitrina: Option<Spanned<String>>,
   tier: Option<RawTier>,
   derives: Option<RawDerives>,
+  #[serde(default)]
+  accessors: Vec<Spanned<String>>,
   interfaces: Option<RawInterfaces>,
   arguments: Option<RawArguments>,
   #[serde(default)]

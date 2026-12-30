@@ -22,6 +22,8 @@ directive @$RUST$(
   collection: ^::core::bool
   "A Rust expression for the default of this field or argument: its whole value, an `Option` on a nullable one. On a generic type, any unqualified identifier matching a type parameter's Rust name (including a local binding such as `|T|` or `const T`) counts as naming that parameter; use another local name to avoid it."
   default: ^::alloc::string
+  "The families of accessors that are written on this object, input object, interface or union, in place of those the build asks for, each by its name, such as \"set\" or \"vec\"; \"all\" names every one."
+  accessors: [^::alloc::string!]
   "Whether this input field or argument tells absent from null: its Rust type is then vitrina's `Presence`. On an input object, it stands for each nullable field that has no default. A field written as a bare type parameter then needs a nullable argument."
   presence: ^::core::bool
 ) on SCALAR | OBJECT | INTERFACE | UNION | ENUM | INPUT_OBJECT | FIELD_DEFINITION | ARGUMENT_DEFINITION | INPUT_FIELD_DEFINITION | ENUM_VALUE

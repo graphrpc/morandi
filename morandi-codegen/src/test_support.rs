@@ -12,8 +12,8 @@ use syn::parse_quote;
 use tokora::diagnostic::Diagnose;
 
 use crate::{
-  Base, BaseForm, CodegenOptions, ExternPackage, GenCx, Generator, Item, Items, Output, Plan,
-  Plugin, Run,
+  Accessor, Base, BaseForm, CodegenOptions, ExternPackage, GenCx, Generator, Item, Items, Output,
+  Plan, Plugin, Run,
   base::{self, Lookups},
   build::Schema,
   driver::{Driver, Tables},
@@ -64,6 +64,11 @@ pub(crate) fn analyze_all(packages: &[(&str, &str)]) -> Analysis {
     .collect();
   assert!(unexpected.is_empty(), "{unexpected:#?}");
   analysis
+}
+
+/// The defaults, but for every family of accessors, which a test of methods reads.
+pub(crate) fn every_accessor() -> CodegenOptions {
+  CodegenOptions::new().with_accessors(Accessor::ALL)
 }
 
 /// The options that waive the query root a library has not, and state each of `packages`, a name

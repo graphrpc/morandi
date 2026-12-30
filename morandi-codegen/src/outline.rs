@@ -63,6 +63,14 @@ impl Whose {
       .map_or_else(|| Self::Def(member.owner()), Self::Arguments)
   }
 
+  /// The definition that it is written for: the one of the field whose arguments it holds.
+  pub(crate) fn owner(self, model: &Model) -> DefId {
+    match self {
+      Self::Def(def) => def,
+      Self::Arguments(field) => model.member(field).owner(),
+    }
+  }
+
   /// What a message calls it: `User`, and `User.orders` for the arguments of that field.
   pub(crate) fn shown(self, model: &Model) -> String {
     match self {

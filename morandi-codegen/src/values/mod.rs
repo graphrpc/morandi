@@ -30,7 +30,7 @@ use vitrina_codegen::Family;
 
 use crate::{
   DiagnosticKind, GenCx, RustType, Shape, TypeInfo,
-  kinds::ctor::Start,
+  kinds::{ctor::Start, families::starts_null},
   names::methods,
   outline::Whose,
   rust_type::{Leaf, Lower, MapKind, SetKind},
@@ -141,7 +141,7 @@ pub(crate) fn lower(
 
 /// Whether `kind` is `null`, either coerced (`ValueKind::Null`) or kept as written inside a
 /// generic definition (`ValueKind::Literal(LiteralKind::Null)`).
-fn is_null_value(kind: ValueKind<'_>) -> bool {
+pub(crate) fn is_null_value(kind: ValueKind<'_>) -> bool {
   matches!(kind, ValueKind::Null)
     || matches!(kind, ValueKind::Literal(lit) if lit.kind() == LiteralKind::Null)
 }
@@ -1485,6 +1485,9 @@ fn dispatch_input_object(
     let deprecated = cx.tables().members().is_deprecated(field_id);
 
     if is_null_value(val.kind()) {
+      if starts_null(model, cx.tables().ctors().start(field_id)) {
+        continue;
+      }
       if !plan.has(Family::MaybeWith) {
         return Err(dropped_builder(val_at, &format!("maybe_with_{stem}")));
       }

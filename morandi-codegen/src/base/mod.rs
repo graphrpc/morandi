@@ -103,10 +103,11 @@ pub(crate) fn injected(
 
 /// Stage 1's first step: checks that the base's definitions mean what the base wrote. Each argument
 /// of `@rust` and of `@default` must name the type the base's text names: the built-in `string` or
-/// `bool`, or `DefaultLiteral`, the base's own scalar. An argument whose type names another
-/// definition is `morandi::codegen::model-error`, at that definition, which stands in the type's
-/// place, once for each such definition; an argument whose type is a list or a type parameter is
-/// one at the argument.
+/// `bool`, a list of `string` for `accessors`, or `DefaultLiteral`, the base's own scalar. An
+/// argument whose type names another definition is `morandi::codegen::model-error`, at that
+/// definition, which stands in the type's place, once for each such definition; an argument whose
+/// type is a list where the base wrote none, no list where it wrote one, or a type parameter is one
+/// at the argument.
 ///
 /// The base names the built-ins by their paths, `^::alloc::string` and `^::core::bool`, which no
 /// scope shadows, so a schema meets this only when it holds, at the base's path, the base's text
@@ -142,7 +143,16 @@ pub(crate) fn verify(cx: &mut Cx<'_>, lookups: Lookups) {
     let Some(written) = member.ty() else {
       continue;
     };
-    let found = match model.ty(model.type_expr(written).ty()).kind() {
+    let mut ty = model.ty(model.type_expr(written).ty()).kind();
+    if Some(member.owner()) == lookups.rust && member.name() == "accessors" {
+      ty = match ty {
+        TyKind::List(element) => model.ty(element).kind(),
+        TyKind::Unresolved => ty,
+        // No list stands there, so the type is not the base's.
+        _ => TyKind::List(model.type_expr(written).ty()),
+      };
+    }
+    let found = match ty {
       TyKind::Named(named) => Some(named.def()),
       TyKind::Unresolved => continue,
       _ => None,
@@ -168,8 +178,8 @@ pub(crate) fn verify(cx: &mut Cx<'_>, lookups: Lookups) {
             .build(),
         );
       }
-      // A list, or a type parameter: no definition stands in the place, and the error is the
-      // argument's own.
+      // A list or none against the base's text, or a type parameter: no definition stands in the
+      // place, and the error is the argument's own.
       None => cx.report(
         Diagnostic::builder(kind.code(), member.location())
           .severity(kind.severity())

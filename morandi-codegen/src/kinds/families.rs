@@ -2,18 +2,20 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use morandi_compiler::graphqlx::{Cx, Def, DefId, Diagnostic, Member, MemberId, TypeExprId};
+use morandi_compiler::graphqlx::{Cx, Def, DefId, Diagnostic, Member, MemberId, Model, TypeExprId};
 use syn::{Ident, ext::IdentExt};
 use tokora::diagnostic::Location;
 use vitrina_codegen::{Family, MapRow, SetRow, VariantFamily, VecKey};
 
 use crate::{
-  CodegenOptions, DiagnosticKind, GenCx, Generator, Role, RustType, Shape,
+  Accessor, CodegenOptions, DiagnosticKind, GenCx, Generator, Role, RustType, Shape,
+  accessors::Accessors,
   cx::Reports,
   driver::Tables,
   kinds::ctor::Start,
   names::methods,
   outline::Whose,
+  values::is_null_value,
   walk::{Disposition, Kind},
 };
 
@@ -22,7 +24,8 @@ use crate::{
 pub(crate) struct FieldPlan {
   /// Enabled families with their `const` flag, in claim order (`Family::ALL_WORDS`, then table order).
   enabled: Vec<(Family, bool)>,
-  /// Families that a claim drops, emitted in `Families::skips` with no spec entry.
+  /// Families that a claim drops, and those that vitrina writes for the field's shape by itself and
+  /// nobody asked for: emitted in `Families::skips` with no spec entry.
   skipped: Vec<Family>,
   /// Singular element/entry/member identifier, when the shape admits one and a singular was given.
   singular: Option<Ident>,
@@ -47,10 +50,10 @@ impl FieldPlan {
       .is_some_and(|&(_, is_const)| is_const)
   }
 
-  /// Whether `family` was dropped by Stage 10 claims.
+  /// Whether `family` is kept off the field.
   #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "tests query dropped families directly")
+    expect(dead_code, reason = "tests query skipped families directly")
   )]
   pub(crate) fn is_skipped(&self, family: Family) -> bool {
     self.skipped.contains(&family)
@@ -61,7 +64,7 @@ impl FieldPlan {
     &self.enabled
   }
 
-  /// Families dropped by Stage 10 claims, in claim order.
+  /// The families that are kept off the field.
   pub(crate) fn skipped(&self) -> &[Family] {
     &self.skipped
   }
@@ -88,6 +91,30 @@ impl FieldPlan {
       self.skipped.push(family);
     }
   }
+
+  /// Enables `family` with `is_const`, removing it from `skipped` if present and preserving
+  /// `Family::ALL_WORDS` order among word families.
+  fn enable_family(&mut self, family: Family, is_const: bool) {
+    self.skipped.retain(|&f| f != family);
+    if self.has(family) {
+      return;
+    }
+    if let Some(rank) = Family::ALL_WORDS.iter().position(|&f| f == family) {
+      let at = self
+        .enabled
+        .iter()
+        .position(|&(f, _)| {
+          Family::ALL_WORDS
+            .iter()
+            .position(|&word| word == f)
+            .is_none_or(|existing| existing > rank)
+        })
+        .unwrap_or(self.enabled.len());
+      self.enabled.insert(at, (family, is_const));
+    } else {
+      self.enabled.push((family, is_const));
+    }
+  }
 }
 
 /// The planned families for a single enum variant (unit enum or `@oneOf` value enum) after Stage 10
@@ -100,6 +127,15 @@ pub(crate) struct VariantPlan {
 }
 
 impl VariantPlan {
+  /// The plan of a variant of a type that asks for `accessors`, before any claim.
+  const fn asked(accessors: Accessors) -> Self {
+    Self {
+      unwrap: accessors.has(Accessor::Unwrap),
+      try_unwrap: accessors.has(Accessor::TryUnwrap),
+      skipped: Vec::new(),
+    }
+  }
+
   /// Whether `unwrap_<stem>` (+ `_ref`, `_mut`) is enabled.
   pub(crate) const fn unwrap(&self) -> bool {
     self.unwrap
@@ -127,8 +163,69 @@ impl VariantPlan {
   }
 }
 
-/// Computes the initial [`FieldPlan`] for a field before Stage 10 claims.
-pub(crate) fn plan(rust_type: &RustType, singular: Option<&Ident>) -> FieldPlan {
+/// Which of the methods that set a field a struct cannot do without: those by which each value of a
+/// field that `new` does not take can be written.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Needed {
+  /// `with_x`: `new` starts the field.
+  with: bool,
+  /// `maybe_with_x`: `new` starts the field at something else than its null, which `with_x` does not
+  /// take.
+  maybe_with: bool,
+}
+
+impl Needed {
+  /// Those of a field of `rust_type`, which `new` starts as `start` says; `None` is a parameter's.
+  pub(crate) fn of(model: &Model, rust_type: &RustType, start: Option<Start>) -> Self {
+    let with = !matches!(start, None | Some(Start::Param));
+    let has_null = matches!(
+      rust_type.shape(),
+      Shape::Option { .. } | Shape::Presence { .. }
+    );
+    Self {
+      with,
+      maybe_with: with && has_null && !starts_null(model, start),
+    }
+  }
+}
+
+/// Whether `new` starts a field at `None`, the one null of an `Option`.
+pub(crate) fn starts_null(model: &Model, start: Option<Start>) -> bool {
+  match start {
+    Some(Start::Empty) => true,
+    Some(Start::Schema(value)) => is_null_value(model.value(value).kind()),
+    _ => false,
+  }
+}
+
+/// The families that vitrina writes on a field of `shape` where nothing says otherwise.
+fn by_shape(shape: &Shape) -> Vec<Family> {
+  match shape {
+    Shape::Plain | Shape::Bool | Shape::Presence { .. } => Vec::new(),
+    Shape::Option { .. } => vec![Family::Ref, Family::RefMut],
+    Shape::Vec { .. } => {
+      let rows = VecKey::ALL.into_iter().map(Family::Vec);
+      rows.chain([Family::Take]).collect()
+    }
+    Shape::Map { .. } => {
+      let rows = MapRow::ALL.iter().copied().map(Family::Map);
+      rows.chain([Family::Take]).collect()
+    }
+    Shape::Set { .. } => {
+      let rows = SetRow::ALL.iter().copied().map(Family::Members);
+      rows.chain([Family::Take]).collect()
+    }
+  }
+}
+
+/// Computes the initial [`FieldPlan`] for a field before Stage 10 claims: what each field has, what is
+/// `needed` of it, and which of `accessors` its type has a use for.
+pub(crate) fn plan(
+  rust_type: &RustType,
+  singular: Option<&Ident>,
+  accessors: Accessors,
+  needed: Needed,
+) -> FieldPlan {
   let shape = rust_type.shape();
   let is_copy = rust_type.is_copy();
   let is_default = rust_type.is_default();
@@ -139,29 +236,35 @@ pub(crate) fn plan(rust_type: &RustType, singular: Option<&Ident>) -> FieldPlan 
   let is_map = matches!(shape, Shape::Map { .. });
   let is_set = matches!(shape, Shape::Set { .. });
 
+  let can_clear = is_option
+    || is_presence
+    || is_vec
+    || is_map
+    || is_set
+    || is_bool
+    || is_default
+    || rust_type.mentions_param();
+
   let mut enabled = Vec::new();
   for &family in Family::ALL_WORDS {
     let on = match family {
-      Family::Get
-      | Family::Mut
-      | Family::Ref
-      | Family::RefMut
-      | Family::Into
-      | Family::Set
-      | Family::With
-      | Family::Update => true,
-      Family::Clear | Family::Without | Family::Take => {
-        is_option
-          || is_presence
-          || is_vec
-          || is_map
-          || is_set
-          || is_bool
-          || is_default
-          || rust_type.mentions_param()
+      Family::Get | Family::Into => true,
+      Family::Mut => accessors.has(Accessor::Mut),
+      Family::Ref => accessors.has(Accessor::Ref),
+      Family::RefMut => accessors.has(Accessor::RefMut),
+      Family::Set => accessors.has(Accessor::Set),
+      Family::With => needed.with || accessors.has(Accessor::With),
+      Family::Update => accessors.has(Accessor::Update),
+      Family::Clear => can_clear && accessors.has(Accessor::Clear),
+      Family::Without => can_clear && accessors.has(Accessor::Without),
+      Family::Take => can_clear && accessors.has(Accessor::Take),
+      Family::MaybeSet => (is_option || is_presence) && accessors.has(Accessor::MaybeSet),
+      Family::MaybeWith => {
+        needed.maybe_with || ((is_option || is_presence) && accessors.has(Accessor::MaybeWith))
       }
-      Family::MaybeSet | Family::MaybeWith => is_option || is_presence,
-      Family::Toggle | Family::SetIf | Family::WithIf => is_bool,
+      Family::Toggle => is_bool && accessors.has(Accessor::Toggle),
+      Family::SetIf => is_bool && accessors.has(Accessor::SetIf),
+      Family::WithIf => is_bool && accessors.has(Accessor::WithIf),
       _ => false,
     };
     if on {
@@ -170,7 +273,7 @@ pub(crate) fn plan(rust_type: &RustType, singular: Option<&Ident>) -> FieldPlan 
   }
 
   match shape {
-    Shape::Vec { .. } => {
+    Shape::Vec { .. } if accessors.has(Accessor::Vec) => {
       for key in VecKey::ALL {
         if key.needs_singular() && singular.is_none() {
           continue;
@@ -178,7 +281,7 @@ pub(crate) fn plan(rust_type: &RustType, singular: Option<&Ident>) -> FieldPlan 
         enabled.push((Family::Vec(key), false));
       }
     }
-    Shape::Map { .. } => {
+    Shape::Map { .. } if accessors.has(Accessor::Map) => {
       for &row in MapRow::ALL {
         if row.needs_singular() && singular.is_none() {
           continue;
@@ -186,7 +289,7 @@ pub(crate) fn plan(rust_type: &RustType, singular: Option<&Ident>) -> FieldPlan 
         enabled.push((Family::Map(row), false));
       }
     }
-    Shape::Set { .. } => {
+    Shape::Set { .. } if accessors.has(Accessor::Members) => {
       for &row in SetRow::ALL {
         if row.needs_singular() && singular.is_none() {
           continue;
@@ -194,8 +297,10 @@ pub(crate) fn plan(rust_type: &RustType, singular: Option<&Ident>) -> FieldPlan 
         enabled.push((Family::Members(row), false));
       }
     }
-    Shape::Plain | Shape::Bool | Shape::Option { .. } | Shape::Presence { .. } => {}
+    _ => {}
   }
+  let mut skipped = by_shape(shape);
+  skipped.retain(|&family| !enabled.iter().any(|&(on, _)| on == family));
 
   let kept_singular = if is_vec || is_map || is_set {
     singular.cloned()
@@ -205,7 +310,7 @@ pub(crate) fn plan(rust_type: &RustType, singular: Option<&Ident>) -> FieldPlan 
 
   FieldPlan {
     enabled,
-    skipped: Vec::new(),
+    skipped,
     singular: kept_singular,
     default_fn: false,
     default_const: false,
@@ -241,8 +346,59 @@ pub(crate) struct Claims {
   methods: BTreeMap<(Whose, u32), BTreeMap<String, Location>>,
   /// The variants of each interface's value enum, in the implementors' order.
   values: BTreeMap<(DefId, u32), Vec<VariantPlan>>,
-  /// The variant of each member of a union, but for one whose name an earlier one has.
+  /// The variant of each member of a union.
   unions: BTreeMap<TypeExprId, VariantPlan>,
+}
+
+/// A field planned before Stage 10 claims run on its struct.
+struct PlannedField {
+  member_id: MemberId,
+  stem: String,
+  singular: Option<String>,
+  needed: Needed,
+  plan: FieldPlan,
+}
+
+/// A dropped needed family whose stand-in is resolved after every planned family and default has
+/// claimed its name.
+struct PendingStandIn {
+  index: usize,
+  dropped_name: String,
+  winner: String,
+  winner_at: Option<Location>,
+  stand_in: Family,
+}
+
+/// The stand-in family for a dropped needed method, or `None` when the dropped family is not
+/// needed.
+const fn stand_in_of(family: Family, needed: Needed) -> Option<Family> {
+  match family {
+    Family::Get => Some(Family::Ref),
+    Family::With if needed.with => Some(Family::Set),
+    Family::MaybeWith if needed.maybe_with => Some(Family::MaybeSet),
+    _ => None,
+  }
+}
+
+/// Whether `default_<stem>` of `planned[index]` will already be in `claimed` when `claim_default`
+/// runs for `planned[index]`, leaving `plan.default_fn` false so serde writes `__default_<stem>`.
+fn default_fn_name_is_taken(planned: &[PlannedField], index: usize) -> bool {
+  let target = methods::default_fn_name(&planned[index].stem);
+  let getter_takes = planned.iter().any(|field| {
+    field.plan.has(Family::Get)
+      && methods::field_method_name(&field.stem, Family::Get, field.singular.as_deref()).as_deref()
+        == Some(target.as_str())
+  });
+  if getter_takes {
+    return true;
+  }
+  planned[..=index].iter().any(|field| {
+    field.plan.enabled.iter().any(|&(family, _)| {
+      family != Family::Get
+        && methods::field_method_name(&field.stem, family, field.singular.as_deref()).as_deref()
+          == Some(target.as_str())
+    })
+  })
 }
 
 /// The method names one item has given away, each with where what it was given to stands, `None` for
@@ -338,8 +494,8 @@ impl Claims {
     self.values.get(&(def, at)).map_or(&[], Vec::as_slice)
   }
 
-  /// The variant of `member`, a union's; `None` when its name is an earlier one's too, so that only a
-  /// hook's own name for it can stand.
+  /// The variant of `member`, a union's. One whose name is an earlier one's too has every method that
+  /// is asked for: only a hook's own name for it can stand.
   pub(crate) fn union_variant(&self, member: TypeExprId) -> Option<&VariantPlan> {
     self.unions.get(&member)
   }
@@ -353,7 +509,8 @@ impl Claims {
     self.methods.insert((whose, at), methods);
   }
 
-  /// Claims method names for `whose` struct (`new`, then getters, then remaining families).
+  /// Claims method names for `whose` struct (`new`, then getters, then remaining families, then
+  /// stand-ins for dropped needed families).
   fn claim_struct<G: Generator + ?Sized>(
     &mut self,
     cx: &mut GenCx<'_, '_>,
@@ -362,8 +519,8 @@ impl Claims {
     members: &[MemberId],
   ) {
     let model = cx.model();
-    let mut planned: Vec<(MemberId, String, Option<String>, FieldPlan)> =
-      Vec::with_capacity(members.len());
+    let accessors = accessors(cx, whose.owner(model));
+    let mut planned: Vec<PlannedField> = Vec::with_capacity(members.len());
 
     for &member_id in members {
       let member = model.member(member_id);
@@ -388,10 +545,17 @@ impl Claims {
       } else {
         None
       };
-      let field_plan = plan(rust_type, singular.as_ref());
+      let needed = Needed::of(model, rust_type, cx.tables().ctors().start(member_id));
+      let field_plan = plan(rust_type, singular.as_ref(), accessors, needed);
       let stem = methods::field_stem(&ident);
       let singular_str = field_plan.singular().map(|s| s.unraw().to_string());
-      planned.push((member_id, stem, singular_str, field_plan));
+      planned.push(PlannedField {
+        member_id,
+        stem,
+        singular: singular_str,
+        needed,
+        plan: field_plan,
+      });
     }
 
     let mut claimed = Claimed::new();
@@ -404,31 +568,48 @@ impl Claims {
     if whose.is_input(model)
       && crate::kinds::serde::switched(cx.options()).is_some_and(|serde| serde.deserialize())
     {
-      for (member_id, stem, ..) in &planned {
-        let member = model.member(*member_id);
-        if member.default().is_some() || cx.tables().rust_attrs().default(*member_id).is_some() {
-          let claim = format!("serde's default of {} `{}`", noun(member), member.name());
-          claimed.insert(
-            format!("__default_{stem}"),
-            (Some(member.location()), claim),
-          );
+      let schema_defaults = cx.options().schema_defaults();
+      let ctors = cx.tables().ctors();
+      for (index, field) in planned.iter().enumerate() {
+        if !matches!(
+          ctors.start(field.member_id),
+          Some(Start::Rust | Start::Schema(_))
+        ) {
+          continue;
         }
+        if schema_defaults && !default_fn_name_is_taken(&planned, index) {
+          continue;
+        }
+        let member = model.member(field.member_id);
+        let claim = format!("serde's default of {} `{}`", noun(member), member.name());
+        claimed.insert(
+          format!("__default_{}", field.stem),
+          (Some(member.location()), claim),
+        );
       }
     }
 
     // Phase 2: each field's getter, in member order.
-    for (member_id, stem, singular_str, field_plan) in &mut planned {
-      if !field_plan.has(Family::Get) {
+    let mut pending: Vec<PendingStandIn> = Vec::new();
+    for (index, field) in planned.iter_mut().enumerate() {
+      if !field.plan.has(Family::Get) {
         continue;
       }
-      let Some(name) = methods::field_method_name(stem, Family::Get, singular_str.as_deref())
+      let Some(name) =
+        methods::field_method_name(&field.stem, Family::Get, field.singular.as_deref())
       else {
         continue;
       };
-      let member = model.member(*member_id);
-      if let Some((_, winner)) = claimed.get(&name) {
-        field_plan.drop_family(Family::Get);
-        report_method_dropped(cx, member.location(), &name, winner);
+      let member = model.member(field.member_id);
+      if let Some((winner_at, winner)) = claimed.get(&name) {
+        field.plan.drop_family(Family::Get);
+        pending.push(PendingStandIn {
+          index,
+          dropped_name: name,
+          winner: winner.clone(),
+          winner_at: *winner_at,
+          stand_in: Family::Ref,
+        });
       } else {
         let claim = format!("the getter of {} `{}`", noun(member), member.name());
         claimed.insert(name, (Some(member.location()), claim));
@@ -436,31 +617,98 @@ impl Claims {
     }
 
     // Phase 3: remaining families, field by field in member order, in claim order.
-    for (member_id, stem, singular_str, field_plan) in &mut planned {
-      let member = model.member(*member_id);
-      let candidates: Vec<Family> = field_plan
+    for (index, field) in planned.iter_mut().enumerate() {
+      let member = model.member(field.member_id);
+      let candidates: Vec<Family> = field
+        .plan
         .enabled
         .iter()
         .map(|&(family, _)| family)
         .filter(|&family| family != Family::Get)
         .collect();
       for family in candidates {
-        let Some(name) = methods::field_method_name(stem, family, singular_str.as_deref()) else {
+        let Some(name) = methods::field_method_name(&field.stem, family, field.singular.as_deref())
+        else {
           continue;
         };
-        if let Some((_, winner)) = claimed.get(&name) {
-          field_plan.drop_family(family);
-          report_method_dropped(cx, member.location(), &name, winner);
+        if let Some((winner_at, winner)) = claimed.get(&name) {
+          field.plan.drop_family(family);
+          if let Some(stand_in) = stand_in_of(family, field.needed) {
+            pending.push(PendingStandIn {
+              index,
+              dropped_name: name,
+              winner: winner.clone(),
+              winner_at: *winner_at,
+              stand_in,
+            });
+          } else {
+            report_method_dropped(cx, member.location(), &name, winner);
+          }
         } else {
           let claim = format!("`{name}` of {} `{}`", noun(member), member.name());
           claimed.insert(name, (Some(member.location()), claim));
         }
       }
-      claim_default(cx, &mut claimed, *member_id, stem, field_plan);
+      claim_default(
+        cx,
+        &mut claimed,
+        field.member_id,
+        &field.stem,
+        &mut field.plan,
+      );
     }
 
-    for (member_id, _, _, field_plan) in planned {
-      self.fields.insert(member_id, field_plan);
+    // Phase 4: stand-ins for dropped needed families, claimed after every family written anyway so
+    // no stand-in steals a name from a needed or requested method.
+    for drop in pending {
+      let field = &mut planned[drop.index];
+      let member = model.member(field.member_id);
+      let Some(stand_in_name) =
+        methods::field_method_name(&field.stem, drop.stand_in, field.singular.as_deref())
+      else {
+        continue;
+      };
+      if field.plan.has(drop.stand_in) {
+        report_method_dropped_with_stand_in(
+          cx,
+          member.location(),
+          &drop.dropped_name,
+          &drop.winner,
+          &stand_in_name,
+        );
+        continue;
+      }
+      if let Some((stand_in_at, stand_in_winner)) = claimed.get(&stand_in_name) {
+        report_needed_method_blocked(
+          cx,
+          member,
+          &drop,
+          &stand_in_name,
+          stand_in_winner,
+          *stand_in_at,
+        );
+      } else {
+        let Some(rust_type) = cx.tables().field_type(field.member_id) else {
+          continue;
+        };
+        let is_copy = rust_type.is_copy();
+        let is_option = matches!(rust_type.shape(), Shape::Option { .. });
+        let is_const = family_const(rust_type, drop.stand_in, is_copy, is_option);
+        field.plan.enable_family(drop.stand_in, is_const);
+        let claim = format!("`{stand_in_name}` of {} `{}`", noun(member), member.name());
+        claimed.insert(stand_in_name.clone(), (Some(member.location()), claim));
+        report_method_dropped_with_stand_in(
+          cx,
+          member.location(),
+          &drop.dropped_name,
+          &drop.winner,
+          &stand_in_name,
+        );
+      }
+    }
+
+    for field in planned {
+      self.fields.insert(field.member_id, field.plan);
     }
     self.record(whose, 0, claimed);
   }
@@ -568,6 +816,11 @@ impl Claims {
         (at, name.as_str(), ident.clone())
       })
       .collect();
+    let unclaimed = VariantPlan::asked(accessors(cx, def.id()));
+    let members = def.union_members().iter();
+    self
+      .unions
+      .extend(members.map(|&member| (member, unclaimed.clone())));
     let plans = self.claim_variants(cx, (def.id(), 0), &variants);
     let members = named.iter().map(|&(member, ..)| member);
     self.unions.extend(members.zip(plans));
@@ -582,14 +835,7 @@ impl Claims {
     of: (DefId, u32),
     variants: &[(Location, &str, Ident)],
   ) -> Vec<VariantPlan> {
-    let mut plans = vec![
-      VariantPlan {
-        unwrap: true,
-        try_unwrap: true,
-        skipped: Vec::new(),
-      };
-      variants.len()
-    ];
+    let mut plans = vec![VariantPlan::asked(accessors(cx, of.0)); variants.len()];
     let mut claimed = Claimed::new();
 
     // `is_` predicates in variant order.
@@ -607,13 +853,21 @@ impl Claims {
     // `unwrap` and `try_unwrap` variant by variant.
     for ((at, variant, ident), plan) in variants.iter().zip(&mut plans) {
       let stem = methods::variant_stem(ident);
-      for (family, triple) in [
-        (VariantFamily::Unwrap, methods::variant_unwrap_names(&stem)),
+      for (on, family, triple) in [
         (
+          plan.unwrap,
+          VariantFamily::Unwrap,
+          methods::variant_unwrap_names(&stem),
+        ),
+        (
+          plan.try_unwrap,
           VariantFamily::TryUnwrap,
           methods::variant_try_unwrap_names(&stem),
         ),
       ] {
+        if !on {
+          continue;
+        }
         if let Some((conflict_name, winner)) = triple
           .iter()
           .find_map(|name| claimed.get(name).map(|(_, winner)| (name, winner.clone())))
@@ -631,6 +885,12 @@ impl Claims {
     self.record(Whose::Def(of.0), of.1, claimed);
     plans
   }
+}
+
+/// The families asked for on the items of `def`: by its own `@rust(accessors:)`, or by the options.
+fn accessors(cx: &GenCx<'_, '_>, def: DefId) -> Accessors {
+  let own = cx.tables().rust_attrs().accessors(def);
+  own.unwrap_or(cx.options().accessor_set())
 }
 
 /// Claims the names of the function and the constant of `member`'s default, after its families,
@@ -697,6 +957,64 @@ pub(crate) fn report_method_dropped(
       .help("rename the field or variant with `@rust(name: \"…\")` to keep this method")
       .build(),
   );
+}
+
+/// Reports `morandi::codegen::method-dropped` (warning) at `at`, naming the stand-in written in its
+/// place.
+fn report_method_dropped_with_stand_in(
+  cx: &mut GenCx<'_, '_>,
+  at: Location,
+  name: &str,
+  winner: &str,
+  stand_in: &str,
+) {
+  let kind = DiagnosticKind::MethodDropped;
+  cx.report(
+    Diagnostic::builder(kind.code(), at)
+      .severity(kind.severity())
+      .message(format!(
+        "method `{name}` was dropped because {winner} already claimed that name; `{stand_in}` is \
+         written in its place"
+      ))
+      .help("rename the field or variant with `@rust(name: \"…\")` to keep this method")
+      .build(),
+  );
+}
+
+/// Reports `morandi::codegen::name-collision` (error) at `member` when a needed method and its
+/// stand-in are both already claimed.
+fn report_needed_method_blocked(
+  cx: &mut GenCx<'_, '_>,
+  member: Member<'_>,
+  drop: &PendingStandIn,
+  stand_in_name: &str,
+  stand_in_winner: &str,
+  stand_in_at: Option<Location>,
+) {
+  let kind = DiagnosticKind::NameCollision;
+  let mut builder = Diagnostic::builder(kind.code(), member.location())
+    .severity(kind.severity())
+    .message(format!(
+      "method `{}` of {} `{}` was dropped because {} already claimed that name, and its stand-in \
+       `{stand_in_name}` was claimed by {stand_in_winner}",
+      drop.dropped_name,
+      noun(member),
+      member.name(),
+      drop.winner,
+    ))
+    .help(format!(
+      "rename the {} with `@rust(name: \"…\")` so this method is not lost",
+      noun(member)
+    ));
+  if let Some(at) = drop.winner_at {
+    builder = builder.label(at, format!("`{}` claimed here", drop.dropped_name));
+  }
+  if let Some(at) = stand_in_at
+    && Some(at) != drop.winner_at
+  {
+    builder = builder.label(at, format!("`{stand_in_name}` claimed here"));
+  }
+  cx.report(builder.build());
 }
 
 /// Reports `morandi::codegen::rust-misuse` for `@rust(item:)` on a field whose shape is not `Vec`,

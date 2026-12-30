@@ -17,14 +17,15 @@ use quote::ToTokens;
 use morandi_compiler::graphqlx::{
   Application, ApplicationArgument, ApplicationId, Cx, Def, DefId, DefKind, Diagnostic,
   DirectiveLocation, MemberId, MemberKind, Model, PackageKind, Resolution, SourceMap, TyKind,
-  ValueKind,
+  ValueId, ValueKind,
 };
 use syn::{Expr, ExprPath, Ident, Type};
 use tokora::diagnostic::Location;
 
 use super::Lookups;
 use crate::{
-  DiagnosticKind,
+  Accessor, DiagnosticKind,
+  accessors::Accessors,
   fragment::{self, CheckedRefusal, Fragment, Refused},
 };
 
@@ -47,6 +48,8 @@ pub(crate) struct RustAttrs {
   defaults: BTreeMap<MemberId, (Expr, Location)>,
   /// What each scalar's `@rust` says of its Rust type.
   scalars: BTreeMap<DefId, ScalarFacts>,
+  /// The families of accessors that `@rust(accessors:)` asks for on each type that writes it.
+  accessors: BTreeMap<DefId, Accessors>,
   /// What `@rust(presence:)` says at each place that writes it, and that it applies at.
   written_presence: BTreeMap<Place, bool>,
   /// The input fields and the arguments that tell absent from null.
@@ -99,6 +102,11 @@ impl RustAttrs {
     self.defaults.get(&member).map(|(expr, _)| expr)
   }
 
+  /// The families of accessors that `@rust(accessors:)` asks for on `def`, `None` where it says nothing.
+  pub(crate) fn accessors(&self, def: DefId) -> Option<Accessors> {
+    self.accessors.get(&def).copied()
+  }
+
   /// What each scalar's `@rust` says of its Rust type, in id order.
   pub(crate) fn scalars(&self) -> impl Iterator<Item = (DefId, &ScalarFacts)> {
     self.scalars.iter().map(|(&def, facts)| (def, facts))
@@ -132,6 +140,7 @@ impl RustAttrs {
       items: BTreeMap::new(),
       defaults: BTreeMap::new(),
       scalars: BTreeMap::new(),
+      accessors: BTreeMap::new(),
       written_presence: BTreeMap::new(),
       presence: BTreeSet::new(),
       one_of: BTreeSet::new(),
@@ -368,6 +377,10 @@ impl RustAttrs {
         );
         continue;
       }
+      if let Value::Words(words) = &one.value {
+        self.keep_accessors(cx, place, words);
+        continue;
+      }
       if let Err((at, message)) = self.keep(place, one) {
         let kind = DiagnosticKind::InvalidRustType;
         cx.report(
@@ -429,6 +442,37 @@ impl RustAttrs {
       _ => {}
     }
     Ok(())
+  }
+
+  /// Keeps the families that `words` name for the type at `place`, and reports each word that names
+  /// none.
+  fn keep_accessors(&mut self, cx: &mut Cx<'_>, place: Place, words: &[(&str, Location)]) {
+    // Only a type's argument reaches this, and a type is a definition.
+    let Place::Def(def) = place else {
+      return;
+    };
+    let mut asked = Vec::new();
+    for &(word, at) in words {
+      if word == "all" {
+        asked.extend(Accessor::ALL);
+      } else if let Some(family) = Accessor::from_word(word) {
+        asked.push(family);
+      } else {
+        let kind = DiagnosticKind::RustMisuse;
+        let known: Vec<_> = Accessor::ALL.map(Accessor::word).into();
+        cx.report(
+          Diagnostic::builder(kind.code(), at)
+            .severity(kind.severity())
+            .message(format!(
+              "`@rust(accessors:)` names no family of accessors: `{}`",
+              excerpt(word)
+            ))
+            .help(format!("the families are {}, and `all`", known.join(", ")))
+            .build(),
+        );
+      }
+    }
+    self.accessors.insert(def, asked.into_iter().collect());
   }
 
   /// The facts of the scalar at `place`.
@@ -533,6 +577,8 @@ impl Subject {
 enum Value<'a> {
   Text(&'a str),
   Flag(bool),
+  /// A list of strings, each with where it stands.
+  Words(Vec<(&'a str, Location)>),
   /// Any other kind, which no argument of the base's takes, named for a message.
   Other(&'static str),
 }
@@ -542,7 +588,7 @@ impl Value<'_> {
   fn is(&self, takes: Takes) -> bool {
     matches!(
       (self, takes),
-      (Self::Text(_), Takes::Text) | (Self::Flag(_), Takes::Flag)
+      (Self::Text(_), Takes::Text) | (Self::Flag(_), Takes::Flag) | (Self::Words(_), Takes::Words)
     )
   }
 
@@ -551,6 +597,7 @@ impl Value<'_> {
     match self {
       Self::Text(_) => "a string",
       Self::Flag(_) => "a boolean",
+      Self::Words(_) => "a list of strings",
       Self::Other(what) => what,
     }
   }
@@ -563,6 +610,8 @@ enum Takes {
   Text,
   /// A boolean: `viaConst`, `copy`, `literalConst`, `collection` and `presence`.
   Flag,
+  /// A list of strings: `accessors`.
+  Words,
 }
 
 impl Takes {
@@ -571,6 +620,7 @@ impl Takes {
     match self {
       Self::Text => "a string",
       Self::Flag => "a boolean",
+      Self::Words => "a list of strings",
     }
   }
 }
@@ -581,6 +631,7 @@ fn takes(name: &str) -> Option<Takes> {
   match name {
     "name" | "item" | "view" | "via" | "literal" | "default" => Some(Takes::Text),
     "viaConst" | "copy" | "literalConst" | "collection" | "presence" => Some(Takes::Flag),
+    "accessors" => Some(Takes::Words),
     _ => None,
   }
 }
@@ -611,7 +662,7 @@ fn given<'a>(model: &'a Model, application: &Application<'a>) -> Vec<Given<'a>> 
         ValueKind::Int(_) => Value::Other("an integer"),
         ValueKind::Float(_) => Value::Other("a float"),
         ValueKind::Enum(_) => Value::Other("an enum value"),
-        ValueKind::List(_) => Value::Other("a list"),
+        ValueKind::List(items) => words(model, items).map_or(Value::Other("a list"), Value::Words),
         ValueKind::Object(_) => Value::Other("an input object"),
         _ => Value::Other("a value of another kind"),
       };
@@ -623,6 +674,18 @@ fn given<'a>(model: &'a Model, application: &Application<'a>) -> Vec<Given<'a>> 
       })
     })
     .collect()
+}
+
+/// The strings that `items` are, each with where it stands, or `None` when one is something else.
+fn words<'a>(model: &'a Model, items: &[ValueId]) -> Option<Vec<(&'a str, Location)>> {
+  let words = items.iter().map(|&item| {
+    let item = model.value(item);
+    match item.kind() {
+      ValueKind::String(word) => Some((word, item.location())),
+      _ => None,
+    }
+  });
+  words.collect()
 }
 
 /// Whether `member` is written non-null, or `None` when its type did not resolve.
@@ -769,6 +832,18 @@ fn misuse(subject: &Subject, one: &Given<'_>, all: &[Given<'_>]) -> Option<&'sta
       } => true,
       _ => false,
     },
+    "accessors" => match subject {
+      Subject::Type {
+        kind: DefKind::Enum,
+        ..
+      } => {
+        return Some(
+          "an enum of the schema's values has no fields and holds no values to take out",
+        );
+      }
+      Subject::Type { .. } => true,
+      _ => false,
+    },
     // An argument a later base adds: morandi judges the directive's own arguments.
     _ => true,
   };
@@ -781,6 +856,7 @@ fn misuse(subject: &Subject, one: &Given<'_>, all: &[Given<'_>]) -> Option<&'sta
         "a result says what was not selected by its partial type, so only an input field or an \
          argument can be absent"
       }
+      "accessors" => "it is said of an object, an input object, an interface or a union",
       "item" | "default" => "`item` and `default` apply to a field, an argument or an input field",
       _ if matches!(subject, Subject::Scalar { .. }) => {
         "this argument records a fact of the Rust type of a scalar that has an \

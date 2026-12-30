@@ -275,7 +275,7 @@
 //!
 //! | Switch | What it adds | What it does not |
 //! |---|---|---|
-//! | `default_impls` | `impl Default`, by the schema's defaults: for a struct each of whose fields has one, its own or its type's, and for an enum, an interface's value enum and a union that write one; fields of such a type gain `clear_x`, `without_x` and `take_x` | no parameter fewer in `new`; no `Default` where a field's type has none in the schema or Rust cannot state it, nor where the derives hold it already; a scalar's Rust type keeps its own, which `clear_x` puts back |
+//! | `default_impls` | `impl Default`, by the schema's defaults: for a struct each of whose fields has one, its own or its type's, and for an enum, an interface's value enum and a union that write one; fields of such a type have a use for `clear`, `without` and `take` | no parameter fewer in `new`; no `Default` where a field's type has none in the schema or Rust cannot state it, nor where the derives hold it already; a scalar's Rust type keeps its own, which `clear_x` puts back |
 //! | `schema_defaults` | `default_<field>()` for each default, and `DEFAULT_<FIELD>` when the value is `const`; `new` calls them | no constant for `@rust(default:)`, and nothing for a field written as a bare `T` |
 //! | `display` | on each enum, `Display`, `FromStr`, `TryFrom<&str>` and `try_from_str` over the schema's value names, with `Parse<Enum>Error` | no trimming, no other case; nothing on a union's or a `@oneOf`'s enum |
 //!
@@ -329,6 +329,7 @@ pub mod fragment;
 #[cfg(feature = "resolver")]
 pub mod resolver;
 
+pub use accessors::Accessor;
 pub use code::DiagnosticKind;
 pub use cx::GenCx;
 pub use downstream::{Downstream, Scalar};
@@ -358,6 +359,7 @@ pub use types::layer::Layer;
 pub use vitrina_codegen;
 pub use written::{MemberState, Written, WrittenDef, WrittenMember, WrittenVariant};
 
+mod accessors;
 mod agree;
 mod base;
 mod code;

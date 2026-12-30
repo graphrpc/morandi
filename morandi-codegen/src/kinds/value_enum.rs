@@ -44,16 +44,16 @@ pub(crate) fn enum_model(cx: &GenCx<'_, '_>, def: Def<'_>, ident: Ident) -> Enum
   model
 }
 
-/// Gives `variant` the methods that `plan` leaves it: with no plan, all of them.
+/// Gives `variant` the methods that `plan` leaves it: with no plan, its `is_x` alone.
 pub(crate) fn add_families(variant: &mut VariantModel, plan: Option<&VariantPlan>) {
   let families = variant.families_mut();
   for &skipped in plan.map_or(&[][..], VariantPlan::skipped) {
     families.push_skip(skipped);
   }
-  if plan.is_none_or(VariantPlan::unwrap) {
+  if plan.is_some_and(VariantPlan::unwrap) {
     families.push_unwrap(UnwrapSpec::new());
   }
-  if plan.is_none_or(VariantPlan::try_unwrap) {
+  if plan.is_some_and(VariantPlan::try_unwrap) {
     families.push_try_unwrap(TryUnwrapSpec::new());
   }
 }

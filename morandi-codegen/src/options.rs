@@ -16,7 +16,8 @@ use syn::{
 use tokora::diagnostic::Code;
 
 use crate::{
-  ExternPackage,
+  Accessor, ExternPackage,
+  accessors::Accessors,
   fragment::{self, Fragment},
   keyword::{self, Names},
   kinds::is_serde_derive,
@@ -44,6 +45,7 @@ pub struct CodegenOptions {
   waived: Vec<Code>,
   extern_packages: Vec<ExternPackage>,
   derives: Derives,
+  accessors: Accessors,
   interfaces: InterfaceOptions,
   arguments: Option<ArgumentOptions>,
   span_table: bool,
@@ -59,7 +61,8 @@ pub struct CodegenOptions {
 impl CodegenOptions {
   /// The defaults: the base as a package of its own named `codegen`, the scope marker
   /// `Scope`, vitrina at `::vitrina`, the tree's tier read off what it emits, no code waived, no
-  /// package stated, the derives of [`Derives::new`], a span table, and on each item where it is defined.
+  /// package stated, the derives of [`Derives::new`], no [`Accessor`] asked for, a span table, and on each
+  /// item where it is defined.
   pub fn new() -> Self {
     Self {
       base_form: BaseForm::Package,
@@ -70,6 +73,7 @@ impl CodegenOptions {
       waived: Vec::new(),
       extern_packages: Vec::new(),
       derives: Derives::new(),
+      accessors: Accessors::default(),
       interfaces: InterfaceOptions::new(),
       arguments: None,
       span_table: true,
@@ -227,6 +231,30 @@ impl CodegenOptions {
   pub fn with_derives(mut self, derives: Derives) -> Self {
     self.derives = derives;
     self
+  }
+
+  /// The families of accessors that are written on each type, but for one whose
+  /// `@rust(accessors:)` says otherwise.
+  #[inline]
+  pub fn accessors(&self) -> impl Iterator<Item = Accessor> {
+    self.accessors.iter()
+  }
+
+  /// The same options, writing `accessors` in place of those asked for before. None is, unless it is
+  /// asked for: [`Accessor`] says what a type always has.
+  ///
+  /// `@rust(accessors: ["set", "vec"])` on an object, an input object, an interface or a union asks for
+  /// the families of that type in place of these, each by its [`word`](Accessor::word), and
+  /// `accessors: []` for none. It holds for the structs of its fields' arguments too.
+  #[must_use]
+  pub fn with_accessors(mut self, accessors: impl IntoIterator<Item = Accessor>) -> Self {
+    self.accessors = accessors.into_iter().collect();
+    self
+  }
+
+  /// [`accessors`](Self::accessors), as the set that is asked.
+  pub(crate) const fn accessor_set(&self) -> Accessors {
+    self.accessors
   }
 
   /// What the base writes for an interface beside its trait.
