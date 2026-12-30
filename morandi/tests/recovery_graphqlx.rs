@@ -4684,133 +4684,18 @@ mod lossless {
   const MIXED: &[&str] = &["mixed"];
   const SCHEMA: &[&str] = &["type-system"];
 
-  /// issue 302, GraphQLx's twin: where the definition a keyword-spelled location begins reads
-  /// its head and its header clean, and main's reading of the token behind the name builds nothing
-  /// there, the locations end in front of it and the root reads the definition; everywhere else the
-  /// name is a location, as main reads it.
+  /// Where a location is spelled like the keyword of an item, the locations end in front of it if
+  /// the token behind it is one that such an item's head has there, and the root reads the item;
+  /// everywhere else the name is a location. The first report is at the name, whichever it is.
   #[test]
-  fn the_location_rule_decides_the_issues_cells() {
+  fn a_directives_locations_end_at_the_head_of_an_item() {
     holds_location_rows(&[
+      // A definition behind a list whose next location is still missing.
       (
         "directive @d on scalar S",
         BOTH,
         &[
           (K::DirectiveDefinition, "directive @d on"),
-          (K::ScalarTypeDefinition, "scalar S"),
-        ],
-        &[],
-        Some(("scalar", 0)),
-      ),
-      (
-        "directive @d on scalar | FIELD",
-        BOTH,
-        &[(K::DirectiveDefinition, "directive @d on scalar | FIELD")],
-        &["scalar | FIELD"],
-        Some(("scalar", 0)),
-      ),
-      (
-        "directive @d on FIELD | scalar | OBJECT",
-        BOTH,
-        &[(
-          K::DirectiveDefinition,
-          "directive @d on FIELD | scalar | OBJECT",
-        )],
-        &["FIELD | scalar | OBJECT"],
-        Some(("scalar", 0)),
-      ),
-      (
-        "directive @d on scalar type",
-        BOTH,
-        &[
-          (K::DirectiveDefinition, "directive @d on"),
-          (K::ScalarTypeDefinition, "scalar type"),
-        ],
-        &[],
-        Some(("scalar", 0)),
-      ),
-      (
-        "directive @d on fragment on scalar S",
-        BOTH,
-        &[
-          (K::DirectiveDefinition, "directive @d on fragment"),
-          (K::ScalarTypeDefinition, "scalar S"),
-        ],
-        &["fragment"],
-        Some(("fragment", 0)),
-      ),
-      // A fragment's head at a mixed root; at a type-system root its keyword is junk.
-      (
-        "directive @d on FIELD | fragment<T> F on Node { f }",
-        MIXED,
-        &[
-          (K::DirectiveDefinition, "directive @d on FIELD |"),
-          (K::FragmentDefinition, "fragment<T> F on Node { f }"),
-        ],
-        &["FIELD |"],
-        Some(("fragment", 0)),
-      ),
-      (
-        "directive @d on FIELD | fragment<T> F on Node { f }",
-        SCHEMA,
-        &[(K::DirectiveDefinition, "directive @d on FIELD | fragment")],
-        &["FIELD | fragment"],
-        Some(("fragment", 0)),
-      ),
-      // Main's own clause has no path head at the `{`.
-      (
-        "directive @d on FIELD | type where { f: Int }",
-        BOTH,
-        &[
-          (K::DirectiveDefinition, "directive @d on FIELD |"),
-          (K::ObjectTypeDefinition, "type where { f: Int }"),
-        ],
-        &["FIELD |"],
-        Some(("type", 0)),
-      ),
-      // A block string behind `use` is a part of the head reported, and the description is the
-      // scalar's.
-      (
-        "directive @d on use \"\"\"Docs\"\"\" scalar S",
-        BOTH,
-        &[
-          (K::DirectiveDefinition, "directive @d on use"),
-          (K::ScalarTypeDefinition, "\"\"\"Docs\"\"\" scalar S"),
-        ],
-        &["use"],
-        Some(("use", 0)),
-      ),
-      (
-        "directive @d on schema { viewer }",
-        MIXED,
-        &[
-          (K::DirectiveDefinition, "directive @d on schema"),
-          (K::OperationDefinition, "{ viewer }"),
-        ],
-        &["schema"],
-        Some(("schema", 0)),
-      ),
-      (
-        "directive @d on schema { viewer }",
-        SCHEMA,
-        &[(K::DirectiveDefinition, "directive @d on schema")],
-        &["schema"],
-        Some(("schema", 0)),
-      ),
-      (
-        "directive @d on extend scalar S",
-        BOTH,
-        &[
-          (K::DirectiveDefinition, "directive @d on extend"),
-          (K::ScalarTypeDefinition, "scalar S"),
-        ],
-        &["extend"],
-        Some(("extend", 0)),
-      ),
-      (
-        "directive @d scalar S",
-        BOTH,
-        &[
-          (K::DirectiveDefinition, "directive @d"),
           (K::ScalarTypeDefinition, "scalar S"),
         ],
         &[],
@@ -4827,6 +4712,16 @@ mod lossless {
         Some(("type", 0)),
       ),
       (
+        "directive @d scalar S",
+        BOTH,
+        &[
+          (K::DirectiveDefinition, "directive @d"),
+          (K::ScalarTypeDefinition, "scalar S"),
+        ],
+        &[],
+        Some(("scalar", 0)),
+      ),
+      (
         "directive @d on FIELD | OBJECT scalar S",
         BOTH,
         &[
@@ -4837,73 +4732,8 @@ mod lossless {
         None,
       ),
       (
-        "directive @d on scalar type Foo { }",
+        "directive @d on schema { query: Q }",
         BOTH,
-        &[
-          (K::DirectiveDefinition, "directive @d on scalar"),
-          (K::ObjectTypeDefinition, "type Foo { }"),
-        ],
-        &["scalar"],
-        Some(("scalar", 0)),
-      ),
-    ]);
-  }
-
-  /// The further cases in GraphQLx: the root class, the two clauses, the ties the rule cannot
-  /// improve, the parts it does not read, and its own refusals.
-  #[test]
-  fn the_location_rule_decides_the_further_cases() {
-    holds_location_rows(&[
-      (
-        "directive @d on query Q { f }",
-        MIXED,
-        &[
-          (K::DirectiveDefinition, "directive @d on"),
-          (K::OperationDefinition, "query Q { f }"),
-        ],
-        &[],
-        Some(("query", 0)),
-      ),
-      (
-        "directive @d on query Q { f }",
-        SCHEMA,
-        &[(K::DirectiveDefinition, "directive @d on query")],
-        &["query"],
-        Some(("query", 0)),
-      ),
-      (
-        "directive @d on query { f }",
-        MIXED,
-        &[
-          (K::DirectiveDefinition, "directive @d on"),
-          (K::OperationDefinition, "query { f }"),
-        ],
-        &[],
-        Some(("query", 0)),
-      ),
-      (
-        "directive @d on mutation { f }",
-        MIXED,
-        &[
-          (K::DirectiveDefinition, "directive @d on"),
-          (K::OperationDefinition, "mutation { f }"),
-        ],
-        &[],
-        Some(("mutation", 0)),
-      ),
-      (
-        "directive @d on schema { query: Q }",
-        MIXED,
-        &[
-          (K::DirectiveDefinition, "directive @d on schema"),
-          (K::OperationDefinition, "{ query: Q }"),
-        ],
-        &["schema"],
-        Some(("schema", 0)),
-      ),
-      (
-        "directive @d on schema { query: Q }",
-        SCHEMA,
         &[
           (K::DirectiveDefinition, "directive @d on"),
           (K::SchemaDefinition, "schema { query: Q }"),
@@ -4912,26 +4742,55 @@ mod lossless {
         Some(("schema", 0)),
       ),
       (
-        "directive @d on schema @dir { query: Q }",
+        "directive @d on\nschema\n\n  # why\n  @dir { query: Q }",
         BOTH,
         &[
           (K::DirectiveDefinition, "directive @d on"),
-          (K::SchemaDefinition, "schema @dir { query: Q }"),
+          (
+            K::SchemaDefinition,
+            "schema\n\n  # why\n  @dir { query: Q }",
+          ),
         ],
         &[],
         Some(("schema", 0)),
       ),
-      // An import's string is a description to main, a tie the rule cannot improve.
       (
-        "directive @d on use \"pkg\" scalar S",
+        "directive @d on FIELD | directive @e @tag(mode: on) on FIELD",
         BOTH,
         &[
-          (K::DirectiveDefinition, "directive @d on use"),
-          (K::ScalarTypeDefinition, "\"pkg\" scalar S"),
+          (K::DirectiveDefinition, "directive @d on FIELD |"),
+          (
+            K::DirectiveDefinition,
+            "directive @e @tag(mode: on) on FIELD",
+          ),
         ],
-        &["use"],
-        Some(("use", 0)),
+        &["FIELD |", "FIELD"],
+        Some(("directive", 1)),
       ),
+      (
+        "directive @d on directive @scalar on FIELD",
+        BOTH,
+        &[
+          (K::DirectiveDefinition, "directive @d on"),
+          (K::DirectiveDefinition, "directive @scalar on FIELD"),
+        ],
+        &["FIELD"],
+        Some(("directive", 1)),
+      ),
+      (
+        "directive @d on type T @auth(rules: { allow: owner }) { f: Int }",
+        BOTH,
+        &[
+          (K::DirectiveDefinition, "directive @d on"),
+          (
+            K::ObjectTypeDefinition,
+            "type T @auth(rules: { allow: owner }) { f: Int }",
+          ),
+        ],
+        &[],
+        Some(("type", 0)),
+      ),
+      // An extension, whose keyword is followed by the one of what it extends.
       (
         "directive @d on extend schema @dir",
         BOTH,
@@ -4953,377 +4812,342 @@ mod lossless {
         Some(("extend", 0)),
       ),
       (
-        "directive @d on directive @scalar on FIELD",
-        BOTH,
-        &[
-          (K::DirectiveDefinition, "directive @d on directive"),
-          (K::ScalarTypeDefinition, "scalar on"),
-        ],
-        &["directive"],
-        Some(("directive", 1)),
-      ),
-      (
-        "directive @d on type T { f }",
-        MIXED,
-        &[
-          (K::DirectiveDefinition, "directive @d on type"),
-          (K::OperationDefinition, "{ f }"),
-        ],
-        &["type"],
-        Some(("type", 0)),
-      ),
-      (
-        "directive @d on type T { f }",
-        SCHEMA,
-        &[(K::DirectiveDefinition, "directive @d on type")],
-        &["type"],
-        Some(("type", 0)),
-      ),
-      (
-        "directive @d on schema @x { viewer }",
-        MIXED,
-        &[
-          (K::DirectiveDefinition, "directive @d on schema"),
-          (K::OperationDefinition, "{ viewer }"),
-        ],
-        &["schema"],
-        Some(("schema", 0)),
-      ),
-    ]);
-  }
-
-  /// The header rows in GraphQLx: the brace a header's arguments may hold, the vetoes a header and
-  /// a body's first member make, a `where` clause on a header, the reading order at a definition
-  /// named `where`, and a `use` item's alias.
-  #[test]
-  fn the_location_rule_reads_the_competing_header() {
-    holds_location_rows(&[
-      (
-        "directive @d on type T @auth(rules: { allow: owner }) { f: Int }",
+        "directive @d on extend scalar S",
         BOTH,
         &[
           (K::DirectiveDefinition, "directive @d on"),
-          (
-            K::ObjectTypeDefinition,
-            "type T @auth(rules: { allow: owner }) { f: Int }",
-          ),
+          (K::ScalarTypeExtension, "extend scalar S"),
+        ],
+        &[],
+        Some(("extend", 0)),
+      ),
+      (
+        "directive @d on extend | FIELD",
+        BOTH,
+        &[(K::DirectiveDefinition, "directive @d on extend | FIELD")],
+        &["extend | FIELD"],
+        Some(("extend", 0)),
+      ),
+      // A request, at a mixed root alone.
+      (
+        "directive @d on query Q { f }",
+        MIXED,
+        &[
+          (K::DirectiveDefinition, "directive @d on"),
+          (K::OperationDefinition, "query Q { f }"),
+        ],
+        &[],
+        Some(("query", 0)),
+      ),
+      (
+        "directive @d on query Q { f }",
+        SCHEMA,
+        &[(K::DirectiveDefinition, "directive @d on query")],
+        &["query"],
+        Some(("query", 0)),
+      ),
+      (
+        "directive @d on mutation { f }",
+        MIXED,
+        &[
+          (K::DirectiveDefinition, "directive @d on"),
+          (K::OperationDefinition, "mutation { f }"),
+        ],
+        &[],
+        Some(("mutation", 0)),
+      ),
+      (
+        "directive @d on mutation { f }",
+        SCHEMA,
+        &[(K::DirectiveDefinition, "directive @d on mutation")],
+        &["mutation"],
+        Some(("mutation", 0)),
+      ),
+      (
+        "directive @d on query ($a: Int) { f }",
+        MIXED,
+        &[
+          (K::DirectiveDefinition, "directive @d on"),
+          (K::OperationDefinition, "query ($a: Int) { f }"),
+        ],
+        &[],
+        Some(("query", 0)),
+      ),
+      (
+        "directive @d on query ($a: Int) { f }",
+        SCHEMA,
+        &[(K::DirectiveDefinition, "directive @d on query")],
+        &["query"],
+        Some(("query", 0)),
+      ),
+      (
+        "directive @d on FIELD | fragment F on T { f }",
+        MIXED,
+        &[
+          (K::DirectiveDefinition, "directive @d on FIELD |"),
+          (K::FragmentDefinition, "fragment F on T { f }"),
+        ],
+        &["FIELD |"],
+        Some(("fragment", 0)),
+      ),
+      (
+        "directive @d on FIELD | fragment F on T { f }",
+        SCHEMA,
+        &[(K::DirectiveDefinition, "directive @d on FIELD | fragment")],
+        &["FIELD | fragment"],
+        Some(("fragment", 0)),
+      ),
+      // A definition that is broken itself is read as it is where it stands alone.
+      (
+        "directive @d on type T { f } scalar S",
+        BOTH,
+        &[
+          (K::DirectiveDefinition, "directive @d on"),
+          (K::DefinitionName, "T"),
+          (K::ScalarTypeDefinition, "scalar S"),
         ],
         &[],
         Some(("type", 0)),
+      ),
+      (
+        "directive @d on input V { h(a: Int): Int } scalar S",
+        BOTH,
+        &[
+          (K::DirectiveDefinition, "directive @d on"),
+          (K::DefinitionName, "V"),
+          (K::ScalarTypeDefinition, "scalar S"),
+        ],
+        &[],
+        Some(("input", 0)),
+      ),
+      (
+        "directive @d on schema { viewer }",
+        BOTH,
+        &[(K::DirectiveDefinition, "directive @d on")],
+        &[],
+        Some(("schema", 0)),
+      ),
+      (
+        "directive @d on union U = scalar S",
+        BOTH,
+        &[
+          (K::DirectiveDefinition, "directive @d on"),
+          (K::UnionTypeDefinition, "union U = scalar"),
+        ],
+        &[],
+        Some(("union", 0)),
       ),
       (
         "directive @d on scalar W @e(y: 2 scalar S",
         BOTH,
         &[
-          (K::DirectiveDefinition, "directive @d on scalar"),
+          (K::DirectiveDefinition, "directive @d on"),
+          (K::ScalarTypeDefinition, "scalar W @e(y: 2"),
           (K::ScalarTypeDefinition, "scalar S"),
         ],
-        &["scalar"],
+        &[],
         Some(("scalar", 0)),
-      ),
-      (
-        "directive @d on union U = A | scalar S",
-        BOTH,
-        &[
-          (K::DirectiveDefinition, "directive @d on union"),
-          (K::ScalarTypeDefinition, "scalar S"),
-        ],
-        &["union"],
-        Some(("union", 0)),
       ),
       (
         "directive @d on directive @e on scalar S",
         BOTH,
         &[
-          (K::DirectiveDefinition, "directive @d on directive"),
+          (K::DirectiveDefinition, "directive @d on"),
+          (K::DirectiveDefinition, "directive @e on"),
           (K::ScalarTypeDefinition, "scalar S"),
         ],
-        &["directive"],
+        &[],
         Some(("directive", 1)),
       ),
+      // A word whose next token heads nothing is a location.
       (
-        "directive @d on type T { \"doc\" } scalar S",
-        MIXED,
-        &[
-          (K::DirectiveDefinition, "directive @d on type"),
-          (K::OperationDefinition, "{ \"doc\" }"),
-          (K::ScalarTypeDefinition, "scalar S"),
-        ],
-        &["type"],
-        Some(("type", 0)),
-      ),
-      (
-        "directive @d on type T { \"doc\" } scalar S",
-        SCHEMA,
-        &[
-          (K::DirectiveDefinition, "directive @d on type"),
-          (K::ScalarTypeDefinition, "scalar S"),
-        ],
-        &["type"],
-        Some(("type", 0)),
-      ),
-      (
-        "directive @d on input V { h(a: Int): Int } scalar S",
-        MIXED,
-        &[
-          (K::DirectiveDefinition, "directive @d on input"),
-          (K::OperationDefinition, "{ h(a: Int): Int }"),
-          (K::ScalarTypeDefinition, "scalar S"),
-        ],
-        &["input"],
-        Some(("input", 0)),
-      ),
-      (
-        "directive @d on input V { h(a: Int): Int } scalar S",
-        SCHEMA,
-        &[
-          (K::DirectiveDefinition, "directive @d on input"),
-          (K::ScalarTypeDefinition, "scalar S"),
-        ],
-        &["input"],
-        Some(("input", 0)),
-      ),
-      (
-        "directive @d on type T { 1 f: Int } scalar S",
+        "directive @d on scalar | FIELD",
         BOTH,
-        &[
-          (K::DirectiveDefinition, "directive @d on"),
-          (K::ObjectTypeDefinition, "type T { 1 f: Int }"),
-          (K::ScalarTypeDefinition, "scalar S"),
-        ],
-        &[],
-        Some(("type", 0)),
-      ),
-      (
-        "directive @d on enum Kind { scalar object } scalar S",
-        BOTH,
-        &[
-          (K::DirectiveDefinition, "directive @d on"),
-          (K::EnumTypeDefinition, "enum Kind { scalar object }"),
-          (K::ScalarTypeDefinition, "scalar S"),
-        ],
-        &[],
-        Some(("enum", 0)),
-      ),
-      // A `where` makes the body required.
-      (
-        "directive @d on type T where K: L scalar S",
-        BOTH,
-        &[
-          (K::DirectiveDefinition, "directive @d on type"),
-          (K::ScalarTypeDefinition, "scalar S"),
-        ],
-        &["type"],
-        Some(("type", 0)),
-      ),
-      // Behind a definition named `where`, `implements` is the header's own word.
-      (
-        "directive @d on scalar where implements I scalar S",
-        BOTH,
-        &[
-          (K::DirectiveDefinition, "directive @d on"),
-          (K::ScalarTypeDefinition, "scalar where implements I"),
-          (K::ScalarTypeDefinition, "scalar S"),
-        ],
-        &[],
+        &[(K::DirectiveDefinition, "directive @d on scalar | FIELD")],
+        &["scalar | FIELD"],
         Some(("scalar", 0)),
       ),
-      // The alias is a header name.
       (
-        "directive @d on use a::b as scalar S",
+        "directive @d on FIELD | scalar | OBJECT",
+        BOTH,
+        &[(
+          K::DirectiveDefinition,
+          "directive @d on FIELD | scalar | OBJECT",
+        )],
+        &["FIELD | scalar | OBJECT"],
+        Some(("scalar", 0)),
+      ),
+      (
+        "directive @d on scalar type Foo { }",
         BOTH,
         &[
-          (K::DirectiveDefinition, "directive @d on use"),
-          (K::ScalarTypeDefinition, "scalar S"),
+          (K::DirectiveDefinition, "directive @d on scalar"),
+          (K::ObjectTypeDefinition, "type Foo { }"),
         ],
-        &["use"],
-        Some(("use", 0)),
+        &["scalar"],
+        Some(("scalar", 0)),
       ),
-      // The owner's words are asked at every name at the top of a directive's arguments, a value
-      // behind its `:` among them, which is stricter than the production and reads as main: an
-      // accepted case.
       (
-        "directive @d on FIELD | directive @e @tag(mode: on) on FIELD",
-        BOTH,
-        &[(K::DirectiveDefinition, "directive @d on FIELD | directive")],
-        &["FIELD | directive"],
-        Some(("directive", 1)),
-      ),
-      // The clause's window declines another predicate at `junk`, so the production stops there,
-      // where the body must stand, and the header is not clean.
-      (
-        "directive @d on type T where A: B junk { f: Int }",
+        "directive @d on scalar fragment F on T { f }",
         MIXED,
         &[
-          (K::DirectiveDefinition, "directive @d on type"),
-          (K::OperationDefinition, "{ f: Int }"),
+          (K::DirectiveDefinition, "directive @d on scalar"),
+          (K::FragmentDefinition, "fragment F on T { f }"),
         ],
-        &["type"],
-        Some(("type", 0)),
+        &["scalar"],
+        Some(("scalar", 0)),
       ),
       (
-        "directive @d on type T where A: B junk { f: Int }",
+        "directive @d on scalar fragment F on T { f }",
         SCHEMA,
+        &[(K::DirectiveDefinition, "directive @d on scalar")],
+        &["scalar"],
+        Some(("scalar", 0)),
+      ),
+      (
+        "directive @d on type",
+        BOTH,
         &[(K::DirectiveDefinition, "directive @d on type")],
         &["type"],
         Some(("type", 0)),
       ),
-      // Behind a first `..::` a path reads only more of them before its name, so a `~::` or a `^::`
-      // there is no path, and main keeps the operation and the scalar; the valid `..::..::P` reads
-      // as the rule decides it.
       (
-        "directive @d on type T where A: B ..::~::P: Q { f: Int } scalar S",
-        MIXED,
-        &[
-          (K::DirectiveDefinition, "directive @d on type"),
-          (K::OperationDefinition, "{ f: Int }"),
-          (K::ScalarTypeDefinition, "scalar S"),
-        ],
+        "directive @d on type: Int",
+        BOTH,
+        &[(K::DirectiveDefinition, "directive @d on type")],
         &["type"],
         Some(("type", 0)),
       ),
       (
-        "directive @d on type T where A: B ..::^::P: Q { f: Int } scalar S",
-        MIXED,
-        &[
-          (K::DirectiveDefinition, "directive @d on type"),
-          (K::OperationDefinition, "{ f: Int }"),
-          (K::ScalarTypeDefinition, "scalar S"),
-        ],
-        &["type"],
-        Some(("type", 0)),
+        "directive @d on directive e on FIELD",
+        BOTH,
+        &[(K::DirectiveDefinition, "directive @d on directive")],
+        &["directive"],
+        Some(("directive", 1)),
       ),
       (
-        "directive @d on type T where A: B ..::..::P: Q { f: Int } scalar S",
+        "directive @d on schema | FIELD",
+        BOTH,
+        &[(K::DirectiveDefinition, "directive @d on schema | FIELD")],
+        &["schema | FIELD"],
+        Some(("schema", 0)),
+      ),
+      // The heads that GraphQL has not.
+      (
+        "directive @d on FIELD | fragment<T> F on Node { f }",
         MIXED,
+        &[
+          (K::DirectiveDefinition, "directive @d on FIELD |"),
+          (K::FragmentDefinition, "fragment<T> F on Node { f }"),
+        ],
+        &["FIELD |"],
+        Some(("fragment", 0)),
+      ),
+      (
+        "directive @d on FIELD | fragment<T> F on Node { f }",
+        SCHEMA,
+        &[(K::DirectiveDefinition, "directive @d on FIELD | fragment")],
+        &["FIELD | fragment"],
+        Some(("fragment", 0)),
+      ),
+      (
+        "directive @d on use \"pkg\" scalar S",
+        BOTH,
         &[
           (K::DirectiveDefinition, "directive @d on"),
-          (
-            K::ObjectTypeDefinition,
-            "type T where A: B ..::..::P: Q { f: Int }",
-          ),
+          (K::UseDefinition, "use \"pkg\""),
           (K::ScalarTypeDefinition, "scalar S"),
         ],
         &[],
-        Some(("type", 0)),
+        Some(("use", 0)),
       ),
-      // A module's header is its body's `{` and the first item's must step.
       (
-        "directive @d on mod M scalar S",
+        "directive @d on use a::b as c",
         BOTH,
         &[
-          (K::DirectiveDefinition, "directive @d on mod"),
-          (K::ScalarTypeDefinition, "scalar S"),
+          (K::DirectiveDefinition, "directive @d on"),
+          (K::UseDefinition, "use a::b as c"),
         ],
-        &["mod"],
-        Some(("mod", 0)),
+        &[],
+        Some(("use", 0)),
+      ),
+      (
+        "directive @d on FIELD |\nconst X T",
+        BOTH,
+        &[
+          (K::DirectiveDefinition, "directive @d on FIELD |"),
+          (K::ConstDefinition, "const X T"),
+        ],
+        &["FIELD |"],
+        Some(("const", 0)),
       ),
       (
         "directive @d on mod M { viewer }",
-        MIXED,
-        &[
-          (K::DirectiveDefinition, "directive @d on mod"),
-          (K::OperationDefinition, "{ viewer }"),
-        ],
-        &["mod"],
-        Some(("mod", 0)),
-      ),
-      // GraphQLx's `where` trade: main's own clause raises at `scalar`, so main keeps `scalar S`
-      // alone, and the stop keeps the directive definition, `scalar where` and `type scalar`.
-      (
-        "directive @d on scalar where type scalar S",
         BOTH,
         &[
           (K::DirectiveDefinition, "directive @d on"),
-          (K::ScalarTypeDefinition, "scalar where"),
-          (K::ObjectTypeDefinition, "type scalar"),
+          (K::ModDefinition, "mod M { viewer }"),
         ],
         &[],
-        Some(("scalar", 0)),
+        Some(("mod", 0)),
+      ),
+      (
+        "directive @d on extend type ~::T @dir",
+        BOTH,
+        &[
+          (K::DirectiveDefinition, "directive @d on"),
+          (K::ObjectTypeExtension, "extend type ~::T @dir"),
+        ],
+        &[],
+        Some(("extend", 0)),
+      ),
+      // A `where` with a path behind it is the clause of the directive definition; else it is a name.
+      (
+        "directive @d<T>(x: T) on type where T: Node",
+        BOTH,
+        &[(
+          K::DirectiveDefinition,
+          "directive @d<T>(x: T) on type where T: Node",
+        )],
+        &["type"],
+        Some(("type", 0)),
+      ),
+      (
+        "directive @d<T>(x: T) on FIELD | fragment where T: Node",
+        BOTH,
+        &[(
+          K::DirectiveDefinition,
+          "directive @d<T>(x: T) on FIELD | fragment where T: Node",
+        )],
+        &["FIELD | fragment"],
+        Some(("fragment", 0)),
+      ),
+      (
+        "directive @d on FIELD | fragment where on T { f }",
+        MIXED,
+        &[
+          (K::DirectiveDefinition, "directive @d on FIELD |"),
+          (K::FragmentDefinition, "fragment where on T { f }"),
+        ],
+        &["FIELD |"],
+        Some(("fragment", 0)),
+      ),
+      (
+        "directive @d on FIELD | type where { f: Int }",
+        BOTH,
+        &[
+          (K::DirectiveDefinition, "directive @d on FIELD |"),
+          (K::ObjectTypeDefinition, "type where { f: Int }"),
+        ],
+        &["FIELD |"],
+        Some(("type", 0)),
       ),
     ]);
   }
 
-  /// The losses the rule keeps, and its refusals that read as main: those of GraphQL, and an
-  /// extension of a rooted name, which the rule gives up.
-  #[test]
-  fn the_location_rule_keeps_its_losses() {
-    let text = "directive @d on type U { g: Int\nscalar S";
-    let parse = parse_at("type-system", text);
-    let tree: SyntaxNode = parse.syntax();
-    assert!(written(&tree, K::DirectiveLocations).is_empty(), "{text}");
-    let nodes = counted(&tree);
-    assert_eq!(
-      nodes.first(),
-      Some(&(K::DirectiveDefinition, String::from("directive @d on"))),
-      "{text}"
-    );
-    assert!(
-      !nodes.contains(&(K::ScalarTypeDefinition, String::from("scalar S"))),
-      "{text}: {nodes:?}"
-    );
-
-    let text = "directive @d on schema @x { query: Q viewer }";
-    let parse = parse_at("mixed", text);
-    let tree: SyntaxNode = parse.syntax();
-    assert!(written(&tree, K::DirectiveLocations).is_empty(), "{text}");
-    let nodes = counted(&tree);
-    assert_eq!(
-      nodes.first(),
-      Some(&(K::DirectiveDefinition, String::from("directive @d on"))),
-      "{text}"
-    );
-    assert!(
-      nodes
-        .iter()
-        .all(|(kind, _)| *kind != K::OperationDefinition),
-      "{text}: {nodes:?}"
-    );
-
-    let text = format!(
-      "directive @d on type T @e(y: {}1) scalar S",
-      "[ } ".repeat(30)
-    );
-    for root in BOTH {
-      let parse = parse_at(root, &text);
-      let tree: SyntaxNode = parse.syntax();
-      assert_eq!(
-        written(&tree, K::DirectiveLocations),
-        ["type"],
-        "{root}: {text}"
-      );
-      let nodes = counted(&tree);
-      assert_eq!(
-        nodes.first(),
-        Some(&(K::DirectiveDefinition, String::from("directive @d on type"))),
-        "{root}: {text}"
-      );
-      assert_eq!(
-        nodes.last(),
-        Some(&(K::ScalarTypeDefinition, String::from("scalar S"))),
-        "{root}: {text}"
-      );
-    }
-
-    let text = "directive @d on extend type ~::T @dir";
-    for root in BOTH {
-      let parse = parse_at(root, text);
-      let tree: SyntaxNode = parse.syntax();
-      assert_eq!(
-        written(&tree, K::DirectiveLocations),
-        ["extend"],
-        "{root}: {text}"
-      );
-      let at = text.find("extend").expect("the location");
-      assert_eq!(error_starts(&parse).first(), Some(&at), "{root}: {text}");
-    }
-  }
-
   /// A location left missing behind a `|` in front of an item with a head of its own, a constant or
-  /// an alias, leaves the item to the root: the location rule reads a constant's head, its name,
-  /// its `:` and its type's first step, and an alias's header, its `=` and its type's first step,
-  /// so the item is built at both roots and in a module's body, and the first error is the
-  /// location's, at the keyword, in both layers.
+  /// an alias, leaves the item to the root: it is built at both roots and in a module's body, and the
+  /// first error is the location's, at the keyword, in both layers.
   #[test]
   fn a_missing_location_leaves_a_constant_or_an_alias_to_the_root() {
     holds_location_rows(&[
@@ -5385,415 +5209,6 @@ mod lossless {
         );
       }
     }
-  }
-
-  /// One row of the conformance table: the root, the text `h` a reader reads, the tail that
-  /// completes it to a whole definition, whether the readers read it clean, whether the decision is
-  /// asserted, which a `use` item's inline string is not, since main's reading of a string
-  /// succeeds, and whether the production's own reports are asserted, which a row that varies a
-  /// part the reader does not read, or a name `may_start` refuses, does not.
-  type ConformanceRow = (&'static str, &'static str, &'static str, bool, bool, bool);
-
-  /// Each row's two assertions. The decision: behind `directive @d on FIELD | `, `h` ends the
-  /// locations exactly where the row reads clean. The production: `h` completed and standing alone
-  /// at the same root makes no report inside `h` exactly where the row reads clean.
-  fn holds_conformance(rows: &[ConformanceRow]) {
-    for &(root, h, tail, clean, decision, production) in rows {
-      if decision {
-        let text = format!("directive @d on FIELD | {h}");
-        let tree: SyntaxNode = parse_at(root, &text).syntax();
-        assert_eq!(
-          written(&tree, K::DirectiveLocations)
-            .first()
-            .map(String::as_str)
-            == Some("FIELD |"),
-          clean,
-          "{root}: the decision at {h:?}"
-        );
-      }
-      if production {
-        let whole = format!("{h}{tail}");
-        let inside = error_starts(&parse_at(root, &whole))
-          .into_iter()
-          .filter(|start| *start < h.len())
-          .count();
-        assert_eq!(inside == 0, clean, "{root}: the production at {whole:?}");
-      }
-    }
-  }
-
-  /// The conformance table: for each row of the head and header tables, its clean form and one
-  /// variant for each step it names, each read by the rule and by the production it stands for.
-  #[test]
-  fn the_location_rules_readers_conform_to_their_productions() {
-    holds_conformance(&[
-      // The type kinds' heads and a module's: the name.
-      ("mixed", "scalar S", "", true, true, true),
-      ("type-system", "scalar S", "", true, true, true),
-      ("type-system", "scalar 1", "", false, true, true),
-      ("type-system", "type T", "", true, true, true),
-      ("type-system", "type 1", "", false, true, true),
-      ("type-system", "interface I", "", true, true, true),
-      ("type-system", "union U", "", true, true, true),
-      ("type-system", "enum E", "", true, true, true),
-      ("type-system", "input I", "", true, true, true),
-      ("type-system", "input 1", "", false, true, true),
-      ("type-system", "mod m { scalar", " S }", true, true, true),
-      ("type-system", "mod m { }", "", true, true, true),
-      ("type-system", "mod 1", " { scalar S }", false, true, true),
-      // A module's header: its body's `{` and the first item's must step.
-      ("type-system", "mod m scalar", " S", false, true, true),
-      ("type-system", "mod m { viewer", " }", false, true, true),
-      // A constant's head: its name, its `:` and its type's first step.
-      ("type-system", "const X: T", " = 1", true, true, true),
-      ("mixed", "const X: T", " = 1", true, true, true),
-      ("type-system", "const X: [T]", " = 1", true, true, true),
-      ("type-system", "const X T", " = 1", false, true, true),
-      ("type-system", "const X: 1", " = 1", false, true, true),
-      ("type-system", "const 1", ": T = 1", false, true, true),
-      // An alias's header: its `=` and its type's first step, behind its generics.
-      ("type-system", "type A = B", "", true, true, true),
-      ("mixed", "type A = B", "", true, true, true),
-      ("type-system", "type A<T> = [T]", "", true, true, true),
-      ("type-system", "type A = 1", "", false, true, true),
-      // A directive definition's head.
-      ("type-system", "directive @e on FIELD", "", true, true, true),
-      ("type-system", "directive e on FIELD", "", false, true, true),
-      (
-        "type-system",
-        "directive @ 1 on FIELD",
-        "",
-        false,
-        true,
-        true,
-      ),
-      // A schema's head: its directives' paths, its block's `{` and first mapping.
-      ("type-system", "schema { query: Q", " }", true, true, true),
-      ("mixed", "schema @x { query: Q", " }", true, true, true),
-      (
-        "type-system",
-        "schema @a::x { query: Q",
-        " }",
-        true,
-        true,
-        true,
-      ),
-      (
-        "type-system",
-        "schema { query: ~::Q",
-        " }",
-        true,
-        true,
-        true,
-      ),
-      (
-        "type-system",
-        "schema @ 1 { query: Q",
-        " }",
-        false,
-        true,
-        true,
-      ),
-      (
-        "type-system",
-        "schema @~ x { query: Q",
-        " }",
-        false,
-        true,
-        true,
-      ),
-      ("type-system", "schema { query Q", " }", false, true, true),
-      ("type-system", "schema { query: 1", " }", false, true, true),
-      ("type-system", "schema @x 1", "", false, true, true),
-      ("type-system", "schema { viewer: Q", " }", false, true, true),
-      ("type-system", "schema { }", "", false, true, true),
-      ("type-system", "schema {", "", false, true, true),
-      ("type-system", "schema { 1: Q", " }", false, true, true),
-      (
-        "type-system",
-        "schema @x(a: 1) { query: Q",
-        " }",
-        false,
-        true,
-        false,
-      ),
-      (
-        "type-system",
-        "schema @x<T> { query: Q",
-        " }",
-        false,
-        true,
-        false,
-      ),
-      // An operation's head, at a mixed root.
-      ("mixed", "query Q {", " f }", true, true, true),
-      ("mixed", "query {", " f }", true, true, true),
-      ("mixed", "mutation M {", " f }", true, true, true),
-      ("mixed", "subscription S {", " f }", true, true, true),
-      ("mixed", "query Q<T> {", " f }", true, true, true),
-      ("mixed", "query Q<> {", " f }", false, true, true),
-      ("mixed", "query Q 1", "", false, true, true),
-      ("mixed", "query Q<T = Int> {", " f }", false, true, false),
-      ("mixed", "query Q($v: Int) {", " f }", false, true, false),
-      ("mixed", "query Q @x {", " f }", false, true, false),
-      ("mixed", "query Q where T: U {", " f }", false, true, false),
-      // A fragment's head, at a mixed root.
-      ("mixed", "fragment F on T {", " f }", true, true, true),
-      ("mixed", "fragment<T> F on T {", " f }", true, true, true),
-      ("mixed", "fragment F<T> on T {", " f }", true, true, true),
-      ("mixed", "fragment F on a::T {", " f }", true, true, true),
-      ("mixed", "fragment 1 on T {", " f }", false, true, true),
-      ("mixed", "fragment<> F on T {", " f }", false, true, true),
-      ("mixed", "fragment F T {", " f }", false, true, true),
-      ("mixed", "fragment F on 1 {", " f }", false, true, true),
-      ("mixed", "fragment F on ~T {", " f }", false, true, true),
-      ("mixed", "fragment F on T 1", "", false, true, true),
-      ("mixed", "fragment F on T<U> {", " f }", false, true, false),
-      ("mixed", "fragment F on T @x {", " f }", false, true, false),
-      // An extension's head: the kind, one plain name and the first part of its tail.
-      (
-        "type-system",
-        "extend type T implements I",
-        "",
-        true,
-        true,
-        true,
-      ),
-      ("type-system", "extend type T @x", "", true, true, true),
-      (
-        "type-system",
-        "extend type T where K: L",
-        " { f: Int }",
-        true,
-        true,
-        true,
-      ),
-      (
-        "type-system",
-        "extend type T {",
-        " f: Int }",
-        true,
-        true,
-        true,
-      ),
-      ("type-system", "extend interface I @x", "", true, true, true),
-      ("type-system", "extend input I @x", "", true, true, true),
-      ("type-system", "extend union U = A", "", true, true, true),
-      (
-        "type-system",
-        "extend union U implements I",
-        "",
-        true,
-        true,
-        true,
-      ),
-      ("type-system", "extend enum E {", " A }", true, true, true),
-      ("type-system", "extend schema @x", "", true, true, true),
-      (
-        "type-system",
-        "extend schema { query: Q",
-        " }",
-        true,
-        true,
-        true,
-      ),
-      ("type-system", "extend type 1 @x", "", false, true, true),
-      ("type-system", "extend type T @ 1", "", false, true, true),
-      ("type-system", "extend type T 1", "", false, true, true),
-      (
-        "type-system",
-        "extend type T implements 1",
-        "",
-        false,
-        true,
-        true,
-      ),
-      ("type-system", "extend union U = 1", "", false, true, true),
-      ("type-system", "extend schema 1", "", false, true, true),
-      (
-        "type-system",
-        "extend type T where K<V>: L",
-        " { f: Int }",
-        false,
-        true,
-        false,
-      ),
-      ("type-system", "extend type a::T @x", "", false, true, false),
-      // A `use` item's head: its tree's first part.
-      ("type-system", "use a", "", true, true, true),
-      ("type-system", "use ~::a", "", true, true, true),
-      ("type-system", "use ^::a", "", true, true, true),
-      ("type-system", "use ..::a", "", true, true, true),
-      ("type-system", "use ~::*", "", true, true, true),
-      ("type-system", "use ~::{", " b }", true, true, true),
-      ("type-system", "use \"pkg\"", "", true, false, true),
-      ("type-system", "use ~ a", "", false, true, true),
-      ("type-system", "use 1", "", false, true, true),
-      ("type-system", "use \"\"\"pkg\"\"\"", "", false, true, true),
-      ("type-system", "use ~:: 1", "", false, true, true),
-      // The headers, each behind a plain name.
-      (
-        "type-system",
-        "scalar S<T> implements I @x where T: U",
-        "",
-        true,
-        true,
-        true,
-      ),
-      ("type-system", "scalar S<>", "", false, true, true),
-      ("type-system", "scalar S<T", "", false, true, true),
-      (
-        "type-system",
-        "scalar S implements 1",
-        "",
-        false,
-        true,
-        true,
-      ),
-      ("type-system", "scalar S @ 1", "", false, true, true),
-      ("type-system", "scalar S @x(a: 1", "", false, true, true),
-      (
-        "type-system",
-        "scalar S @x(a: { b: 1 })",
-        "",
-        true,
-        true,
-        true,
-      ),
-      ("type-system", "scalar S where 1", "", false, true, true),
-      ("type-system", "scalar S where T U", "", false, true, true),
-      ("type-system", "scalar S where T: 1", "", false, true, true),
-      (
-        "type-system",
-        "type T<U> implements I @x where U: V {",
-        " f: Int }",
-        true,
-        true,
-        true,
-      ),
-      ("type-system", "type T where U: V 1", "", false, true, true),
-      // Behind a first `..::` a further predicate's path reads only more of them.
-      (
-        "type-system",
-        "type T where A: B ..::~::P: Q {",
-        " f: Int }",
-        false,
-        true,
-        true,
-      ),
-      (
-        "type-system",
-        "type T where A: B ..::..::P: Q {",
-        " f: Int }",
-        true,
-        true,
-        true,
-      ),
-      // The clause's window declines at a name or a sigil, where the production stops and the body
-      // must stand.
-      (
-        "type-system",
-        "type T where U: V junk {",
-        " f: Int }",
-        false,
-        true,
-        true,
-      ),
-      (
-        "type-system",
-        "type T where U: V ~ {",
-        " f: Int }",
-        false,
-        true,
-        true,
-      ),
-      ("type-system", "type T { f 1", " }", false, true, true),
-      ("type-system", "type T { \"doc\" 1", " }", false, true, true),
-      (
-        "type-system",
-        "interface I @x {",
-        " f: Int }",
-        true,
-        true,
-        true,
-      ),
-      ("type-system", "input I @x {", " a: Int }", true, true, true),
-      ("type-system", "input I { a 1", " }", false, true, true),
-      ("type-system", "enum E<T> @x {", " A }", true, true, true),
-      (
-        "type-system",
-        "union U = A | B where A: C",
-        "",
-        true,
-        true,
-        true,
-      ),
-      ("type-system", "union U = 1", "", false, true, true),
-      ("type-system", "union U where A: B", "", false, true, true),
-      (
-        "type-system",
-        "directive @e<T>(a: T) @x repeatable on FIELD where T: U",
-        "",
-        true,
-        true,
-        true,
-      ),
-      ("type-system", "directive @e FIELD", "", false, true, true),
-      ("type-system", "directive @e on 1", "", false, true, true),
-      (
-        "type-system",
-        "directive @e on FIELD | foo",
-        "",
-        false,
-        true,
-        true,
-      ),
-      ("type-system", "use a::b::c", "", true, true, true),
-      ("type-system", "use a::*", "", true, true, true),
-      ("type-system", "use a::{", " b }", true, true, true),
-      ("type-system", "use a as b", "", true, true, true),
-      ("type-system", "use a:: 1", "", false, true, true),
-      ("type-system", "use a as 1", "", false, true, true),
-      ("type-system", "use a::* as b", "", false, true, true),
-      // The owner's words, asked at every name at the top of the group, a value, a default and a
-      // path segment among them: stricter than the production, which reads these with no report, so
-      // they read as main and assert the decision alone.
-      (
-        "type-system",
-        "directive @e @tag(mode: on) on FIELD",
-        "",
-        false,
-        true,
-        false,
-      ),
-      (
-        "type-system",
-        "directive @e(a: Mode = on) on FIELD",
-        "",
-        false,
-        true,
-        false,
-      ),
-      (
-        "type-system",
-        "directive @e @tag(mode: Mode::on) on FIELD",
-        "",
-        false,
-        true,
-        false,
-      ),
-      // A name `may_start` refuses, and a `const` block, read as main; the production reads them
-      // with no report.
-      ("type-system", "use a::scalar S", "", false, true, false),
-      (
-        "type-system",
-        "scalar S @x(a: const { 1 })",
-        "",
-        false,
-        true,
-        false,
-      ),
-    ]);
   }
 
   /// The report at a head no valid list holds is made before the look-ahead behind it, so no

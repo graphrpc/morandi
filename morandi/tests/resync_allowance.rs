@@ -2094,26 +2094,25 @@ fn a_look_ahead_that_finds_nothing_leaves_the_guards_inputs_where_it_found_them(
   }
 }
 
-/// A location's look-ahead reads no further than its cap where a run of trivia spends the reach:
-/// each reader projects a keyword only behind a name `kind_ahead` read within the reach. Here the
-/// competing directive definition's `repeatable` stands in front of a run of commas longer than the
-/// cap, so the reach is spent inside the run, and the look-ahead lexes the cap's worth of it. A
-/// projection behind the spent reach skipped the rest of the run through no meter, and
-/// `look_ahead_spent` read the whole run.
+/// What a location's look costs behind a long run of trivia, where it asks for the one token behind
+/// the name. GraphQL's stops at its cap inside of the run. GraphQLx's crosses the run once, as it
+/// does at an item's head, which only the meter bounds. The stray `]` behind the definition is where
+/// the counts are read.
 #[test]
 #[cfg(any(feature = "graphql", feature = "graphqlx"))]
-fn a_spent_location_look_ahead_lexes_no_further_than_its_cap() {
+fn a_locations_look_crosses_a_run_of_trivia_once_at_most() {
   let run = ",".repeat(5_000);
   for (dialect, root) in type_system_roots() {
-    let text = format!("directive @d on FIELD | directive @e repeatable{run} on FIELD");
+    let text = format!("directive @d on FIELD | type{run}| OBJECT ]");
     let (_, at) = readings(|| root(&text));
     assert!(
       at.look_ahead_spent > 0,
       "{dialect}: no look-ahead was made, so nothing here is measured: {at:?}"
     );
+    let most = if dialect == "gql" { 1_000 } else { 6_000 };
     assert!(
-      at.look_ahead_spent < 1_000,
-      "{dialect}: the look-ahead lexed past its cap behind a spent reach: {at:?}"
+      at.look_ahead_spent < most,
+      "{dialect}: the look lexed more than {most} items: {at:?}"
     );
   }
 }
