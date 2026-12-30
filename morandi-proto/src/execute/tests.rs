@@ -1328,7 +1328,8 @@ fn the_collection_charge_tracks_the_bytes_a_name_costs() {
     query.push_str(" }");
     conditions.push((length, collection_work(ONE_FIELD, &query)));
 
-    // Field names, which `expand` probes the schema with once per group and per object position.
+    // Field names, which `expand` probes the schema with once per group, and is charged for at every
+    // object position.
     // The **alias** is what collection interns, so a short key beside a long field name is a charge
     // of one or two units in front of a hash of whatever the client wrote — and none of these names
     // being a field the schema defines changes nothing about what hashing one costs.
@@ -5004,15 +5005,19 @@ fn no_buffer_a_subscription_retains_grows_with_the_stream() {
   let held = executor.retained();
   let ceiling = |bound: u64| -> u64 { 2 * bound.max(4) };
   for (what, capacity, bound) in [
-    // `push_child`, the sole creator of a position, charged against the position ceiling.
+    // `push_child` and `place`, which make every position, past a check of the position ceiling.
     ("slots", held.slots, u64::from(SLOTS)),
     // Detached error path nodes kept across rollbacks, charged against the same ceiling.
     ("detached_slots", held.detached_slots, u64::from(SLOTS)),
-    // One per position, pushed on the same line.
-    ("meta", held.meta, u64::from(SLOTS)),
-    // `expand`'s commit, charged against the metadata ceiling.
-    ("merged", held.merged, u64::from(METADATA)),
-    // `expand` and `fail_at`, both charged against the metadata ceiling.
+    // `collect_site`, which asks for the position of the object it collects for before each site,
+    // so there are no more sites than positions.
+    ("plan.sites", held.plan.sites, u64::from(SLOTS)),
+    // `collect_site`, once for an object that nothing was collected for, and an object is expanded
+    // once.
+    ("plan.collected", held.plan.collected, u64::from(SLOTS)),
+    // `collect_site`, charged against the metadata ceiling.
+    ("plan.merged", held.plan.merged, u64::from(METADATA)),
+    // `collect_site` and `fail_at`, both charged against the metadata ceiling.
     ("locations", held.locations, u64::from(METADATA)),
     // `Interner::insert`, refused past the arena ceiling. A name is at least one byte, so entries
     // cannot outrun bytes.
@@ -5044,8 +5049,6 @@ fn no_buffer_a_subscription_retains_grows_with_the_stream() {
     ),
     // One frame per fragment spread or inline fragment, each charged a visit before it is taken.
     ("scratch.stack", held.scratch.stack, u64::from(VISITS)),
-    // The sub-selection sets of one merged group, which is a slice of `merged`.
-    ("scratch_sets", held.scratch_sets, u64::from(METADATA)),
     // **The one buffer no ceiling bounds.** `coerce_arguments` clears and then pushes at most one
     // entry per argument the *schema* declares on the one field being coerced, so the peak is the
     // schema's widest argument list — a deployment constant, like `MAX_WRAPPERS`.
@@ -7397,7 +7400,7 @@ fn aliased_field_name_is_read_once_and_refused_under_budget() {
   let (schema, _) = compile_against(ALTERNATING_ALIASED_SDL, "{ x }");
 
   // Baseline cost of `{ a: x }` where `x` is 1 byte (`byte_units(1) == 1`): reusing this visit
-  // count as the limit leaves one visit unit remaining at `commit_groups`'s byte charge.
+  // count as the limit leaves one visit unit remaining at `collect_site`'s byte charge.
   let baseline_doc = aliased_root_document(
     AlternatingSource::constant(b"a"),
     AlternatingSource::constant(b"x"),

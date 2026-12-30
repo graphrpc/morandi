@@ -17,7 +17,8 @@
 //!     publishes a `Token` constant/static, or passes one to a caller's closure.
 //!   - **(iii) state-field takes**: `mem::take` or `mem::replace` on an `ExecState` field is
 //!     admitted only as a `let` in the function's top-level block whose value is written back to
-//!     the same field on every path (`expand`'s two scratch takes); `mem::swap` never is.
+//!     the same field on every path; `mem::swap` never is. No function takes one today, and
+//!     `--selftest` is what shows that one which did would be seen.
 //! - **P4, and the source text being captured once**, rest on four rules over `hold.rs` and the
 //!   crate:
 //!   - `as_ref` on the source is called at exactly one site in `hold.rs`, inside `capture` (apart
@@ -75,9 +76,9 @@ const FORBIDDEN_ARC_MUT: &[&str] = &[
 const ALLOWED_STORAGE_TYPES: &[(&str, &str)] = &[
   ("execute/split.rs", "Executor"),
   ("execute/split.rs", "ExecState"),
-  ("execute/mod.rs", "Meta"),
   ("execute/mod.rs", "Phase"),
   ("execute/mod.rs", "Subscribing"),
+  ("execute/plan.rs", "Plan"),
   ("collect/mod.rs", "Fragments"),
   ("collect/mod.rs", "Scratch"),
   ("collect/mod.rs", "Grouped"),
@@ -201,13 +202,6 @@ pub fn verdict(report: &Report) -> bool {
       "hold census read only {} files and {} functions — the reader stopped finding \
        `morandi-proto/src`",
       report.files_read, report.fns_checked
-    ));
-    ok = false;
-  }
-  if report.takes_verified < 2 {
-    crate::error(&format!(
-      "hold census verified only {} `ExecState` take(s), expected at least `expand`'s 2",
-      report.takes_verified
     ));
     ok = false;
   }
@@ -2144,7 +2138,7 @@ const PLANT_CASES: &[PlantCase] = &[
     want_rule: Some("module/mut-out"),
   },
   PlantCase {
-    name: "positive control: expand-style takes and capture-only as_ref pass",
+    name: "positive control: takes that are written back and capture-only as_ref pass",
     files: &[
       (
         "hold.rs",
