@@ -200,3 +200,53 @@ fn a_destructor_of_arguments_ends_nothing_else() {
   let query = "{ rows(count: 1) { a: sum(xs: [15]) b: sum(xs: [15]) } }";
   assert_eq!(asked(query).0, r#"{"data":{"rows":[{"a":15,"b":15}]}}"#);
 }
+
+/// One that reads nothing of what a client wrote, and takes its time all the same.
+struct Hour;
+
+impl Arguments<K> for Hour {
+  fn describe() -> Vec<Member<K>> {
+    Vec::new()
+  }
+
+  fn read(written: &Fields<K>) -> Result<Self, Failure> {
+    READS.set(READS.get() + 1);
+    written.only(&[])?;
+    Ok(Self)
+  }
+}
+
+/// A reader that describes nothing is a reader like others. Only `()` is none.
+#[test]
+fn arguments_that_describe_nothing_are_read_once_too() {
+  let schema = schema("type Query { rows: [Row!]! } type Row { hour: Int! at: Int! }");
+  let answers = [
+    object(
+      "Query",
+      [(
+        "rows",
+        read(|_: &Root| (0..1_000).map(Row).collect::<Vec<_>>()),
+      )],
+    ),
+    object(
+      "Row",
+      [
+        (
+          "hour",
+          now(|_: &Clerk, _: &Row, _: &Hour, _| Ok::<_, Failure>(7)),
+        ),
+        (
+          "at",
+          now(|_: &Clerk, row: &Row, _: &(), _| Ok::<_, Failure>(row.0)),
+        ),
+      ],
+    ),
+  ];
+  let table = answers.into_iter().collect::<Answers<Clerk, K>>();
+  let program = Program::new(table.check(&schema).unwrap(), Clerk);
+  let document = program.prepare("{ rows { hour again: hour at } }").unwrap();
+  reads();
+  let (response, _) = told(&mut document.call(()));
+  assert!(response.ends_with(r#"{"hour":7,"again":7,"at":999}]}}"#));
+  assert_eq!(reads(), 2);
+}

@@ -176,3 +176,62 @@ fn a_number_for_a_variable_costs_none() {
   });
   assert_eq!(cost, 0);
 }
+
+/// What an event costs does not grow with those before it, so nothing of them is kept.
+#[test]
+fn each_event_costs_the_same() {
+  use futures_util::{StreamExt as _, stream};
+  use morandi_resolver::{Root, source};
+
+  let events = source(|_: &Shop, _: &(), _| {
+    let events = stream::iter(0..).map(|stars| Ok::<_, Failure>(Product { stars }));
+    pin(async { Ok::<_, Failure>(events) })
+  });
+  let product = object(
+    "Product",
+    [
+      ("stars", read(|product: &Product| product.stars % 10)),
+      (
+        "stock",
+        level(
+          |_: &Shop, products: morandi_resolver::Level<'_, Product>, _: &(), _| {
+            pin(async move { Ok::<_, Failure>(products.map(|_| 1)) })
+          },
+        ),
+      ),
+    ],
+  );
+  let sdl = "type Query { one: Int } type Subscription { products: Product! }
+             type Product { stars: Int! stock: Int! }";
+  let parsed = Syntactic::new().type_system_document(sdl, &mut ()).unwrap();
+  let schema = Arc::new(Schema::build(parsed.document()).unwrap());
+  let answers = [
+    object("Query", [("one", read(|_: &Root| 1))]),
+    object("Subscription", [("products", events)]),
+    product,
+  ];
+  let answers = answers.into_iter().collect::<Answers<Shop>>();
+  let program = Program::new(answers.check(&schema).unwrap(), Shop);
+  let document = program
+    .prepare("subscription { products { stars stock } }")
+    .unwrap();
+  let mut responses = document.call(()).responses();
+  let mut cx = Context::from_waker(Waker::noop());
+  let mut event = || {
+    counted(|| {
+      let response = responses.poll_next_unpin(&mut cx);
+      assert!(matches!(response, Poll::Ready(Some(_))));
+    })
+    .1
+  };
+  // The first ones make the room that the others use again.
+  for _ in 0..10 {
+    event();
+  }
+  let costs: Vec<_> = (0..1_000).map(|_| event()).collect();
+  assert!(
+    costs.iter().all(|cost| *cost == costs[0]),
+    "{:?}",
+    costs.iter().max()
+  );
+}

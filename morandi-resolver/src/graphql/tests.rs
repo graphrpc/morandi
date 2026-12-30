@@ -21,7 +21,8 @@ use super::{
 use crate::{
   Answers, Arguments, Failure, Fields, Held, Holds, Input, Kind, Local, Member, Object, Output,
   Resolver, Root, Shared, Type, Utf8Bytes, Value, Written, arguments as takes, enumeration, input,
-  now, object, read, testing::in_both_kinds,
+  now, object, read,
+  testing::{in_both_kinds, tables_of_both_kinds},
 };
 
 in_both_kinds!(
@@ -30,9 +31,6 @@ in_both_kinds!(
   an_argument_is_what_the_schema_makes_of_it,
   an_argument_that_cannot_be_read_says_why,
   a_variable_is_read_before_anything_runs,
-  a_table_agrees_with_a_schema,
-  each_mismatch_with_a_schema_is_said,
-  a_schema_with_a_subscription_is_refused,
 );
 
 fn schema(sdl: &str) -> Arc<Schema> {
@@ -136,12 +134,12 @@ fn a_leaf_is_what_its_type_allows<K: Holds<Vec<i32>> + Holds<Root>>() {
 /// made of.
 fn a_value_says_what_execution_asks<K>()
 where
-  K: Holds<Root> + Holds<Clerk> + Holds<()> + Holds<Whatever> + Holds<Vec<i32>>,
+  K: Holds<Root> + Holds<Clerk> + Holds<()> + Holds<Whatever> + Days + Holds<Vec<i32>>,
 {
   use session::Space as _;
 
   let clerk = Held::new(Clerk::default());
-  let mut space = Sp::<K>::new(days(), clerk, Held::new(()));
+  let mut space = Sp::<K>::new(K::days(), clerk, Held::new(()));
   let text = || Written::Text("Day".into());
   let list = || Datum::Answered(Output::<K>::into_value(vec![7, 8]));
   let object = Datum::Answered(Value::Object(Object::named(Held::new(Root), "Query")));
@@ -257,16 +255,29 @@ impl<K: Kind> Arguments<K> for Whatever {
 }
 
 /// A table that reads a `Day`, over a schema of which the rows need no more.
-fn days<K: Holds<Root> + Holds<Whatever>>() -> Table<Clerk, K> {
-  let day = now(|_: &Clerk, _: &Root, _: &Whatever, _| Ok::<_, Failure>(1));
-  let answers = [object("Query", [("day", day)])];
-  let answers = answers.into_iter().collect::<Answers<Clerk, K>>();
-  let schema = schema("type Query { day(day: Day): Int } scalar Day");
-  answers.check(&schema).unwrap()
+trait Days: Kind {
+  fn days() -> Table<Clerk, Self>;
 }
 
+macro_rules! days {
+  ($kind:ty) => {
+    impl Days for $kind {
+      fn days() -> Table<Clerk, Self> {
+        let day = now(|_: &Clerk, _: &Root, _: &Whatever, _| Ok::<_, Failure>(1));
+        let answers = [object("Query", [("day", day)])];
+        let answers = answers.into_iter().collect::<Answers<Clerk, Self>>();
+        let schema = schema("type Query { day(day: Day): Int } scalar Day");
+        answers.check(&schema).unwrap()
+      }
+    }
+  };
+}
+
+days!(Shared);
+days!(Local);
+
 /// Opens `query` and reads what was written for its fields. `Err` is what refuses the request.
-fn reads<K: Holds<Root> + Holds<Clerk> + Holds<()> + Holds<Whatever>>(
+fn reads<K: Holds<Root> + Holds<Clerk> + Holds<()> + Holds<Whatever> + Days>(
   clerk: &Clerk,
   query: &str,
   variables: &str,
@@ -285,7 +296,7 @@ fn reads<K: Holds<Root> + Holds<Clerk> + Holds<()> + Holds<Whatever>>(
     holder,
     None,
     &variables,
-    Sp::<K>::new(days(), Held::new(clerk.clone()), Held::new(())),
+    Sp::<K>::new(K::days(), Held::new(clerk.clone()), Held::new(())),
     Datum::Root,
     (),
     OperationKinds::QUERY,
@@ -345,7 +356,7 @@ fn value<K: Kind>(written: &Written<K>) -> String {
 }
 
 fn an_argument_is_what_the_schema_makes_of_it<
-  K: Holds<Root> + Holds<Clerk> + Holds<()> + Holds<Whatever>,
+  K: Holds<Root> + Holds<Clerk> + Holds<()> + Holds<Whatever> + Days,
 >() {
   let rows = [
     // Written out, with each coercion that a schema asks for.
@@ -444,7 +455,7 @@ fn an_argument_is_what_the_schema_makes_of_it<
 }
 
 fn an_argument_that_cannot_be_read_says_why<
-  K: Holds<Root> + Holds<Clerk> + Holds<()> + Holds<Whatever>,
+  K: Holds<Root> + Holds<Clerk> + Holds<()> + Holds<Whatever> + Days,
 >() {
   let rows = [
     (
@@ -488,7 +499,7 @@ fn an_argument_that_cannot_be_read_says_why<
 
 /// A scalar of the schema's own is asked of what reads it, for a variable and for its default.
 fn a_variable_is_read_before_anything_runs<
-  K: Holds<Root> + Holds<Clerk> + Holds<()> + Holds<Whatever>,
+  K: Holds<Root> + Holds<Clerk> + Holds<()> + Holds<Whatever> + Days,
 >() {
   let clerk = Clerk::default();
   let rows = [
@@ -539,7 +550,28 @@ struct Product {
 
 object!(Product = "Product");
 
-fn a_table_agrees_with_a_schema<K: Holds<Root> + Holds<Product>>() {
+struct Range {
+  to: i32,
+}
+input!(Range = "Range" { to: "to" });
+#[derive(Clone, Copy)]
+enum Order {
+  Newest,
+}
+enumeration!(Order = "Order" { Newest = "NEWEST" });
+struct Asked {
+  first: i32,
+  range: Option<Range>,
+  by: Order,
+}
+takes!(Asked {
+  first: "first",
+  range: "range",
+  by: "by"
+});
+
+tables_of_both_kinds! {
+fn a_table_agrees_with_a_schema() {
   // What introspection reads has rows too, and nobody has to answer them.
   let schema = schema(
     "type Query { product: Product found: Found node: Node }
@@ -577,30 +609,8 @@ fn a_table_agrees_with_a_schema<K: Holds<Root> + Holds<Product>>() {
   }
 }
 
-struct Range {
-  to: i32,
-}
-input!(Range = "Range" { to: "to" });
-#[derive(Clone, Copy)]
-enum Order {
-  Newest,
-}
-enumeration!(Order = "Order" { Newest = "NEWEST" });
-struct Asked {
-  first: i32,
-  range: Option<Range>,
-  by: Order,
-}
-takes!(Asked {
-  first: "first",
-  range: "range",
-  by: "by"
-});
-
 /// All that a schema says is compared: types, lists and nulls, arguments, enums and input objects.
-fn each_mismatch_with_a_schema_is_said<
-  K: Holds<Root> + Holds<Vec<Option<String>>> + Holds<Asked>,
->() {
+fn each_mismatch_with_a_schema_is_said() {
   let schema = schema(
     "type Query {
        count(first: Int, range: Range, by: Order!, last: Int): Int!
@@ -643,24 +653,10 @@ fn each_mismatch_with_a_schema_is_said<
     ]
   );
 }
-
-fn a_schema_with_a_subscription_is_refused<K: Holds<Root>>() {
-  let schema = schema("type Query { a: Int } type Subscription { b: Int c: Int }");
-  let answers = [object("Query", [("a", read(|_: &Root| 1))])];
-  let answers = answers.into_iter().collect::<Answers<Clerk, K>>();
-  let wrong = answers.check(&schema).unwrap_err();
-  assert_eq!(
-    wrong.iter().collect::<Vec<_>>(),
-    [
-      "`Subscription.b` is a source of events, and no answer gives one",
-      "`Subscription.c` is a source of events, and no answer gives one",
-    ]
-  );
 }
 
 #[test]
-fn a_table_crosses_threads_in_either_kind() {
+fn a_table_of_a_shared_program_crosses_threads() {
   const fn crosses<T: Send + Sync>() {}
-  crosses::<Table<Clerk, Local>>();
   crosses::<Table<Clerk, Shared>>();
 }

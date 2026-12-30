@@ -6,10 +6,12 @@ use std::{
   thread,
 };
 
+use futures_util::{StreamExt as _, stream};
+
 use super::{
-  Answers, Asked, Call, Done, ObjectAnswers, Read, Root, Table, blocking,
+  Answers, Asked, Call, Done, ObjectAnswers, Read, Root, Table, blocking, blocking_source,
   check::{Of, Served, ServedField, ServedInput, ServedType, Way},
-  lend, lend_option, level, now, read, root, try_lend, try_read,
+  lend, lend_option, level, now, read, root, source, try_lend, try_read,
 };
 use crate::{
   Cx, Each, Failure, Fields, Held, Holds, Input, Kind, Level, Local, Object, Output, Resolver,
@@ -70,19 +72,22 @@ pub struct First {
 
 arguments!(First { first: "first" });
 
-/// What the build of any kind of program says of what is read off a struct.
-fn read_off<R: Resolver, K: Holds<Product> + Holds<Money>>() -> [ObjectAnswers<R, K>; 2] {
-  [
-    object(
-      "Product",
-      [
-        ("id", read(|product: &Product| product.id.clone())),
-        ("price", lend(|product: &Product| &product.price)),
-        ("stars", lend(|product: &Product| &product.stars)),
-      ],
-    ),
-    object("Money", [("cents", read(|money: &Money| money.cents))]),
-  ]
+/// What the build of any kind of program says of what is read off a struct. It writes the lines for
+/// the kind that it knows, so this is a macro and no function.
+macro_rules! read_off {
+  () => {
+    [
+      object(
+        "Product",
+        [
+          ("id", read(|product: &Product| product.id.clone())),
+          ("price", lend(|product: &Product| &product.price)),
+          ("stars", lend(|product: &Product| &product.stars)),
+        ],
+      ),
+      object("Money", [("cents", read(|money: &Money| money.cents))]),
+    ]
+  };
 }
 
 fn reviews(products: Level<'_, Product>, args: &ReviewsArgs, stars: i32) -> Each<Vec<Review>> {
@@ -164,7 +169,7 @@ mod shared {
       ],
     );
     let review = object("Review", [("stars", read(|review: &Review| review.stars))]);
-    read_off().into_iter().chain([query, product, review])
+    read_off!().into_iter().chain([query, product, review])
   }
 }
 
@@ -252,7 +257,7 @@ mod local {
     let reviews = level(|shop: &R, products, args: &ReviewsArgs, cx| {
       pin(ProductResolver::reviews(shop, products, args, cx.wanting()))
     });
-    read_off()
+    read_off!()
       .into_iter()
       .chain([object("Product", [("reviews", reviews)])])
   }
@@ -299,7 +304,7 @@ mod plain {
     let reviews = blocking(|shop: &R, products, args: &ReviewsArgs, cx| {
       ProductResolver::reviews(shop, products, args, cx.wanting())
     });
-    read_off()
+    read_off!()
       .into_iter()
       .chain([object("Product", [("reviews", reviews)])])
   }
@@ -448,8 +453,8 @@ fn ty_of(text: &str) -> ServedType {
 }
 
 /// A line for each type: `type Product { id: ID!; reviews(first: Int!): [Review!]! }`, `root Query
-/// { … }`, `input Range { to: Int! }`, `enum Order { NEWEST OLDEST }`, `union Found = Product
-/// Review`, `scalar Cursor`.
+/// { … }`, `events Subscription { … }`, `input Range { to: Int! }`, `enum Order { NEWEST OLDEST }`,
+/// `union Found = Product Review`, `scalar Cursor`.
 fn served(text: &str) -> Served {
   let mut number = 0;
   let mut types = Vec::new();
@@ -462,8 +467,9 @@ fn served(text: &str) -> Served {
       .trim_end_matches('}')
       .trim();
     let of = match word {
-      "type" | "root" => Of::Object {
-        is_root: word == "root",
+      "type" | "root" | "events" => Of::Object {
+        is_root: word != "type",
+        gives_events: word == "events",
         fields: body
           .split(';')
           .map(|field| {
@@ -1980,6 +1986,7 @@ fn explicit_declarations_for_built_in_names_override_scalar_widening() {
         "Query".to_owned(),
         Of::Object {
           is_root: true,
+          gives_events: false,
           fields: vec![ServedField {
             number: 0,
             name: "item".to_owned(),
@@ -1993,6 +2000,7 @@ fn explicit_declarations_for_built_in_names_override_scalar_widening() {
         "Int".to_owned(),
         Of::Object {
           is_root: false,
+          gives_events: false,
           fields: vec![ServedField {
             number: 1,
             name: "value".to_owned(),
@@ -2063,6 +2071,7 @@ fn explicit_declarations_for_built_in_names_override_scalar_widening() {
         "Query".to_owned(),
         Of::Object {
           is_root: true,
+          gives_events: false,
           fields: vec![
             ServedField {
               number: 0,
@@ -2135,6 +2144,7 @@ fn explicit_declarations_for_built_in_names_override_scalar_widening() {
         "Query".to_owned(),
         Of::Object {
           is_root: true,
+          gives_events: false,
           fields: vec![ServedField {
             number: 0,
             name: "num".to_owned(),
@@ -2162,6 +2172,7 @@ fn explicit_declarations_for_built_in_names_override_scalar_widening() {
       "Query".to_owned(),
       Of::Object {
         is_root: true,
+        gives_events: false,
         fields: vec![
           ServedField {
             number: 0,
@@ -2352,11 +2363,138 @@ fn what_fits_what() {
 }
 
 #[test]
-fn a_table_crosses_threads_in_either_kind() {
+fn a_table_of_a_shared_program_crosses_threads() {
   const fn crosses<T: Send + Sync>() {}
-  crosses::<Table<Core, Local>>();
   crosses::<Table<Shop, Shared>>();
 }
+
+// ---- the events of a subscription, for a caller without GraphQL
+
+/// Its fields are sources, so no field below another can be one of its. Behind a list, and among the
+/// objects of a union, it is the same one.
+#[test]
+fn the_root_of_a_subscription_is_no_type_of_a_field() {
+  struct Events;
+  object!(Events = "Subscription");
+  enum Any {
+    Events(Events),
+    Money(Money),
+  }
+  crate::union!(Any = "Any" { Events(Events) = "Subscription", Money(Money) = "Money" });
+
+  let schema = served(
+    "root Query { sub: Subscription; subs: [Subscription!]!; any: Any; money: Money }
+     events Subscription { n: Int! }
+     union Any = Money Subscription
+     type Money { cents: Int! }",
+  );
+  let query = object(
+    "Query",
+    [
+      ("sub", read(|_: &Root| Some(Events))),
+      ("subs", read(|_: &Root| vec![Events])),
+      (
+        "any",
+        read(|_: &Root| {
+          [Any::Money(Money { cents: 1 }), Any::Events(Events)]
+            .into_iter()
+            .next()
+        }),
+      ),
+      ("money", read(|_: &Root| None::<Money>)),
+    ],
+  );
+  let events = source(|_: &Belt, _: &(), _| {
+    pin(async { Ok::<_, Failure>(stream::iter([Ok::<_, Failure>(1)])) })
+  });
+  let answers = [
+    query,
+    object("Subscription", [("n", events)]),
+    object("Money", [("cents", read(|money: &Money| money.cents))]),
+  ];
+  let wrong = answers
+    .into_iter()
+    .collect::<Answers<Belt>>()
+    .against(&schema);
+  let expected = |field| {
+    format!(
+      "`Query.{field}` can give `Subscription`, the root of a subscription: the fields of that are \
+       sources of events, which no field gives a value of"
+    )
+  };
+  assert_eq!(
+    wrong.unwrap_err().iter().collect::<Vec<_>>(),
+    ["sub", "subs", "any"].map(expected)
+  );
+}
+
+struct Belt;
+impl Resolver for Belt {
+  type Context = ();
+  type Error = Failure;
+}
+
+macro_rules! a_source_gives_its_events {
+  ($row:ident, $kind:ty) => {
+    #[test]
+    fn $row() {
+      let schema = served("events Subscription { parcels(first: Int!): Int; more: Int! }");
+      let answers = [object(
+        "Subscription",
+        [
+          (
+            "parcels",
+            source(|_: &Belt, args: &First, _| {
+              let first = args.first;
+              pin(async move {
+                step_back(1).await;
+                match first {
+                  0 => Err(Failure::new("the belt stands still")),
+                  _ => Ok(stream::iter((1..=first).map(|n| match n {
+                    3 => Err(Failure::new("it has stopped")),
+                    n => Ok((n != 2).then_some(n)),
+                  }))),
+                }
+              })
+            }),
+          ),
+          (
+            "more",
+            blocking_source(|_: &Belt, _: &(), _| Ok::<_, Failure>([Ok::<_, Failure>(7)])),
+          ),
+        ],
+      )];
+      let table = answers.into_iter().collect::<Answers<Belt, $kind>>();
+      let table = table.against(&schema).unwrap();
+      let belt = Held::<_, $kind>::new(Belt);
+      let parcels = number(&schema, "Subscription", "parcels");
+      let more = number(&schema, "Subscription", "more");
+      assert_eq!(table.asked(parcels), Some(Asked::Events { blocks: false }));
+      assert_eq!(table.asked(more), Some(Asked::Events { blocks: true }));
+      let events = |at, written| {
+        let opened = block_on(
+          table
+            .open(at, call(&belt, (), Vec::new(), written))
+            .unwrap(),
+        );
+        opened.map(|events| told(block_on(events.collect())))
+      };
+      let first = |first| wrote([("first", Written::Int(first))]);
+      assert_eq!(
+        events(parcels, first(3)).unwrap(),
+        ["Int(1)", "Null", "it has stopped None"]
+      );
+      let refused = events(parcels, first(0)).unwrap_err();
+      assert_eq!(refused.message(), "the belt stands still");
+      let unread = events(parcels, wrote([])).unwrap_err();
+      assert_eq!(unread.message(), "`first`: expected an Int, found null");
+      assert_eq!(events(more, wrote([])).unwrap(), ["Int(7)"]);
+    }
+  };
+}
+
+a_source_gives_its_events!(a_source_of_a_shared_program, Shared);
+a_source_gives_its_events!(a_source_of_a_local_program, Local);
 
 // ---- a second caller, which knows no GraphQL: it walks a table by paths
 

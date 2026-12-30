@@ -113,23 +113,24 @@ impl Resolver for Shop {
   type Error = Failure;
 }
 
-fn table<K>() -> Answers<Shop, K>
-where
-  K: Kind + morandi_resolver::Holds<Parcel> + morandi_resolver::Holds<Vec<As<Day>>>,
-{
-  [object(
-    "Parcel",
-    [
-      ("sent", read(|parcel: &Parcel| As(parcel.sent))),
-      ("weight", read(|parcel: &Parcel| parcel.weight.map(As))),
-      (
-        "days",
-        read(|parcel: &Parcel| parcel.days.iter().map(|&day| As(day)).collect::<Vec<_>>()),
-      ),
-    ],
-  )]
-  .into_iter()
-  .collect()
+/// The table for a kind that is known. A closure has no name to state a bound of, so what serves
+/// both kinds is a macro.
+macro_rules! table {
+  ($kind:ty) => {
+    [object(
+      "Parcel",
+      [
+        ("sent", read(|parcel: &Parcel| As(parcel.sent))),
+        ("weight", read(|parcel: &Parcel| parcel.weight.map(As))),
+        (
+          "days",
+          read(|parcel: &Parcel| parcel.days.iter().map(|&day| As(day)).collect::<Vec<_>>()),
+        ),
+      ],
+    )]
+    .into_iter()
+    .collect::<Answers<Shop, $kind>>()
+  };
 }
 
 fn printed<K: Kind>(value: impl Output<K>) -> String {
@@ -139,11 +140,11 @@ fn printed<K: Kind>(value: impl Output<K>) -> String {
 #[test]
 fn one_adapter_answers_and_reads_every_type_of_the_other_crate() {
   assert_eq!(
-    format!("{:?}", table::<Shared>()),
+    format!("{:?}", table!(Shared)),
     r#"[Parcel(["sent", "weight", "days"])]"#
   );
   assert_eq!(
-    format!("{:?}", table::<Local>()),
+    format!("{:?}", table!(Local)),
     r#"[Parcel(["sent", "weight", "days"])]"#
   );
   assert_eq!(printed::<Shared>(As(Day(3))), r#"Text("day 3")"#);

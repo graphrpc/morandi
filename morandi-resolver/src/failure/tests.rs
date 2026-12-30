@@ -1,4 +1,4 @@
-use core::error::Error;
+use core::{error::Error, fmt};
 use std::io;
 
 use crate::{Failure, Level};
@@ -77,4 +77,60 @@ fn a_clone_shares_what_it_says_and_a_code_is_of_one_alone() {
 fn it_is_one_word() {
   assert_eq!(size_of::<Option<Failure>>(), size_of::<usize>());
   assert_eq!(size_of::<Result<i32, Failure>>(), 2 * size_of::<usize>());
+}
+
+/// It stays on its thread, and has itself as its source.
+#[derive(Debug)]
+struct Turning(std::rc::Rc<str>);
+
+impl fmt::Display for Turning {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_str(&self.0)
+  }
+}
+
+impl Error for Turning {
+  fn source(&self) -> Option<&(dyn Error + 'static)> {
+    (&*self.0 == "round").then_some(self)
+  }
+}
+
+#[test]
+fn an_error_that_stays_on_its_thread_is_kept_by_its_text() {
+  let says = |text: &str| {
+    let failure = Failure::internal_text(&Turning(text.into()));
+    assert_eq!(failure.message(), "internal error");
+    let causes = core::iter::successors(failure.cause(), |&cause| cause.source());
+    causes.map(ToString::to_string).collect::<Vec<_>>()
+  };
+  assert_eq!(says("the disk"), ["the disk"]);
+  assert_eq!(says("round"), ["round"; 32]);
+}
+
+/// It panics when it is dropped.
+#[derive(Debug)]
+struct Loud;
+
+impl fmt::Display for Loud {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_str("loud")
+  }
+}
+
+impl Error for Loud {}
+
+impl Drop for Loud {
+  fn drop(&mut self) {
+    panic!("a cause that does not go quietly");
+  }
+}
+
+#[test]
+fn a_cause_that_panics_as_it_goes_does_so_alone() {
+  let failure = Failure::internal(Loud).with_code("TORN").at("price");
+  let other = failure.clone().with_code("OTHER");
+  assert_eq!(failure.cause().unwrap().to_string(), "loud");
+  drop(failure);
+  assert_eq!(other.code(), Some("OTHER"));
+  drop(other);
 }

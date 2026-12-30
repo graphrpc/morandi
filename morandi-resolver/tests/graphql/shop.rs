@@ -543,6 +543,13 @@ pub(crate) fn open() -> (Shop, Program<Shop, K>) {
 #[derive(Default)]
 pub(crate) struct Bell(AtomicUsize);
 
+impl Bell {
+  /// Whether it was rung since this was asked last.
+  pub(crate) fn rung(&self) -> bool {
+    self.0.swap(0, Ordering::Relaxed) > 0
+  }
+}
+
 impl Wake for Bell {
   fn wake(self: Arc<Self>) {
     self.0.fetch_add(1, Ordering::Relaxed);
