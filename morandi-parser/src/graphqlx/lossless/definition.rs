@@ -502,8 +502,8 @@ pub(crate) fn union_member_types<'inp, C: GraphqlxLosslessContext<'inp>>(
 
 /// At a name where a directive definition reads a location: its report, made at once where its
 /// spelling is no location's and so in front of anything read ahead, and whether the locations
-/// end in front of it, which [`recover::location_ends`] decides of such a name by the location
-/// rule, `items` saying what the root around the definition reads. Nothing is consumed.
+/// end in front of it, which [`recover::location_ends`] decides of such a name, `items`
+/// saying what the root around the definition reads. Nothing is consumed.
 ///
 /// **Precondition: the head is an `Identifier`.** A location is spelled in upper case and every
 /// keyword a root restarts at in lower, so a valid location costs one test of its spelling.
@@ -517,7 +517,8 @@ pub(crate) fn location_name<'inp, C: GraphqlxLosslessContext<'inp>>(
     return Ok(());
   }
   recover::report_unexpected(inp, NAME_HEADS)?;
-  recover::location_ends(inp, keyword, items, ends)
+  *ends = recover::location_ends(inp, keyword, items);
+  Ok(())
 }
 
 /// One directive location — **no node**, the kind space having no image for one.

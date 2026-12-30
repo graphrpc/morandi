@@ -25,12 +25,10 @@ use crate::{
   graphql::{GraphQL, kinds::SyntaxKind as K},
   lossless::{
     meter::Meters as _,
-    recover::{allowances, look},
+    recover::{allowances, look, may_look},
   },
 };
 use tokora::{PResult, input::Tok};
-
-crate::lossless::directive_location_predicate!(morandi_lexer::graphql::ContextualKeyword);
 
 use super::{
   GraphqlLosslessContext, GraphqlLosslessInput,
@@ -383,11 +381,8 @@ fn delimiters(kind: &Kind) -> Balance<u8> {
 // `:` that member would miss, the token that was seen there. A head no valid
 // list holds is reported first, as `unexpected` reports it, and decided behind that report by a
 // look-ahead that is given back. So is a directive definition's location spelled like a keyword a
-// root restarts at, which no valid location is: the locations end in front of it only where the
-// definition that keyword begins reads its head, and then its header, with no report by its own
-// production's steps, and main's reading of the token behind the name builds nothing there, or
-// where the head is an operation's with no name at a mixed root or a whole extension's, whose node
-// holds main's. Everywhere else the name is a location, as main reads it.
+// root restarts at, which no valid location is: the locations end in front of it where the head of
+// the item that keyword begins stands there, which `heads_item` decides.
 //
 // A look-ahead finds its evidence only where every token it crosses on the way passes one step,
 // `cross`: no name a root restarts at with anything but a `:` behind it, no `{` but the owner's
@@ -438,6 +433,41 @@ const fn starts_with(
   }
 }
 
+/// Whether the head of the item `keyword` begins stands there, a token of `kind`, spelled
+/// `spelled`, behind the keyword: the shape of each kind's head. A type definition's and a
+/// fragment's have a name, a directive definition's an `@`, a schema's its directives' `@` or its
+/// block's `{`, an extension's the keyword of what it extends, and an operation's a name, its
+/// selection set, its variables or its directives. A name spelled like a keyword a root restarts at
+/// is none, so `type type` is no start.
+///
+/// It asks more than [`starts_with`], which takes a keyword in a list on a header for a start
+/// wherever the token behind it does not say otherwise.
+const fn heads_item(
+  keyword: Option<ContextualKeyword>,
+  kind: Kind,
+  spelled: Option<ContextualKeyword>,
+) -> bool {
+  let name = matches!(kind, Kind::Identifier) && !restarts_a_root(spelled);
+  match keyword {
+    Some(
+      ContextualKeyword::Scalar
+      | ContextualKeyword::Type
+      | ContextualKeyword::Interface
+      | ContextualKeyword::Union
+      | ContextualKeyword::Enum
+      | ContextualKeyword::Input
+      | ContextualKeyword::Fragment,
+    ) => name,
+    Some(ContextualKeyword::Directive) => matches!(kind, Kind::At),
+    Some(ContextualKeyword::Schema) => matches!(kind, Kind::At | Kind::LBrace),
+    Some(ContextualKeyword::Extend) => is_extendable(spelled),
+    Some(
+      ContextualKeyword::Query | ContextualKeyword::Mutation | ContextualKeyword::Subscription,
+    ) => name || matches!(kind, Kind::LBrace | Kind::LParen | Kind::At),
+    _ => false,
+  }
+}
+
 /// Whether `repeatable` or `on` is the word its owner reads next where a token of `kind`, spelled
 /// `spelled`, stands behind it: [`starts_with`]'s test of what stands behind, a `:` making the
 /// word a member's name and a keyword a root restarts at the start of a definition.
@@ -471,9 +501,7 @@ const CROSS_CAP: usize = 32;
 
 /// The brackets a look-ahead's crossing holds open, innermost last, each as the closer that
 /// answers it: one stack over both pairs this dialect has, `()` and `[]`, with the opener of what
-/// it crosses at its bottom: a body's own `{`, or a directive's arguments' own `(`. Where the
-/// location rule crosses a header's argument list, an object value's `{` is held on it too, and
-/// its `}` answers it.
+/// it crosses at its bottom: a body's own `{`, or a directive's arguments' own `(`.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Crossing {
   closers: [Kind; CROSS_CAP],
@@ -654,7 +682,7 @@ fn ends_at_word<O: Header>(_: O, keyword: Option<ContextualKeyword>) -> bool {
 }
 
 /// Where a directive definition stands, as a type: whether the root around it reads the executable
-/// definitions, which decides what main's reading builds behind a location spelled like a keyword.
+/// definitions, which decides whether a location spelled like the keyword of one may begin it.
 ///
 /// A marker has no size, so a call passes nothing for one, and the constant is folded into each
 /// instance of the chain that carries it: `definition.rs`'s `type_system_definition`, its
@@ -700,59 +728,6 @@ const fn is_executable_keyword(keyword: Option<ContextualKeyword>) -> bool {
         | ContextualKeyword::Fragment
     )
   )
-}
-
-/// Whether `keyword` is an operation's type: `query`, `mutation` or `subscription`.
-#[inline]
-const fn is_operation_keyword(keyword: Option<ContextualKeyword>) -> bool {
-  matches!(
-    keyword,
-    Some(ContextualKeyword::Query | ContextualKeyword::Mutation | ContextualKeyword::Subscription)
-  )
-}
-
-/// Whether a root that reads the executable definitions where `executable` says so dispatches at
-/// a name spelled `keyword`: every keyword a root restarts at at a mixed root, and at a type-system
-/// root the eight type-system keywords and `extend`.
-#[inline]
-const fn dispatches(keyword: Option<ContextualKeyword>, executable: bool) -> bool {
-  restarts_a_root(keyword) && (executable || !is_executable_keyword(keyword))
-}
-
-/// The location rule's reading of main at `b`, the first token that is no trivia behind the
-/// keyword-spelled location, spelled `spelled`: whether main, which reads the name as a location
-/// and goes on at `b`, certainly builds nothing counted there. It reads `b` and, at a keyword the
-/// root dispatches, the token behind it, which `ends` says is a `:` or the end of input. It
-/// succeeds, and so answers `false`, at a `|`, any `}`, a string, a `{` where the root reads a
-/// shorthand operation, and a keyword the root dispatches with a token behind it that is neither;
-/// it fails, and so answers `true`, at everything else: junk, such a keyword with a `:` or the end
-/// of input behind it, and a `{` where the root reads no shorthand. A selection that raises leaves
-/// no shorthand behind, so the success at a `{` is a doubt resolved to main.
-#[inline]
-const fn main_builds_nothing(
-  b: Kind,
-  spelled: Option<ContextualKeyword>,
-  ends: bool,
-  executable: bool,
-) -> bool {
-  match b {
-    Kind::Pipe | Kind::RBrace | Kind::InlineString | Kind::BlockString => false,
-    Kind::LBrace => !executable,
-    Kind::Identifier if dispatches(spelled, executable) => ends,
-    _ => true,
-  }
-}
-
-/// What the first member of a body is, where the location rule asks for its must step behind the
-/// body's `{`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum First {
-  /// A field: its name, then a `(` or a `:`.
-  Field,
-  /// An input value: its name, then a `:`.
-  InputValue,
-  /// Not asked: an enum's first value.
-  Unasked,
 }
 
 /// The first token that is no trivia behind a name or a description's string, where a header's
@@ -849,11 +824,7 @@ pub(crate) fn resync_to_definition<'inp, C: GraphqlLosslessContext<'inp>>(
 // What a list on a definition's header reads at its head before it ends there. Where a valid list
 // can hold that head, it is what stands behind it, and there is no report but the stop's own. The
 // look-ahead is for a head no valid list holds: it is made behind that head's report, and is given
-// back. A directive definition's location spelled like a definition's keyword is decided by one of the
-// same kind, the location rule's: a head reader per keyword, each the unconditional prefix of that
-// definition's production written step by step; the test of main's reading at the token behind the
-// name; and a header reader per kind, which reads the rest of the header by the production's steps,
-// crossing each group to its closer, and a body's first member's must step.
+// back.
 //
 // Every token a look-ahead crosses on its way to its evidence passes `cross`. A reader takes no
 // token itself but the structure it reads, the head, an `@`, an `=`, a `|`, the owner's body's
@@ -999,42 +970,48 @@ pub(crate) fn description_ends_header<'inp, C: GraphqlLosslessContext<'inp>>(
 
 /// Behind the report of a name where a directive definition reads a location, a name whose
 /// spelling is no location's: whether the locations end in front of it, which leaves it to the
-/// item loop. They end only at a name spelled like a keyword a root restarts at, and only where
-/// one look-ahead, given back, finds [`competing_ahead`]'s answer: the definition that keyword
-/// begins reads its head by its own production with no report and no part left unread, and then
-/// either one of the two clauses of [`competing_ahead`]'s second step holds or main's reading of
-/// the token behind the name builds nothing there and the definition's header reads clean too.
-/// Everywhere else the name is a location, as main reads it: at a name spelled like no such
-/// keyword; at an operation's or a fragment's keyword where `items` reads no executable
-/// definition, without a look-ahead; where the look-ahead meter is shut; and where the look-ahead
-/// meets a stop or an error, or would take more than [`LOOK_AHEAD_CAP`] tokens.
+/// item loop. They end where an item starts there: at a name spelled like a keyword that the root
+/// `items` names restarts at, with the head of what that keyword begins behind it, which
+/// [`heads_item`] decides of the one token behind the keyword, read across any trivia.
 ///
-/// No valid location is spelled like such a keyword, so no valid document makes the look-ahead.
+/// Everywhere else the name is a location. So it is where no look is made any more, and where the
+/// token behind it is not read: behind a stop or a text that the lexer refuses, or further than
+/// [`LOOK_AHEAD_CAP`].
+///
+/// No valid location is spelled like such a keyword, so no valid document makes the look.
 pub(crate) fn location_ends<'inp, C: GraphqlLosslessContext<'inp>>(
   inp: &mut GraphqlLosslessInput<'inp, C>,
   keyword: Option<ContextualKeyword>,
   items: impl Items,
-  ends: &mut bool,
-) -> PResult<'inp, (), C> {
-  if !restarts_a_root(keyword) {
-    return Ok(());
-  }
+) -> bool {
   // At a type-system root an operation's or a fragment's keyword starts nothing.
-  if is_executable_keyword(keyword) && !executable(items) {
-    return Ok(());
+  if !restarts_a_root(keyword) || (is_executable_keyword(keyword) && !executable(items)) {
+    return false;
   }
-  let (_, look_ahead_open) = allowances(inp);
-  let mut starts = false;
-  if look_ahead_open {
-    starts = look(inp, |inp| {
+  may_look(inp)
+    && look(inp, |inp| {
+      let refused = inp.emitter().meter().refused();
       let mut reach = Reach::new();
-      let mut decided = false;
-      competing_ahead(inp, keyword, items, &mut reach, &mut decided).is_ok()
-        && decided
-        && !reach.spent()
-    });
+      let mut heads = false;
+      let read = item_ahead(inp, keyword, &mut reach, &mut heads).is_ok();
+      read && heads && inp.emitter().meter().refused() == refused
+    })
+}
+
+/// The item ahead that `keyword`, the next token, begins: whether its head stands behind the
+/// keyword, by [`heads_item`]. The end of input is no head.
+fn item_ahead<'inp, C: GraphqlLosslessContext<'inp>>(
+  inp: &mut GraphqlLosslessInput<'inp, C>,
+  keyword: Option<ContextualKeyword>,
+  reach: &mut Reach,
+  heads: &mut bool,
+) -> PResult<'inp, (), C> {
+  take_ahead(inp, reach)?;
+  let mut behind = None;
+  kind_ahead(inp, reach, &mut behind)?;
+  if let Some(kind) = behind {
+    *heads = heads_item(keyword, kind, peek_keyword(inp)?);
   }
-  *ends = starts;
   Ok(())
 }
 
@@ -1196,7 +1173,7 @@ pub(crate) fn body_ahead<'inp, C: GraphqlLosslessContext<'inp>>(
         take_ahead(inp, reach)?;
         return behind_ahead(inp, open_at, end_counts, reach, found);
       }
-      Some(_) => cross(inp, owner, &mut crossing, false, false, reach, &mut refused)?,
+      Some(_) => cross(inp, owner, &mut crossing, false, reach, &mut refused)?,
     }
   }
   Ok(())
@@ -1206,13 +1183,11 @@ pub(crate) fn body_ahead<'inp, C: GraphqlLosslessContext<'inp>>(
 /// open at the bottom of the crossing and asked for the nesting the parse has left as every
 /// bracket inside it is, every token behind it crossed by [`cross`] with the owner's words
 /// asked where nothing but that `(` is open, and the `)` that ends them taken. With nothing open
-/// inside, only the `)` ends them, and any other closer refuses. `objects` admits an object
-/// value's `{` inside, held open until its `}`, as [`cross`] says. `written` says whether the
-/// whole of them is, with nothing in them refused.
+/// inside, only the `)` ends them, and any other closer refuses. `written` says whether the whole
+/// of them is, with nothing in them refused.
 pub(crate) fn group_ahead<'inp, C: GraphqlLosslessContext<'inp>>(
   inp: &mut GraphqlLosslessInput<'inp, C>,
   owner: impl Header,
-  objects: bool,
   reach: &mut Reach,
   written: &mut bool,
 ) -> PResult<'inp, (), C> {
@@ -1229,15 +1204,7 @@ pub(crate) fn group_ahead<'inp, C: GraphqlLosslessContext<'inp>>(
         *written = true;
         return Ok(());
       }
-      Some(_) => cross(
-        inp,
-        owner,
-        &mut crossing,
-        true,
-        objects,
-        reach,
-        &mut refused,
-      )?,
+      Some(_) => cross(inp, owner, &mut crossing, true, reach, &mut refused)?,
     }
   }
   Ok(())
@@ -1268,9 +1235,7 @@ pub(crate) fn opener<'inp, C: GraphqlLosslessContext<'inp>>(
 /// own report, rebuild a definition from any token at any depth. That is so at
 ///
 /// - a name [`may_start`] finds the keyword of a definition;
-/// - a `{`, since only the owner's body opens one, and that one its reader takes itself, unless
-///   `objects` admits it: the location rule crosses a header's argument list, where a `{` is an
-///   object value, and holds it open on `crossing` until the `}` that answers it;
+/// - a `{`, since only the owner's body opens one, and that one its reader takes itself;
 /// - where `words` asks it, with nothing but a directive's arguments' own `(` open: a word the
 ///   owner's list stops at, by [`ends_at_word`], with a token behind it [`word_goes_on`]
 ///   accepts, since those arguments end there in the reading that would take the evidence;
@@ -1284,14 +1249,12 @@ pub(crate) fn cross<'inp, C: GraphqlLosslessContext<'inp>>(
   owner: impl Header,
   crossing: &mut Crossing,
   words: bool,
-  objects: bool,
   reach: &mut Reach,
   refused: &mut bool,
 ) -> PResult<'inp, (), C> {
   let mut head = None;
   kind_ahead(inp, reach, &mut head)?;
   match head {
-    Some(Kind::LBrace) if objects => opener(inp, crossing, Kind::RBrace, reach, refused)?,
     None | Some(Kind::LBrace) => *refused = true,
     Some(Kind::Identifier) => {
       let keyword = peek_keyword(inp)?;
@@ -1373,568 +1336,6 @@ pub(crate) fn starts_ahead<'inp, C: GraphqlLosslessContext<'inp>>(
   Ok(())
 }
 
-/// The location rule's look-ahead, at a location spelled `keyword`, a keyword a root restarts at:
-/// whether the locations end in front of it, in this order.
-///
-/// 1. The keyword `K` taken, and the head of the definition it begins read by [`head_ahead`],
-///    `B` the first token behind `K`. A head that is not clean answers no.
-/// 2. Clause A: an operation's keyword at a mixed root with a `{` at `B` answers yes, since the
-///    operation's selection set is the shorthand main reads there. Clause B: `extend` answers
-///    yes, since [`head_ahead`] reads an extension clean only where its tail is its definition's.
-/// 3. [`main_builds_nothing`]: where main's reading at `B` may build something, no. Where the
-///    head ends at `B` the token behind it is read for the test, across any trivia.
-/// 4. Where `K` is a type kind's or `directive`, the header, [`header_ahead`], answers; every
-///    other `K` answers yes.
-pub(crate) fn competing_ahead<'inp, C: GraphqlLosslessContext<'inp>>(
-  inp: &mut GraphqlLosslessInput<'inp, C>,
-  keyword: Option<ContextualKeyword>,
-  items: impl Items,
-  reach: &mut Reach,
-  ends: &mut bool,
-) -> PResult<'inp, (), C> {
-  take_ahead(inp, reach)?;
-  let mut b = None;
-  kind_ahead(inp, reach, &mut b)?;
-  // Step 0: the end of input or a `:` behind the keyword heads nothing.
-  let Some(b) = b.filter(|kind| *kind != Kind::Colon) else {
-    return Ok(());
-  };
-  let spelled = peek_keyword(inp)?;
-  let mut past = false;
-  let mut clean = false;
-  head_ahead(inp, keyword, reach, &mut past, &mut clean)?;
-  if !clean {
-    return Ok(());
-  }
-  if is_operation_keyword(keyword) && executable(items) && b == Kind::LBrace {
-    *ends = true;
-    return Ok(());
-  }
-  if keyword == Some(ContextualKeyword::Extend) {
-    *ends = true;
-    return Ok(());
-  }
-  // Where the head read past `B`, what it read behind `B` is neither a `:` nor the end of input.
-  let mut behind_ends = false;
-  if !past {
-    let mut behind = None;
-    kind_ahead(inp, reach, &mut behind)?;
-    behind_ends = matches!(behind, None | Some(Kind::Colon));
-  }
-  if !main_builds_nothing(b, spelled, behind_ends, executable(items)) {
-    return Ok(());
-  }
-  match keyword {
-    Some(
-      ContextualKeyword::Scalar
-      | ContextualKeyword::Type
-      | ContextualKeyword::Interface
-      | ContextualKeyword::Union
-      | ContextualKeyword::Enum
-      | ContextualKeyword::Input
-      | ContextualKeyword::Directive,
-    ) => header_ahead(inp, keyword, reach, ends),
-    _ => {
-      *ends = true;
-      Ok(())
-    }
-  }
-}
-
-/// Strict(K): the head of the definition `keyword` begins, ahead, behind the keyword, read as
-/// that definition's production reads it. `clean` says whether every step of it is there, read
-/// with no report and no `Err`, with every name it takes behind its first token passing
-/// [`may_start`] and room by [`fits`] for every opener it reads. `past` says whether it reads
-/// past its first token, `B`.
-///
-/// - A type kind's head is its name, `B` itself.
-/// - A directive definition's is its `@` and name.
-/// - A schema's is its directives, then its block's `{` and first mapping, `Op : Name`.
-/// - An operation's is its name, where one stands, and its selection set's `{`: a `(` or an `@`
-///   there is a part the head does not read.
-/// - A fragment's is its name, not spelled `on`, `on`, its type, and its selection set's `{`.
-/// - An extension's is the kind it extends, which `directive` is not, its name and the first
-///   part of its tail: an `@` and a name, `implements` and an interface, a union's `=` and a
-///   member, or a body's `{`, as the kind reads them. A schema's extension reads the schema's
-///   head, and its directives alone are a whole tail.
-pub(crate) fn head_ahead<'inp, C: GraphqlLosslessContext<'inp>>(
-  inp: &mut GraphqlLosslessInput<'inp, C>,
-  keyword: Option<ContextualKeyword>,
-  reach: &mut Reach,
-  past: &mut bool,
-  clean: &mut bool,
-) -> PResult<'inp, (), C> {
-  let mut head = None;
-  kind_ahead(inp, reach, &mut head)?;
-  match keyword {
-    Some(
-      ContextualKeyword::Scalar
-      | ContextualKeyword::Type
-      | ContextualKeyword::Interface
-      | ContextualKeyword::Union
-      | ContextualKeyword::Enum
-      | ContextualKeyword::Input,
-    ) => {
-      if head == Some(Kind::Identifier) {
-        take_ahead(inp, reach)?;
-        *clean = true;
-      }
-      Ok(())
-    }
-    Some(ContextualKeyword::Directive) => {
-      *past = true;
-      if head == Some(Kind::At) {
-        take_ahead(inp, reach)?;
-        name_crossed(inp, BareHeader, reach, clean)?;
-      }
-      Ok(())
-    }
-    Some(ContextualKeyword::Schema) => {
-      *past = true;
-      schema_head_ahead(inp, false, reach, clean)
-    }
-    Some(
-      ContextualKeyword::Query | ContextualKeyword::Mutation | ContextualKeyword::Subscription,
-    ) => {
-      *past = true;
-      if head == Some(Kind::Identifier) {
-        take_ahead(inp, reach)?;
-        kind_ahead(inp, reach, &mut head)?;
-      }
-      if head == Some(Kind::LBrace) {
-        *clean = fits(inp, 1);
-      }
-      Ok(())
-    }
-    Some(ContextualKeyword::Fragment) => {
-      *past = true;
-      fragment_head_ahead(inp, reach, clean)
-    }
-    Some(ContextualKeyword::Extend) => {
-      *past = true;
-      extension_head_ahead(inp, reach, clean)
-    }
-    _ => Ok(()),
-  }
-}
-
-/// A schema's head ahead, behind its keyword, or behind `extend schema` where `extension` says
-/// so: its directives, each an `@` and a name, then its block's `{` and first mapping, read by
-/// [`mapping_ahead`]. A `(` behind a directive's name is a part the head does not read. Where no
-/// `{` stands behind the directives, the head is clean only behind `extend schema` with one
-/// directive or more, whose directives are a whole tail.
-pub(crate) fn schema_head_ahead<'inp, C: GraphqlLosslessContext<'inp>>(
-  inp: &mut GraphqlLosslessInput<'inp, C>,
-  extension: bool,
-  reach: &mut Reach,
-  clean: &mut bool,
-) -> PResult<'inp, (), C> {
-  let mut directives = false;
-  loop {
-    let mut head = None;
-    kind_ahead(inp, reach, &mut head)?;
-    match head {
-      Some(Kind::At) => {
-        take_ahead(inp, reach)?;
-        let mut named = false;
-        name_crossed(inp, BodyHeader, reach, &mut named)?;
-        if !named {
-          return Ok(());
-        }
-        directives = true;
-      }
-      Some(Kind::LBrace) => return mapping_ahead(inp, reach, clean),
-      Some(Kind::LParen) => return Ok(()),
-      _ => {
-        *clean = extension && directives;
-        return Ok(());
-      }
-    }
-  }
-}
-
-/// A schema's block ahead, at its `{`, through its first mapping: the `{`, with room for its
-/// frame, an operation's type, a `:` and a name.
-pub(crate) fn mapping_ahead<'inp, C: GraphqlLosslessContext<'inp>>(
-  inp: &mut GraphqlLosslessInput<'inp, C>,
-  reach: &mut Reach,
-  clean: &mut bool,
-) -> PResult<'inp, (), C> {
-  if !fits(inp, 1) {
-    return Ok(());
-  }
-  take_ahead(inp, reach)?;
-  let mut head = None;
-  kind_ahead(inp, reach, &mut head)?;
-  if head != Some(Kind::Identifier) || !is_operation_keyword(peek_keyword(inp)?) {
-    return Ok(());
-  }
-  take_ahead(inp, reach)?;
-  kind_ahead(inp, reach, &mut head)?;
-  if head != Some(Kind::Colon) {
-    return Ok(());
-  }
-  take_ahead(inp, reach)?;
-  name_crossed(inp, BodyHeader, reach, clean)
-}
-
-/// A fragment's head ahead, behind its keyword: its name, which is not spelled `on`, `on`, its
-/// type's name, and its selection set's `{`, with room for its frame. An `@` where the `{` goes is
-/// a part the head does not read.
-pub(crate) fn fragment_head_ahead<'inp, C: GraphqlLosslessContext<'inp>>(
-  inp: &mut GraphqlLosslessInput<'inp, C>,
-  reach: &mut Reach,
-  clean: &mut bool,
-) -> PResult<'inp, (), C> {
-  let mut head = None;
-  kind_ahead(inp, reach, &mut head)?;
-  if head != Some(Kind::Identifier) || peek_keyword(inp)? == Some(ContextualKeyword::On) {
-    return Ok(());
-  }
-  take_ahead(inp, reach)?;
-  kind_ahead(inp, reach, &mut head)?;
-  if head != Some(Kind::Identifier) || peek_keyword(inp)? != Some(ContextualKeyword::On) {
-    return Ok(());
-  }
-  take_ahead(inp, reach)?;
-  let mut named = false;
-  name_crossed(inp, BodyHeader, reach, &mut named)?;
-  if !named {
-    return Ok(());
-  }
-  kind_ahead(inp, reach, &mut head)?;
-  if head == Some(Kind::LBrace) {
-    *clean = fits(inp, 1);
-  }
-  Ok(())
-}
-
-/// An extension's head ahead, behind `extend`: the keyword of the kind it extends, which is no
-/// `directive`, and then, for a schema, the schema's head, read by [`schema_head_ahead`]; for
-/// every other kind its name, and the first part of its tail as the kind reads it: an `@` and a
-/// name for each; `implements`, an `&` or none, and a name for an object and an interface; an `=`,
-/// a `|` or none, and a name for a union; and a body's `{`, with room for its frame, for an
-/// object, an interface, an enum and an input object. Each of these kinds' tail is its
-/// definition's, call for call, so the extension holds main's definition where that builds.
-pub(crate) fn extension_head_ahead<'inp, C: GraphqlLosslessContext<'inp>>(
-  inp: &mut GraphqlLosslessInput<'inp, C>,
-  reach: &mut Reach,
-  clean: &mut bool,
-) -> PResult<'inp, (), C> {
-  let mut head = None;
-  kind_ahead(inp, reach, &mut head)?;
-  // Every keyword is projected only behind a `Some` that `kind_ahead` read within the reach:
-  // a projection skips trivia through no meter.
-  if head != Some(Kind::Identifier) {
-    return Ok(());
-  }
-  let kind = peek_keyword(inp)?;
-  if !is_extendable(kind) || kind == Some(ContextualKeyword::Directive) {
-    return Ok(());
-  }
-  take_ahead(inp, reach)?;
-  if kind == Some(ContextualKeyword::Schema) {
-    return schema_head_ahead(inp, true, reach, clean);
-  }
-  let mut named = false;
-  name_crossed(inp, BodyHeader, reach, &mut named)?;
-  if !named {
-    return Ok(());
-  }
-  kind_ahead(inp, reach, &mut head)?;
-  let word = if head == Some(Kind::Identifier) {
-    peek_keyword(inp)?
-  } else {
-    None
-  };
-  let interfaces = matches!(
-    kind,
-    Some(ContextualKeyword::Type | ContextualKeyword::Interface)
-  );
-  let body = matches!(
-    kind,
-    Some(
-      ContextualKeyword::Type
-        | ContextualKeyword::Interface
-        | ContextualKeyword::Enum
-        | ContextualKeyword::Input
-    )
-  );
-  match head {
-    Some(Kind::At) => {
-      take_ahead(inp, reach)?;
-      name_crossed(inp, BodyHeader, reach, clean)
-    }
-    Some(Kind::Identifier) if interfaces && word == Some(ContextualKeyword::Implements) => {
-      take_ahead(inp, reach)?;
-      separated_name_ahead(inp, Kind::Ampersand, reach, clean)
-    }
-    Some(Kind::Equal) if kind == Some(ContextualKeyword::Union) => {
-      take_ahead(inp, reach)?;
-      separated_name_ahead(inp, Kind::Pipe, reach, clean)
-    }
-    Some(Kind::LBrace) if body => {
-      *clean = fits(inp, 1);
-      Ok(())
-    }
-    _ => Ok(()),
-  }
-}
-
-/// A `separator` or none, then a name crossed by [`name_crossed`]: the first member of a list that
-/// may lead with its separator, `implements &? Name` and `= |? Name`. `named` says whether the
-/// name stands there and passes.
-pub(crate) fn separated_name_ahead<'inp, C: GraphqlLosslessContext<'inp>>(
-  inp: &mut GraphqlLosslessInput<'inp, C>,
-  separator: Kind,
-  reach: &mut Reach,
-  named: &mut bool,
-) -> PResult<'inp, (), C> {
-  let mut head = None;
-  kind_ahead(inp, reach, &mut head)?;
-  if head == Some(separator) {
-    take_ahead(inp, reach)?;
-  }
-  name_crossed(inp, BodyHeader, reach, named)
-}
-
-/// The rest of the header of the definition `keyword` begins, ahead, behind its head, read by
-/// that definition's production's steps. `clean` says whether every step is there, read with no
-/// report and no `Err`, every name taken passing [`may_start`] through [`name_crossed`], and
-/// every directive's arguments, and a directive definition's own, crossed by [`group_ahead`] to
-/// their `)` in order and within [`fits`], an object value's `{` among what they hold. Each is
-/// crossed with the owner marker its production hands its header's lists.
-///
-/// - A scalar's header is its directives.
-/// - An object's and an interface's is `implements` and its interfaces, where it stands, its
-///   directives, and a body, where one stands, through its first member's must step.
-/// - An input object's and an enum's is its directives and a body, where one stands.
-/// - A union's is its directives and, behind an `=`, its members.
-/// - A directive definition's is its own arguments, where they stand, its directives,
-///   `repeatable` where it stands, `on`, and its locations, each spelled as one.
-pub(crate) fn header_ahead<'inp, C: GraphqlLosslessContext<'inp>>(
-  inp: &mut GraphqlLosslessInput<'inp, C>,
-  keyword: Option<ContextualKeyword>,
-  reach: &mut Reach,
-  clean: &mut bool,
-) -> PResult<'inp, (), C> {
-  let mut head = None;
-  kind_ahead(inp, reach, &mut head)?;
-  let mut read = false;
-  match keyword {
-    Some(ContextualKeyword::Scalar) => header_directives_ahead(inp, BareHeader, reach, clean),
-    Some(ContextualKeyword::Type | ContextualKeyword::Interface) => {
-      if head == Some(Kind::Identifier) && peek_keyword(inp)? == Some(ContextualKeyword::Implements)
-      {
-        take_ahead(inp, reach)?;
-        separated_names_ahead(inp, BodyHeader, Kind::Ampersand, reach, &mut read)?;
-        if !read {
-          return Ok(());
-        }
-        read = false;
-      }
-      header_directives_ahead(inp, BodyHeader, reach, &mut read)?;
-      if !read {
-        return Ok(());
-      }
-      body_ahead_first(inp, First::Field, reach, clean)
-    }
-    Some(ContextualKeyword::Input | ContextualKeyword::Enum) => {
-      header_directives_ahead(inp, BodyHeader, reach, &mut read)?;
-      if !read {
-        return Ok(());
-      }
-      let first = if keyword == Some(ContextualKeyword::Input) {
-        First::InputValue
-      } else {
-        First::Unasked
-      };
-      body_ahead_first(inp, first, reach, clean)
-    }
-    Some(ContextualKeyword::Union) => {
-      header_directives_ahead(inp, UnionHeader, reach, &mut read)?;
-      if !read {
-        return Ok(());
-      }
-      kind_ahead(inp, reach, &mut head)?;
-      if head != Some(Kind::Equal) {
-        *clean = true;
-        return Ok(());
-      }
-      take_ahead(inp, reach)?;
-      separated_names_ahead(inp, UnionHeader, Kind::Pipe, reach, clean)
-    }
-    Some(ContextualKeyword::Directive) => {
-      if head == Some(Kind::LParen) {
-        group_ahead(inp, DirectiveHeader, true, reach, &mut read)?;
-        if !read {
-          return Ok(());
-        }
-        read = false;
-      }
-      header_directives_ahead(inp, DirectiveHeader, reach, &mut read)?;
-      if !read {
-        return Ok(());
-      }
-      locations_ahead(inp, reach, clean)
-    }
-    _ => Ok(()),
-  }
-}
-
-/// A header's directives ahead, each an `@`, a name crossed by [`name_crossed`], and where a `(`
-/// follows the name, its arguments crossed by [`group_ahead`] with `owner`'s words asked and an
-/// object value admitted, as long as an `@` follows. `read` says whether every one of them is
-/// written, with nothing in them refused.
-pub(crate) fn header_directives_ahead<'inp, C: GraphqlLosslessContext<'inp>>(
-  inp: &mut GraphqlLosslessInput<'inp, C>,
-  owner: impl Header,
-  reach: &mut Reach,
-  read: &mut bool,
-) -> PResult<'inp, (), C> {
-  loop {
-    let mut head = None;
-    kind_ahead(inp, reach, &mut head)?;
-    if head != Some(Kind::At) {
-      *read = true;
-      return Ok(());
-    }
-    take_ahead(inp, reach)?;
-    let mut written = false;
-    name_crossed(inp, owner, reach, &mut written)?;
-    if !written {
-      return Ok(());
-    }
-    kind_ahead(inp, reach, &mut head)?;
-    if head == Some(Kind::LParen) {
-      written = false;
-      group_ahead(inp, owner, true, reach, &mut written)?;
-      if !written {
-        return Ok(());
-      }
-    }
-  }
-}
-
-/// A `separator` or none, then names crossed by [`name_crossed`] with a `separator` between each
-/// two: `implements &? Name (& Name)*` behind `implements`, and `= |? Name (| Name)*` behind the
-/// `=`. `read` says whether every name stands there and passes.
-pub(crate) fn separated_names_ahead<'inp, C: GraphqlLosslessContext<'inp>>(
-  inp: &mut GraphqlLosslessInput<'inp, C>,
-  owner: impl Header,
-  separator: Kind,
-  reach: &mut Reach,
-  read: &mut bool,
-) -> PResult<'inp, (), C> {
-  let mut head = None;
-  kind_ahead(inp, reach, &mut head)?;
-  if head == Some(separator) {
-    take_ahead(inp, reach)?;
-  }
-  loop {
-    let mut named = false;
-    name_crossed(inp, owner, reach, &mut named)?;
-    if !named {
-      return Ok(());
-    }
-    kind_ahead(inp, reach, &mut head)?;
-    if head != Some(separator) {
-      *read = true;
-      return Ok(());
-    }
-    take_ahead(inp, reach)?;
-  }
-}
-
-/// A directive definition's tail ahead, behind its directives: `repeatable` where it stands,
-/// `on`, a `|` or none, and locations with a `|` between each two, each a name spelled as a
-/// location.
-pub(crate) fn locations_ahead<'inp, C: GraphqlLosslessContext<'inp>>(
-  inp: &mut GraphqlLosslessInput<'inp, C>,
-  reach: &mut Reach,
-  clean: &mut bool,
-) -> PResult<'inp, (), C> {
-  let mut head = None;
-  kind_ahead(inp, reach, &mut head)?;
-  // Each word is projected only behind a name `kind_ahead` read within the reach: a projection
-  // skips trivia through no meter, and a spent reach reads `None` with trivia still ahead.
-  if head != Some(Kind::Identifier) {
-    return Ok(());
-  }
-  let mut word = peek_keyword(inp)?;
-  if word == Some(ContextualKeyword::Repeatable) {
-    take_ahead(inp, reach)?;
-    kind_ahead(inp, reach, &mut head)?;
-    if head != Some(Kind::Identifier) {
-      return Ok(());
-    }
-    word = peek_keyword(inp)?;
-  }
-  if word != Some(ContextualKeyword::On) {
-    return Ok(());
-  }
-  take_ahead(inp, reach)?;
-  kind_ahead(inp, reach, &mut head)?;
-  if head == Some(Kind::Pipe) {
-    take_ahead(inp, reach)?;
-  }
-  loop {
-    kind_ahead(inp, reach, &mut head)?;
-    if head != Some(Kind::Identifier) || !peek_keyword(inp)?.is_some_and(is_directive_location) {
-      return Ok(());
-    }
-    take_ahead(inp, reach)?;
-    kind_ahead(inp, reach, &mut head)?;
-    if head != Some(Kind::Pipe) {
-      *clean = true;
-      return Ok(());
-    }
-    take_ahead(inp, reach)?;
-  }
-}
-
-/// The end of a header ahead, where a body may stand: nothing more where no `{` stands there;
-/// at a `{`, room for the body's frame, and behind it the step `first`'s production requires
-/// next. A description's string may lead the member, and then its name must stand behind it; a
-/// field's name must have a `(` or a `:` behind it, and an input value's a `:`. Any other first
-/// token decides nothing, since the body's own loop reports it, and an enum's first value is not
-/// asked.
-pub(crate) fn body_ahead_first<'inp, C: GraphqlLosslessContext<'inp>>(
-  inp: &mut GraphqlLosslessInput<'inp, C>,
-  first: First,
-  reach: &mut Reach,
-  clean: &mut bool,
-) -> PResult<'inp, (), C> {
-  let mut head = None;
-  kind_ahead(inp, reach, &mut head)?;
-  if head != Some(Kind::LBrace) {
-    *clean = true;
-    return Ok(());
-  }
-  if !fits(inp, 1) {
-    return Ok(());
-  }
-  if first == First::Unasked {
-    *clean = true;
-    return Ok(());
-  }
-  take_ahead(inp, reach)?;
-  kind_ahead(inp, reach, &mut head)?;
-  let described = matches!(head, Some(Kind::InlineString | Kind::BlockString));
-  if described {
-    take_ahead(inp, reach)?;
-    kind_ahead(inp, reach, &mut head)?;
-  }
-  if head != Some(Kind::Identifier) {
-    *clean = !described;
-    return Ok(());
-  }
-  take_ahead(inp, reach)?;
-  kind_ahead(inp, reach, &mut head)?;
-  *clean = head == Some(Kind::Colon) || (first == First::Field && head == Some(Kind::LParen));
-  Ok(())
-}
-
 /// The owner's next directive ahead, at its `@`: each `@`, its name, crossed by [`cross`], and
 /// where a `(` follows the name, its arguments, read by [`group_ahead`], again while an `@`
 /// follows; and behind them what [`next_ahead`] finds. Where a name is missing or refused, or
@@ -1960,7 +1361,7 @@ pub(crate) fn directives_ahead<'inp, C: GraphqlLosslessContext<'inp>>(
       kind_ahead(inp, reach, &mut next)?;
       if next == Some(Kind::LParen) {
         written = false;
-        group_ahead(inp, owner, false, reach, &mut written)?;
+        group_ahead(inp, owner, reach, &mut written)?;
       }
     }
     if !written {
@@ -2061,7 +1462,7 @@ pub(crate) fn name_crossed<'inp, C: GraphqlLosslessContext<'inp>>(
   }
   let mut crossing = Crossing::new();
   let mut refused = false;
-  cross(inp, owner, &mut crossing, false, false, reach, &mut refused)?;
+  cross(inp, owner, &mut crossing, false, reach, &mut refused)?;
   *written = !refused;
   Ok(())
 }
