@@ -77,7 +77,7 @@ use morandi_compiler::schema::{
   BuiltInScalar, FieldRow, PackedType, Range32, RootOperation, Schema, TypeDef, TypeId, TypeKind,
 };
 use morandi_parser::graphql::ast::{
-  ExecutableDocument, Field, InputValue, OperationDefinition, OperationType, SelectionSet,
+  ExecutableDocument, InputValue, OperationDefinition, OperationType, SelectionSet,
 };
 
 use crate::{
@@ -90,7 +90,7 @@ use super::{
   ResponseStream, SourceEventError, SourceField, Values,
   collect::{
     Admission, Allowance, Compared, Fault, InternerMark, Unstored, Visits, collect_fields,
-    collect_merged, collect_set, metered_variable_key, scan_eq,
+    metered_variable_key, scan_eq,
   },
   error::{
     AbstractNotPossible, AbstractNotPossibleUnnamed, AbstractUnresolved, ArgumentRef,
@@ -98,14 +98,15 @@ use super::{
     RuntimeTypeBudget,
   },
   request::name_bytes,
-  response::{
-    DetachedSlot, Entity, FlatRun, Key, NONE, PathNode, PendingObject, Slot, State, node,
-  },
+  response::{DetachedSlot, Entity, FlatRun, Key, NONE, PathNode, Slot, State, node},
 };
 
 mod introspect;
+mod plan;
 mod split;
 
+pub use plan::FieldSite;
+use plan::{Class, Collected, PlanMark, Site};
 use split::ExecState;
 pub use split::Executor;
 
@@ -122,7 +123,9 @@ const DEFAULT_IN_FLIGHT: NonZeroU32 = NonZeroU32::new(256).expect("256 is not ze
 /// genuinely needs more is a service that should say so by raising this. It is a ceiling on a
 /// pathological answer, not a tuning knob — which is why it is generous. A driver whose value type
 /// is large, or that runs where memory is tight, should lower it: the cost of a position is one
-/// slot plus one metadata row, and a slot holds the driver's own `V` inline.
+/// slot, which holds the driver's own `V` inline, and 56 bytes for a `V` of one word. Where no two
+/// objects share a selection, it is a row of 48 bytes more for every field and one of 40 for every
+/// object.
 const DEFAULT_RESPONSE_SLOTS: NonZeroU32 = NonZeroU32::new(1 << 20).expect("2^20 is not zero");
 
 /// Four entries per position, which is generous for a document that merges and unreachable for one
@@ -274,9 +277,9 @@ const DEFAULT_REQUEST_ERROR_LOCATIONS: NonZeroU32 = NonZeroU32::new(64).expect("
 /// | resource | unit | ceiling | charged where | what would spend it unchecked |
 /// |---|---|---|---|---|
 /// | outstanding work | requests | [`max_in_flight`](Limits::max_in_flight) | `poll_resolve` withholds, and the slab reuses freed entries | — |
-/// | response positions | positions | [`max_response_slots`](Limits::max_response_slots) | `push_child`, the only creator | — |
-/// | response metadata | merged selections **and** location spans, counted as one | [`max_response_metadata`](Limits::max_response_metadata) | `expand` before appending, and `fail_at` | a writer appending spans without charging — which `fail_at` did, making the ceiling neither bound it claimed |
-/// | collection work | selections **examined**, name-table entries **compared**, the fragment index's pass, the directives and arguments a request **writes** at a selection, and the bytes of every name it writes there, as one | [`max_selection_visits`](Limits::max_selection_visits) | `walk` per selection; `Interner::intern` and `Fragments::get` per entry compared, before comparing it; `Fragments::build` per definition and fragment; `included` per directive on a selection it **examines** and `condition_is_true` per argument at a `@skip`/`@include` usage it **compares**, each in front of that one comparison rather than over the list, since both scans short-circuit; **`coerce_arguments`** per written argument the scan **examines**, once however many of §6.4.1's `declared` scans reach it, and both readers of a variable **spelling** — `coerce_arguments` and `condition_is_true` — through `metered_variable_key`, a unit at a time as draft §2.1.9's pass examines the bytes; and draft §4's meta walk per schema member a meta list reads and per possible-object word an interface's `possibleTypes` scans, and per pass over the bytes of a `__type` name it decodes and looks up | charging appends instead of visits; charging visits without their lookups, which is a budget on one factor of a product; leaving *any* uncharged way into a name table, which a claim about callers cannot prevent and a signature can; **charging one name where the position reads two**, which is what the argument key's charge did while the variable written for it went to the driver unmeasured; **charging a whole list in front of a scan that short-circuits**, which refuses a valid operation for work the taken branch never performs — a *list* is not the only such scan, and the variable spelling's own admission pass is one, so a charge over its whole length turned an unreadable name into a resource refusal; and §6.4.1's scan, whose *other* factor is the schema's and is bounded at build by [`MAX_FIELD_ARGUMENTS`](morandi_compiler::schema::MAX_FIELD_ARGUMENTS) rather than here; and a meta list that `includeDeprecated` empties, which creates no position for a ceiling to count while reading the schema's whole width — once per alias the client writes |
+/// | response positions | positions | [`max_response_slots`](Limits::max_response_slots) | `push_child` for an element of a list; `collect_site` or `admit` for the fields of an object, before `place` makes them | — |
+/// | response metadata | merged selections **and** location spans, counted as one, for every object that has the field; an element of a list counts none of its own | [`max_response_metadata`](Limits::max_response_metadata) | `collect_site` before appending, `admit` for every further object that is made from the same rows, and `fail_at` | a writer appending spans without charging — which `fail_at` did, making the ceiling neither bound it claimed |
+/// | collection work | selections **examined**, name-table entries **compared**, the fragment index's pass, the directives and arguments a request **writes** at a selection, and the bytes of every name it writes there, as one | [`max_selection_visits`](Limits::max_selection_visits) | `walk` per selection; `Interner::intern` and `Fragments::get` per entry compared, before comparing it; `Fragments::build` per definition and fragment; `included` per directive on a selection it **examines** and `condition_is_true` per argument at a `@skip`/`@include` usage it **compares**, each in front of that one comparison rather than over the list, since both scans short-circuit; `admit` for what collecting a selection again would take, in one piece and before a further object is made from its rows; **`coerce_arguments`** per written argument the scan **examines**, once however many of §6.4.1's `declared` scans reach it, and both readers of a variable **spelling** — `coerce_arguments` and `condition_is_true` — through `metered_variable_key`, a unit at a time as draft §2.1.9's pass examines the bytes; and draft §4's meta walk per schema member a meta list reads and per possible-object word an interface's `possibleTypes` scans, and per pass over the bytes of a `__type` name it decodes and looks up | charging appends instead of visits; charging visits without their lookups, which is a budget on one factor of a product; leaving *any* uncharged way into a name table, which a claim about callers cannot prevent and a signature can; **charging one name where the position reads two**, which is what the argument key's charge did while the variable written for it went to the driver unmeasured; **charging a whole list in front of a scan that short-circuits**, which refuses a valid operation for work the taken branch never performs — a *list* is not the only such scan, and the variable spelling's own admission pass is one, so a charge over its whole length turned an unreadable name into a resource refusal; and §6.4.1's scan, whose *other* factor is the schema's and is bounded at build by [`MAX_FIELD_ARGUMENTS`](morandi_compiler::schema::MAX_FIELD_ARGUMENTS) rather than here; and a meta list that `includeDeprecated` empties, which creates no position for a ceiling to count while reading the schema's whole width — once per alias the client writes |
 /// | collection depth | — | **removed, not bounded** | `walk` runs on an explicit stack | a recursive walk, which a flat fragment chain drove to `SIGABRT` |
 /// | interned text | bytes | [`max_interned_bytes`](Limits::max_interned_bytes) | `Interner::intern` | driver messages, one per failed position, at any length |
 /// | draft §7.1.7 `extensions`, and §7.1.6's per-error map | entries **and** key bytes, as two ceilings | [`max_extension_entries`](Limits::max_extension_entries), [`max_extension_key_bytes`](Limits::max_extension_key_bytes) | `Extensions::insert`, before the key is copied; and **each of the three retainers** — [`set_extensions`](Executor::set_extensions), [`RequestErrorResult::set_extensions`](super::RequestErrorResult::set_extensions) and [`handle_field_error_with`](Executor::handle_field_error_with), all of which re-derive an accepted map's allocations from its entries | bounding either alone: one ceiling leaves a single gigabyte key, the other leaves unbounded empty-keyed entries, because a zero-length key is a legal key. And bounding both while retaining the caller's allocation: `remove` refunds the budget and returns no room, so an emptied map reports nothing and holds everything it grew to. And a **second** retainer of the same container that re-checks only the two reported quantities, since §7.1.7 admits the entry in a §7.1.3 result too — and a third, since §7.1.6 admits one on every error |
@@ -324,13 +327,14 @@ const DEFAULT_REQUEST_ERROR_LOCATIONS: NonZeroU32 = NonZeroU32::new(64).expect("
 /// | **object values** (root included) | object positions | `poll_resolve`'s `parent_value`, once per enqueued child | last enqueued child leaves Ready | the `Object` → `Expanded` transition; `discard`; `reset` | an enqueue or departure path that skips the count |
 /// | leaf values | positions | `Response` readers, repeatedly | next `start`/drop | `reset`/drop; `discard` | nothing — they *are* the response |
 /// | `TypeName` ids | interner ceiling | `Response` readers | next `start`/drop | `reset` | nothing: no `V`, no handle |
-/// | slots, metadata, interned text | their ceilings | tree walks, `Response` | next `start`/drop | `reset`; suffix-`restore` only | a creator that bypasses the sole creator |
+/// | slots, metadata, interned text | their ceilings | tree walks, `Response` | next `start`/drop | `reset`; suffix-`restore` only | a creator that does not ask for its room |
+/// | **what was collected**, as the rows of the plan | at most one site for each position and one collected selection for each object, and the sites' merged fields within `max_response_metadata` | `poll_resolve`, `source_field`, `expand` for every object of the same site and type, and a field error for its message and its locations | next `start`/drop | `reset`; suffix-`restore` only | a row that is kept for longer than what the variables were when it was collected, or than the response keys it names |
 /// | error rows | one per position | `Response::errors` | next `start`/drop | `reset` | a position able to fail twice |
 /// | **draft §7.1.6 per-error `extensions`** | at most one map per error row, each within the two extension ceilings and re-derived on acceptance as §7.1.7's is — so `max_response_slots × (max_extension_entries + max_extension_key_bytes)`, every factor a ceiling | `Error::extensions` | next `start`/drop | `reset`, which drops them by name; suffix-`restore` with the rows that index them | a `reset` that empties the rows and forgets the maps they index, which hold `V`s no row reaches any more; a `restore` that truncates the rows over maps it leaves behind; and a map retained with the capacity a *different* `Limits` let it grow to |
 /// | draft §7.1.7 `extensions` | its two ceilings, per the row above — **not** the `Option`, which bounds the number of maps and not a map's size, and **not** the entries alone, which bound what the map reports and not the allocations it holds | `Response::extensions` | next `start`/drop | `reset`; `take_extensions` | a `reset` that empties the tables and forgets the held `V`s that are in none of them; and a map retained with the capacity a *different* `Limits` let it grow to |
 /// | in-flight entries | `max_in_flight` | `release` by id | answered, retired, or reset | slab free chain; epoch voids stale ids | an id honoured across epochs |
 /// | visit budget | `max_selection_visits` | `walk` | end of operation | **never** — work done is spent | a refund |
-/// | collection scratch | `max_response_metadata`, charged before each push | `expand`, this call only | cleared at the next collection | cleared, never shrunk — capacity is reused | a staged population charged against a *different* ceiling than the one that refuses it |
+/// | collection scratch | `max_response_metadata`, charged before each push | `collect_site`, this call only | cleared at the next collection | cleared, never shrunk — capacity is reused | a staged population charged against a *different* ceiling than the one that refuses it |
 /// | withheld top-level fields (draft §6.2.2) | the root's own children, so `max_response_slots` | `release_serial`, one splice each | the last splice, or the root's discard | `reset`; a discarded root retires the cursor at the next release | a `restore` truncating over the cursor — asserted, because the argument for it is about creation order and a restore is about indices |
 /// | **draft §6.2.3.1's `initialValue`** | one, the root position | [`source_field`](Executor::source_field)'s `parent_value`, any number of times while the stream is `Creating` | the transition out of `Creating` | `reset`, in [`handle_source_stream`](Executor::handle_source_stream), [`unsubscribe`](Executor::unsubscribe) or the next `start` | a `Creating` state with a transition out that does not reset — a subscription is unbounded in time, so a value held from there is held for the client's whole connection |
 /// | **the source field's coerced arguments** | one field's arguments | `source_field`'s `arguments`, the same way | the same transition | the same `reset` | `on_entry` retiring them at a *no-op* call in, which would silently hand the driver a source field with no arguments. That is why `on_entry` does not, while `Creating` |
@@ -370,8 +374,9 @@ const DEFAULT_REQUEST_ERROR_LOCATIONS: NonZeroU32 = NonZeroU32::new(64).expect("
 ///
 /// | buffer | grown at | bounded by |
 /// |---|---|---|
-/// | `slots`, `meta`, `detached_slots` | `push_child` (live) and `restore` (detached error path nodes) | [`max_response_slots`](Limits::max_response_slots): `slots.len() + detached_slots.len() <= max_response_slots` |
-/// | `merged`, `locations` | `expand`'s commit, and `fail_at` for a lone span | [`max_response_metadata`](Limits::max_response_metadata) |
+/// | `slots`, `detached_slots` | `push_child` and `place` (live) and `restore` (detached error path nodes) | [`max_response_slots`](Limits::max_response_slots): `slots.len() + detached_slots.len() <= max_response_slots` |
+/// | `plan`'s `sites` and `collected` | `collect_site`, a site for each position of the object that it collects for, and one collected selection for the object | [`max_response_slots`](Limits::max_response_slots): there are no more of either than positions |
+/// | `plan`'s `merged`, and `locations` | `collect_site`, and `fail_at` for a lone span | [`max_response_metadata`](Limits::max_response_metadata) |
 /// | `interner` — arena, spans, chain, buckets | `Interner::insert` | [`max_interned_bytes`](Limits::max_interned_bytes): a GraphQL name is at least one byte, so entries cannot outrun the arena, and the bucket table is a power of two at a load factor of a half |
 /// | `errors` | `fail`, `fail_at` | derived: at most one row per position, so `max_response_slots` |
 /// | `error_extensions` | [`handle_field_error_with`](Executor::handle_field_error_with), one map per error it records with one | derived: at most one map per error row, so `max_response_slots`; each map's own allocations are re-derived to [`max_extension_entries`](Limits::max_extension_entries) on the way in, and dropped by the `reset` that clears this |
@@ -380,7 +385,6 @@ const DEFAULT_REQUEST_ERROR_LOCATIONS: NonZeroU32 = NonZeroU32::new(64).expect("
 /// | `scratch.keys` | `walk`, grown one entry at a time to reach an interner id | `max_interned_bytes`, since only an admitted insertion mints an id |
 /// | `scratch.visited` | `walk`, one bit per fragment ordinal | **the document's** fragment count; every spread that reaches it is charged a visit |
 /// | `scratch.stack` | `walk`, one frame per spread or inline fragment | `max_selection_visits`, charged before the frame is taken |
-/// | `scratch_sets` | `complete`'s object arm and draft §4's meta walk, one entry per merged selection carrying a sub-selection | `max_response_metadata`, being a slice of `merged` |
 /// | `fragments` — the index | `Fragments::build`, once, kept across resets on purpose | **the document's** definition count, and the pass is charged against `max_selection_visits` before the storage exists |
 /// | `arg_prefix` | `coerce_arguments`, one `u32` per written entry the scan admits, pushed **behind** that entry's own charged opening unit | [`max_selection_visits`](Limits::max_selection_visits), and cleared at every coercion with `scratch_args` |
 /// | **`scratch_args`** | `coerce_arguments`, which charges the request's **written** argument bytes against `max_selection_visits` and does not charge the *length* of what it pushes | **the schema's** declared argument list for the *one* field being coerced — the function clears and then pushes at most one entry per declared argument — which [`MAX_FIELD_ARGUMENTS`](morandi_compiler::schema::MAX_FIELD_ARGUMENTS) refuses past sixty-four at schema build |
@@ -518,8 +522,7 @@ const DEFAULT_REQUEST_ERROR_LOCATIONS: NonZeroU32 = NonZeroU32::new(64).expect("
 /// | §6.4.3 step 1 non-null null, step 3 not-a-list, step 4 leaf coercion, step 5 unresolved abstract | nothing in this call | n/a |
 /// | step 5 impossible abstract | the runtime name, if it could be interned | no, and correctly: the error's own message reads it |
 /// | **list element over the position ceiling** | element slots and metadata, plus every subtree those elements completed | **yes** — the fix this note is attached to |
-/// | `expand` collection fault | interned response keys | yes |
-/// | `expand` exhausted | committed groups, their slots and metadata | yes |
+/// | a selection that could not be collected | the rows of the groups before the refused one, their metadata and interned response keys | yes |
 /// | §6.4.1 argument errors | earlier checked arguments; the variable's name; the error's own span | the arguments, at the next entry point; the name and span are the error's and stay |
 /// | `poll_resolve` withhold | a coerced argument set | yes, `retire_arguments` at the exit |
 /// | **an answer for an already-abandoned request** | the in-flight entry, still counted against the ceiling | **yes** — it retires like any other answer, and the value is still dropped |
@@ -548,13 +551,12 @@ const DEFAULT_REQUEST_ERROR_LOCATIONS: NonZeroU32 = NonZeroU32::new(64).expect("
 ///
 /// The rule the third knob exists for, and the one a later phase should check itself against
 /// before claiming a resource is bounded. `max_response_slots` bounds positions. It does not bound
-/// **memory**, because the executor's cost is `positions × per-position bookkeeping`, and the
-/// second factor is the *document's*: draft §6.3 merges every selection sharing a response key
-/// into one field, and `{ rows { x x x … } }` gives one position a group of as many selections as
-/// the query cares to write. Each is bounded on its own — the driver's list length by the position
-/// ceiling, the query's duplicate selections by the document's size — and **neither bound reaches
-/// their product**, so a list of `N` elements over a group of `G` selections costs `N × G` while
-/// consuming `N` of the position budget.
+/// what a position **stands for**, and that is the *document's*: draft §6.3 merges every selection
+/// sharing a response key into one field, and `{ rows { x x x … } }` gives one position a group of
+/// as many selections as the query cares to write. Each is bounded on its own — the driver's list
+/// length by the position ceiling, the query's duplicate selections by the document's size — and
+/// **neither bound reaches their product**, so a list of `N` elements over a group of `G`
+/// selections stands for `N × G` of them while consuming `N` of the position budget.
 ///
 /// The shape recurs wherever a *driver* quantity multiplies a *query* quantity, which is exactly
 /// what draft §6.2.3's per-event collection and draft §6.2.2's mutation path both do. The remedy is
@@ -600,13 +602,13 @@ const DEFAULT_REQUEST_ERROR_LOCATIONS: NonZeroU32 = NonZeroU32::new(64).expect("
 /// deliberate — see `Executor::release_serial` — and it is what keeps the answer two counters
 /// instead of a walk.
 ///
-/// Sharing the group between the elements of one list was considered and is **not** a substitute.
-/// The collection is not identical per element: `applies` resolves a fragment's type condition
-/// against the element's own concrete type, so an abstract element type collects different fields
-/// per element, and `@skip`/`@include` are re-read through
-/// [`Values::variable`](super::Values::variable), which takes `&mut self` and may legitimately
-/// answer differently per position. An attacker picks the varying case, so sharing removes waste in
-/// the common case and bounds nothing in the adversarial one.
+/// The objects of a list do share the group: a selection is collected once for each concrete type
+/// and stored once, and every object of that type is made from it. That is **not** a substitute for
+/// the ceiling, since how many types there are is the driver's. So the group is counted for every
+/// object that has the field, whether or not it was stored for it.
+///
+/// An element of a list counts nothing of its own. The group was counted for the list's field, and
+/// an error at any element lists all of it again.
 ///
 /// # Why the second knob is not the first one spelled differently
 ///
@@ -627,9 +629,9 @@ const DEFAULT_REQUEST_ERROR_LOCATIONS: NonZeroU32 = NonZeroU32::new(64).expect("
 /// runs on an explicit stack, so descending spends heap the visit budget already counts instead of
 /// native frames nothing counted.
 ///
-/// It is enforced inside the one function that creates a position, so a phase that adds a new way
-/// to create one inherits the bound rather than having to remember it — the design's standing rule
-/// that a wrong answer should be unrepresentable rather than guarded at each call.
+/// It is enforced where the room is asked for and not where a position is written. An element of a
+/// list asks for its own, in `push_child`. The fields of an object are asked for together, by
+/// `collect_site` or by `admit`, and `place` makes them out of what those two answer.
 ///
 /// # Why every ceiling is a [`NonZeroU32`]
 ///
@@ -846,8 +848,9 @@ impl Limits {
   /// times. A rollback returns only the truncated slots that were not detached; once an operation
   /// has given back more than `max_response_slots` net positions, further lists and object
   /// expansions are refused on entry with the same `ResponseSlots` budget error, so no more than
-  /// about three times this many positions are built. Once more than a whole ceiling has been
-  /// given back, a later sibling may be refused even though it would fit.
+  /// about three times this many positions are built. The fields of an object that were collected
+  /// before one was refused count as given back too. Once more than a whole ceiling has been given
+  /// back, a later sibling may be refused even though it would fit.
   ///
   /// Before any element of a list whose length is known beforehand (driver lists and unfiltered
   /// introspection lists) is inspected or completed, the list's length is checked against the
@@ -870,9 +873,10 @@ impl Limits {
   ///
   /// | site | what bounds it |
   /// |---|---|
-  /// | the slot index in `push_child` and detached path-node index in `restore` | this ceiling (`live + detached <= max_response_slots`) |
+  /// | the slot indices in `push_child` and `place`, and the detached path-node index in `restore` | this ceiling (`live + detached <= max_response_slots`) |
+  /// | the number of a site and of a collected selection in the plan | this ceiling: there are no more of either than positions |
   /// | a list element's `Key::Index` | this ceiling, via a `try_from` on the same decision |
-  /// | the two metadata range starts in `expand` | [`max_response_metadata`](Limits::max_response_metadata), via a `try_from` on the same decision |
+  /// | the two metadata range starts in `collect_site` | [`max_response_metadata`](Limits::max_response_metadata): neither table is longer than the count which the line before found to be below it |
   /// | the in-flight slab index | [`max_in_flight`](Limits::max_in_flight) |
   /// | `fail_at`'s location index | [`max_response_metadata`](Limits::max_response_metadata), which `fail_at` now charges, plus at most one for the root's fallback — and `try_from`-checked besides |
   /// | the interner's arena offset, entry length and id | [`max_interned_bytes`](Limits::max_interned_bytes), and each `try_from`-checked independently of it |
@@ -891,10 +895,14 @@ impl Limits {
   ///
   /// Draft §6.3 collects every selection sharing a response key into one field, and the group has
   /// to survive until that field's value comes back so draft §6.4's `MergeSelectionSets` can read
-  /// it. Each collected selection occurrence records **two** entries — one in `merged` and one
-  /// location span in `locations` — and per-error argument or selection spans draw from the same
-  /// combined allowance (see the ceiling table on [`Limits`]). A query with `N` merged selection
-  /// occurrences therefore requires at least `2 * N` metadata entries.
+  /// it. Each collected selection occurrence counts for **two** entries — the merged field and its
+  /// location span — and per-error argument or selection spans draw from the same combined
+  /// allowance (see the ceiling table on [`Limits`]). A query with `N` merged selection occurrences
+  /// therefore requires at least `2 * N` metadata entries.
+  ///
+  /// An occurrence counts anew for each object that has the field: a list of a thousand objects has
+  /// one record of it, and counts it a thousand times. An element of a list counts nothing of its
+  /// own, though an error at one lists the occurrences of the list's field.
   ///
   /// Reaching it is the same field error as reaching the position ceiling
   /// ([`Kind::ExecutorBudget`](super::Kind::ExecutorBudget)) and for the same reasons: it is raised
@@ -1007,9 +1015,16 @@ impl Limits {
   /// now runs on an explicit stack, which turns depth into heap that this budget already bounds, so
   /// there is no depth knob to get wrong per deployment.
   ///
-  /// Per operation rather than per call, because `collect_fields` runs once per object position: a
+  /// Per operation rather than per call, because every object position has a selection to collect: a
   /// per-call budget would leave the total at `positions × budget`, and positions are the driver's.
   /// Counting down across the operation means no driver answer multiplies collection work.
+  ///
+  /// A selection that was collected for one object of a type serves the next ones, and each of them
+  /// is charged what collecting it again would take: a unit for each selection, and for each name
+  /// the bytes and the one entry it is found at. That is the least it can take, since a name can
+  /// stand behind others in its bucket. So an operation that fits this ceiling fits it however much
+  /// of the work was shared. One that does not can be refused at another field, where an earlier
+  /// object was let through for less.
   ///
   /// Per operation also means *every* operation. An executor reused for a second run of the same
   /// document re-pays the fragment index pass it built the first time, even though the table is
@@ -1279,24 +1294,28 @@ impl Limits {
   }
 }
 
-/// Everything one `expand` call can grow, as it stood before the call.
+/// How far everything reached that an object's fields or a list's elements add to, before they came.
 ///
 /// # Why an expansion has to be all-or-nothing
 ///
-/// `expand` commits a group at a time, and a later group can be refused after earlier ones are
-/// already in. The parent is then nulled — so those children never reach the response — but their
-/// **charges** used to stay: metadata entries no slot points at, positions nothing reads, arena
-/// bytes no key needs. The next sibling then met a smaller budget than it was owed and could be
-/// refused when it fitted. That is not a denial and not a degradation; it is a *wrong response* to a
-/// valid query, and the one outcome no ceiling is allowed to cause.
+/// A selection is collected a group at a time, and a later group can be refused after earlier ones
+/// are already written down; a list is built an element at a time, and a later element can be
+/// refused after earlier ones stand. The position is then nulled — so none of it reaches the
+/// response — but the **charges** would stay: metadata entries no position answers for, positions
+/// nothing reads, arena bytes no key needs. The next sibling would meet a smaller budget than it is
+/// owed and could be refused when it fitted. That is not a denial and not a degradation; it is a
+/// *wrong response* to a valid query, and the one outcome no ceiling is allowed to cause.
+///
+/// The rows of the [`Plan`](plan::Plan) go back with the rest, because a row names its response key
+/// by an id of the interner, which is one of the tables that are cut.
 ///
 /// # What makes this list complete, rather than merely current
 ///
 /// Not an inventory of the executor's fields — that would be a list to keep up to date, which is
 /// the failure this program keeps meeting. It is closed against the *defect*: the only harm a
-/// leaked charge can do is spend a ceiling, every ceiling reads the length of a table below, and a
-/// table no ceiling reads cannot cause it. So the set to restore is exactly "the tables a budget
-/// measures", and that set is enumerated by [`Limits`] rather than by memory.
+/// leaked charge can do is spend a ceiling, and every ceiling reads the length of a table below or
+/// the count kept for it. So the set to restore is exactly "what a budget measures", with what
+/// points into it, and that set is enumerated by [`Limits`] rather than by memory.
 ///
 /// [`Limits::max_selection_visits`] is the deliberate exception, and the reason states the rule.
 /// It counts *work already done*, not storage still held. A refused walk really did walk, and
@@ -1306,9 +1325,10 @@ impl Limits {
 struct Mark {
   slots: usize,
   detached_slots: usize,
-  meta: usize,
-  merged: usize,
+  plan: PlanMark,
   locations: usize,
+  /// [`ExecState::metadata`].
+  metadata: u64,
   interner: InternerMark,
   /// Error rows recorded before this branch began.
   ///
@@ -1346,10 +1366,10 @@ struct Mark {
 /// while the sentence next to it claimed the whole class.
 ///
 /// So the fields are the ceilings, one each, and each is the quantity that ceiling's own check
-/// compares against rather than a count kept alongside it: `slots.len() + detached_slots.len()` is
-/// what `push_child` tests, `merged.len() + locations.len()` is what `metadata_room` tests, and
-/// the arena's length is what `Interner::intern` tests. Reading the check's own input is what
-/// keeps this from drifting into a second accounting that agrees with itself.
+/// compares against rather than a second count of it: `slots.len() + detached_slots.len()` is
+/// what `used_slots` answers, `metadata` is what `metadata_room` tests, and the arena's length is
+/// what `Interner::intern` tests. Reading the check's own input is what keeps this from drifting
+/// into a second accounting that agrees with itself.
 ///
 /// [`Limits::max_in_flight`] is absent and that is not an omission: it bounds requests outstanding
 /// at an instant rather than a population that accumulates, so there is no total for two operations
@@ -1366,7 +1386,7 @@ struct Charges {
   /// Positions, against [`Limits::max_response_slots`].
   slots: usize,
   /// Merged selections and location spans together, against [`Limits::max_response_metadata`].
-  metadata: usize,
+  metadata: u64,
   /// Arena bytes, against [`Limits::max_interned_bytes`].
   interned: usize,
 }
@@ -1400,10 +1420,8 @@ struct Retained {
   /// Detached error path nodes kept across rollbacks. Charged together with `slots` against
   /// [`Limits::max_response_slots`].
   detached_slots: usize,
-  /// One per position, parallel to `slots`.
-  meta: usize,
-  /// Merged selections. Bounded by [`Limits::max_response_metadata`].
-  merged: usize,
+  /// The rows of what was collected. See [`Limits`]'s census for what bounds each table of them.
+  plan: plan::PlanCapacity,
   /// Location spans. Bounded by [`Limits::max_response_metadata`].
   locations: usize,
   /// The interner's arena, table and chain, in entries and bytes. Bounded by
@@ -1418,9 +1436,6 @@ struct Retained {
   inflight: usize,
   /// Draft §6.3's five staging buffers, each with its own bound. See `collect::ScratchCapacity`.
   scratch: crate::collect::ScratchCapacity,
-  /// The sub-selection sets one `MergeSelectionSets` concatenates. Bounded by
-  /// [`Limits::max_response_metadata`].
-  scratch_sets: usize,
   /// Draft §6.4.1's coerced arguments. **The one buffer no ceiling bounds** — see [`Limits`]'s
   /// census for the schema-derived bound that does.
   scratch_args: usize,
@@ -1430,25 +1445,6 @@ struct Retained {
   arg_prefix: usize,
   /// The fragment index. Bounded by the document, and its pass is charged.
   fragments: usize,
-}
-
-/// Which of [`Limits`]'s ceilings `expand` ran into.
-///
-/// Carried out of the loop rather than reported inside it, because recording a failure borrows the
-/// whole executor while the scratch vectors are still moved out of it.
-///
-/// Several variants and one [`Kind`](super::Kind): a driver branching on the outcome only needs to
-/// know that a ceiling was reached, and the remedy is the same in every case, but the *messages*
-/// have to name the right knob — one message would be wrong most of the time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Exhausted {
-  /// [`max_response_slots`](Limits::max_response_slots) has no room for the position.
-  Positions,
-  /// [`max_response_metadata`](Limits::max_response_metadata) has no room for the group.
-  Selections,
-  /// A `__typename` answer could not be interned. Which ceiling refused, and the number that
-  /// belongs to it, travel together — see [`Unstored`].
-  Unstored(Unstored),
 }
 
 /// What draft §6.4.1 did at one position.
@@ -1886,40 +1882,6 @@ impl<V> fmt::Display for UnattachedExtensions<V> {
 }
 
 impl<V> core::error::Error for UnattachedExtensions<V> {}
-
-/// What a slot needs from the document, kept out of [`Slot`] so the response types stay free of
-/// the source type `S`.
-struct Meta<'h, S: 'h, St: Store<'h>> {
-  /// The field draft §6.4 takes the name and arguments from — `fields[0]` of the group. `None`
-  /// only for the root, which has no field.
-  field: Option<St::Stored<Field<S>>>,
-  /// The whole group, as a run of the executor's flat `merged` vector. Draft §6.4's
-  /// `MergeSelectionSets` reads it when the value comes back.
-  merged: FlatRun,
-  /// The same group's spans, as a run of the executor's flat `locations` vector — draft §7.1.2's
-  /// `locations` for any error raised at this position.
-  ///
-  /// A second run rather than a reuse of `merged`, because [`Row`] must be readable from
-  /// [`Error`](super::Error), which is deliberately not generic over the source type `S` and so
-  /// cannot hold a `Field<S>`. The two vectors carry the same group in the same order but are
-  /// **not** indexed alike: `fail_at` appends a lone span for the errors draft §6.4.1 points at an
-  /// argument rather than at the field, so `locations` also holds entries `merged` has no member
-  /// for.
-  locations: FlatRun,
-  /// The object type the field was selected on, for a `Type.field` message.
-  parent_type: TypeId,
-  /// The field's row in the schema, or [`NO_ROW`] for the root, which has no field.
-  field_row: FieldRow,
-}
-
-/// The row the root holds, which no field has: [`Schema::field_at`] answers `None` for it.
-const NO_ROW: FieldRow = FieldRow::new(NONE);
-
-// One for each position of a response, so its size is bounded for each way to keep a reference.
-#[cfg(target_pointer_width = "64")]
-const _: () = assert!(size_of::<Meta<'static, &str, crate::hold::Ref<'static>>>() <= 32);
-#[cfg(all(target_pointer_width = "64", target_has_atomic = "ptr"))]
-const _: () = assert!(size_of::<Meta<'static, &str, crate::hold::Ptr>>() <= 40);
 
 /// Draft §6.2.3.2's two source-stream endings that an already-accepted event's execution result is
 /// queued in front of.
@@ -2373,11 +2335,15 @@ where
     let parent = state.slots[slot as usize].parent;
     state.child_departed(parent, true);
 
-    let meta = &state.meta[slot as usize];
-    let FlatRun { start, len } = meta.merged;
-    debug_assert!(len > 0, "only the root has no field, and it is never ready");
+    let site = state.slots[slot as usize].site;
+    let row = state.plan.site(site);
+    let merged = &state.plan.merged[row.merged.range()];
+    debug_assert!(
+      !merged.is_empty(),
+      "only the root has no field, and it is never ready"
+    );
     let parent_value = match &state.slots[parent as usize].state {
-      State::Object(PendingObject { value, .. }) => value,
+      State::Object { value, .. } => value,
       // Enumerated rather than a `_`, and that is a decision. A wildcard here would have absorbed
       // `Expanded` silently and handed the driver a `parent_value` from a different object; the
       // compiler naming every variant is what makes a future one impossible to mishandle by
@@ -2414,11 +2380,12 @@ where
       state.interner.names(),
       state.interner.spans(),
       slot,
-      &state.merged[start as usize..(start + len) as usize],
-      meta.field_row,
-      meta.parent_type,
+      site,
+      merged,
+      row.row,
+      row.parent,
       parent_value,
-      state.slots[slot as usize].ty,
+      row.ty,
       &state.scratch_args,
       TOKEN,
     ))
@@ -2466,7 +2433,7 @@ where
     if state.discarded(slot) {
       return;
     }
-    let ty = state.slots[slot as usize].ty;
+    let ty = state.site(slot).ty;
     state.complete(holder, ctx, slot, ty, value);
   }
 
@@ -2865,9 +2832,8 @@ where
   ///
   /// The shared borrow is also what keeps the lend honest. The arguments this lends are the ones
   /// [`start`](Executor::start) coerced — §6.2.3.1 puts `CoerceArgumentValues` inside
-  /// `CreateSourceEventStream`, and [`Values::variable`](super::Values::variable) takes `&mut V`
-  /// and may legitimately answer differently per call, so coercing a second time here could deliver
-  /// a value step 8 never checked. Being `&self`, this cannot re-coerce and does not have to: the
+  /// `CreateSourceEventStream` — so what is delivered is what step 8 checked. Being `&self`, this
+  /// cannot ask [`Values::variable`](super::Values::variable) again and does not have to: the
   /// values are still where step 8 left them, and `on_entry` does not retire them while the stream
   /// is `Creating` for exactly that reason.
   #[inline]
@@ -2884,12 +2850,12 @@ where
     if source == NONE {
       return None;
     }
-    let meta = &state.meta[source as usize];
-    let FlatRun { start, len } = meta.merged;
-    let field = meta
-      .field
+    let site = state.site(source);
+    let merged = &state.plan.merged[site.merged.range()];
+    let &field = merged
+      .first()
       .expect("draft §6.2.3.1's source field is a collected field and has a node");
-    let State::Object(PendingObject { value, .. }) = &state.slots[0].state else {
+    let State::Object { value, .. } = &state.slots[0].state else {
       // Enumerated by its opposite for the reason the offer path enumerates every variant: the root
       // holds the `initialValue` for as long as `Creating` lasts, because `expand` enqueued exactly
       // one child and nothing has departed. `create_source_event_stream` asserts it on the way in.
@@ -2899,11 +2865,11 @@ where
       holder.lend(TOKEN),
       H::get(holder.schema(TOKEN), TOKEN),
       field,
-      &state.merged[start as usize..(start + len) as usize],
-      meta.field_row,
-      meta.parent_type,
+      merged,
+      site.row,
+      site.parent,
       value,
-      state.slots[source as usize].ty,
+      site.ty,
       &state.scratch_args,
       TOKEN,
     ))
@@ -3329,7 +3295,7 @@ where
     Charges {
       visits: state.visits.spent(),
       slots: state.slots.len() + state.detached_slots.len(),
-      metadata: state.merged.len() + state.locations.len(),
+      metadata: state.metadata,
       interned: state.interner.names().len(),
     }
   }
@@ -3346,15 +3312,13 @@ where
     Retained {
       slots: state.slots.capacity(),
       detached_slots: state.detached_slots.capacity(),
-      meta: state.meta.capacity(),
-      merged: state.merged.capacity(),
+      plan: state.plan.capacity(),
       locations: state.locations.capacity(),
       interner: state.interner.capacity(),
       errors: state.errors.capacity(),
       error_extensions: state.error_extensions.capacity(),
       inflight: state.inflight.capacity(),
       scratch: state.scratch.capacities(),
-      scratch_sets: state.scratch_sets.capacity(),
       scratch_args: state.scratch_args.capacity(),
       arg_prefix: state.arg_prefix.capacity(),
       fragments: state.fragments.reserved(),
@@ -3583,7 +3547,7 @@ where
     ctx: &mut V,
     set: <H::Store as Store<'h>>::Stored<SelectionSet<S>>,
     root: TypeId,
-    collected: usize,
+    collected: u32,
   ) -> Result<(), StartError>
   where
     'h: 'r,
@@ -3630,7 +3594,7 @@ where
   }
 
   /// Draft §6.2.3.1 steps 5 to 7: the position of the one source field, or why there is not one.
-  fn one_source_field(&self, collected: usize) -> Result<u32, StartError> {
+  fn one_source_field(&self, collected: u32) -> Result<u32, StartError> {
     // A refused collection has no `collectedFieldsMap` to count at all, so it is answered before
     // the count rather than through it. `expand` records its refusal as a field error at the root
     // and §6.4.4 discards it, which is the flag read here.
@@ -3642,7 +3606,7 @@ where
     }
     let source = self.slots[0].first_child;
     // Two shapes reach this with one collected entry and no field to resolve: the schema does not
-    // define the field, so `expand` created no position for it; and draft §4.4's `__typename`,
+    // define the field, so no position was created for it; and draft §4.4's `__typename`,
     // which the executor answers itself and never enqueues. §5.2.3.1 rules the second one out by
     // name — the single entry "must not be an introspection field".
     if source == NONE || !matches!(self.slots[source as usize].state, State::Ready) {
@@ -3669,7 +3633,7 @@ where
     root_type: TypeId,
     set: H::Out<'r, SelectionSet<S>>,
     value: V::Value,
-  ) -> usize
+  ) -> u32
   where
     'h: 'r,
   {
@@ -3679,27 +3643,32 @@ where
     self.slots.push(Slot::new(
       NONE,
       // Draft §7.1.2's path of the root is the empty one, so its depth is zero and every depth
-      // under it is counted from here — see `push_child`, the only other place the number is set.
+      // under it is counted from here — see `push_child`.
       0,
       Key::Root,
-      root_ty,
-      State::Object(PendingObject {
+      FieldSite::ROOT,
+      false,
+      State::Object {
         value,
-        ty: root_type,
-        // `expand` writes the real count on its way out, and does so for the root through the very
-        // same path it uses for every other object — which is why the root needed no special case.
+        // `place` writes the real count, as it does for every other object.
         pending: 0,
-      }),
+      },
     ));
-    self.meta.push(Meta {
-      field: None,
-      merged: FlatRun { start: 0, len: 0 },
-      locations: FlatRun { start: 0, len: 0 },
-      parent_type: root_type,
-      field_row: NO_ROW,
-    });
+    self.plan.push_site(Site::root(root_ty));
 
-    let entries = self.expand_set(holder, schema, ctx, 0, set);
+    let mark = self.mark(0);
+    let collected = self.collect_site(holder, schema, ctx, FieldSite::ROOT, root_type, Some(set));
+    let entries = match collected {
+      Ok(collected) => {
+        self.place(0, collected, Entity::Schema);
+        self.plan.collected(collected).entries
+      }
+      // No `collectedFieldsMap` to count: the root's discard flag answers for it, and first.
+      Err(fault) => {
+        self.fail_collection(0, mark, fault);
+        0
+      }
+    };
     // Draft §4's `__schema` and `__type` are answered here, whole, when the root is the query root
     // type — so a root selection that is nothing else is complete before `start` returns, with
     // nothing on the ready chain, exactly as a `__typename`-only one is.
@@ -3931,255 +3900,324 @@ where
       base
     };
 
-    self.slots[slot as usize].state = State::Object(PendingObject {
-      value,
-      ty: object,
-      pending: 0,
-    });
+    self.slots[slot as usize].state = State::Object { value, pending: 0 };
 
-    // `MergeSelectionSets`: every field that shared this response key contributes its
-    // sub-selections, and §6.3 collects over the concatenation.
-    let meta = &self.meta[slot as usize];
-    let run = meta.merged;
-    // Draft §6.2.3.1 step 5's entry count is the only reader of this, and only for the *root*
-    // expansion of a subscription. Below the root nothing counts entries.
-    let _ = if run.len == 1
-      && let Some(first) = meta.field
-    {
-      let field = holder.load(first, TOKEN);
-      match H::project_opt(field, |field| field.selection_set(), TOKEN) {
-        Some(set) => self.expand_set(holder, schema, ctx, slot, set),
-        None => {
-          self.settle_pending(slot, 0);
-          0
-        }
-      }
-    } else {
-      self.expand_merged(holder, schema, ctx, slot, run)
-    };
+    self.expand(holder, schema, ctx, slot, object, Entity::Schema);
     // An object of the query root type answers draft §4's `__schema` and `__type` wherever it
     // stands, which is draft §4.4's placement of them — and before this answer returns.
     self.introspect(holder, ctx, slot, object);
   }
 
+  /// Gives the object at `slot` its fields: draft §6.4.3's `MergeSelectionSets` and draft §6.3 over
+  /// what they come to.
+  ///
+  /// What was collected for another object of this site and type is made use of again, where there
+  /// is room for all of it. Where there is not, the selection is collected anew, which meets the
+  /// same ceiling at the field that does not fit and raises its error there: a use is charged no
+  /// more than collecting is, so what a use has no room for a collection has none for either.
+  ///
+  /// `object_type` is the object's concrete type. `of` is what its draft §4 meta fields are answered
+  /// from: a meta object's own entity, and the schema for `__schema` and `__type` on any other.
   #[inline]
-  fn expand_target(&self, slot: u32) -> Option<(TypeId, Option<Entity>)> {
-    // A draft §4 meta object's type is its position's own — every meta type is an object, so there
-    // is no abstract type to resolve — and the entity it stands for is what its fields are answered
-    // from.
-    match &self.slots[slot as usize].state {
-      State::Object(PendingObject { ty, .. }) => Some((*ty, None)),
-      State::MetaObject(entity) => Some((self.slots[slot as usize].ty.base_id(), Some(*entity))),
-      // Enumerated for the reason the offer path is. `Expanded` cannot appear because a slot
-      // expands once; the rest are the not-an-object cases.
-      State::Expanded
-      | State::Ready
-      | State::InFlight
-      | State::Null
-      | State::Leaf(_)
-      | State::TypeName(_)
-      | State::List
-      | State::MetaField(_)
-      | State::MetaLeaf(_) => None,
-    }
-  }
-
-  #[inline]
-  fn metadata_allowance(&self) -> Allowance {
-    // The committed half of the population, so collection charges what is left of the same
-    // ceiling `expand` and `fail_at` charge.
-    Allowance::new(
-      u64::from(self.limits.max_response_metadata.get())
-        .saturating_sub(self.merged.len() as u64 + self.locations.len() as u64),
-      self.limits.max_response_metadata.get(),
-    )
-  }
-
-  #[inline]
-  fn begin_expand(&mut self, slot: u32) -> Option<(TypeId, Option<Entity>)> {
-    let target = self.expand_target(slot)?;
+  fn expand<'r>(
+    &mut self,
+    holder: &'r H,
+    schema: &'r Schema,
+    ctx: &mut V,
+    slot: u32,
+    object_type: TypeId,
+    of: Entity,
+  ) where
+    'h: 'r,
+  {
     if self.refuse_if_rollback_exhausted(slot) {
-      return None;
+      return;
     }
-    Some(target)
-  }
-
-  /// Draft §6.3 over one already-loaded selection set, without staging through `scratch_sets`.
-  #[inline]
-  fn expand_set<'r>(
-    &mut self,
-    holder: &'r H,
-    schema: &'r Schema,
-    ctx: &mut V,
-    slot: u32,
-    set: H::Out<'r, SelectionSet<S>>,
-  ) -> usize
-  where
-    'h: 'r,
-  {
-    let Some((object_type, meta_object)) = self.begin_expand(slot) else {
-      return 0;
+    let site = self.slots[slot as usize].site;
+    let collected = match self.plan.find(site, object_type) {
+      Some(collected) if self.admit(collected) => collected,
+      _ => {
+        let mark = self.mark(slot);
+        match self.collect_site(holder, schema, ctx, site, object_type, None) {
+          Ok(collected) => collected,
+          Err(fault) => return self.fail_collection(slot, mark, fault),
+        }
+      }
     };
-    let mark = self.mark(slot);
-    let allowance = self.metadata_allowance();
-    let collected = collect_set(
-      holder,
-      schema,
-      &mut self.fragments,
-      object_type,
-      set,
-      ctx,
-      &mut self.interner,
-      &mut self.scratch,
-      &mut self.visits,
-      allowance,
-    );
-    if let Err(fault) = collected {
-      self.fail_collection(slot, mark, fault);
-      return 0;
-    }
-    let (entries, enqueued, exhausted) =
-      self.commit_groups(holder, schema, slot, object_type, meta_object);
-    if let Some((which, location)) = exhausted {
-      self.fail_expand(slot, mark, which, location);
-    } else {
-      self.settle_pending(slot, enqueued);
-    }
-    entries
+    self.place(slot, collected, of);
   }
 
-  /// Draft §6.3 directly over the sub-selection sets of a merged field group.
+  /// Charges one more use of `collected`, answering whether there was room for all of it.
+  ///
+  /// The three ceilings are asked before the first position is made, so a refusal has nothing to
+  /// take back and spends nothing. Its response keys are in the arena already, so that ceiling has
+  /// nothing to say.
   #[inline]
-  fn expand_merged<'r>(
-    &mut self,
-    holder: &'r H,
-    schema: &'r Schema,
-    ctx: &mut V,
-    slot: u32,
-    run: FlatRun,
-  ) -> usize
-  where
-    'h: 'r,
-  {
-    let Some((object_type, meta_object)) = self.begin_expand(slot) else {
-      return 0;
-    };
-    if run.len == 0 {
-      self.settle_pending(slot, 0);
-      return 0;
+  fn admit(&mut self, collected: u32) -> bool {
+    let &Collected {
+      fields,
+      price,
+      metadata,
+      ..
+    } = self.plan.collected(collected);
+    let metadata = u64::from(metadata);
+    let room = u64::from(fields.len) <= self.remaining_slots() && self.metadata_room(metadata);
+    if !room || !self.visits.take(price) {
+      return false;
     }
-    let mark = self.mark(slot);
-    let allowance = self.metadata_allowance();
-    let merged = &self.merged[run.start as usize..(run.start + run.len) as usize];
-    let collected = collect_merged(
-      holder,
-      schema,
-      &mut self.fragments,
-      object_type,
-      merged,
-      ctx,
-      &mut self.interner,
-      &mut self.scratch,
-      &mut self.visits,
-      allowance,
-    );
-    if let Err(fault) = collected {
-      self.fail_collection(slot, mark, fault);
-      return 0;
-    }
-    let (entries, enqueued, exhausted) =
-      self.commit_groups(holder, schema, slot, object_type, meta_object);
-    if let Some((which, location)) = exhausted {
-      self.fail_expand(slot, mark, which, location);
-    } else {
-      self.settle_pending(slot, enqueued);
-    }
-    entries
+    self.metadata += metadata;
+    true
   }
 
-  /// Draft §6.3 over `self.scratch_sets`, creating one ready slot per response key, and returning
-  /// how many entries the collection produced.
+  /// Draft §6.3 at `site` for the objects of `object_type`, written down as rows of the plan.
   ///
-  /// A `@skip`/`@include` condition that could not be read is a field error *here*, at the object
-  /// whose selection set was being collected — which for the root selection set is the root, whose
-  /// path is empty and whose null is the whole of `data`. That is the position the condition
-  /// belongs to: the guarded field has no slot yet, and one selection's unreadable guard says
-  /// nothing about its siblings' values, only that this object cannot be assembled.
+  /// It makes no position: it answers what every object of that site and type is made from, and
+  /// [`place`](Self::place) makes one of them. What it charges is that object's share — the visits,
+  /// the metadata entries, and room for the positions that come of it — so the two are one use, and
+  /// [`admit`](Self::admit) charges each later one.
   ///
-  /// # The return value is `collectedFieldsMap`'s size, and only one caller has a use for it
+  /// `root_set` is the operation's selection set, for the root, which has no field to take one from.
   ///
-  /// Draft §6.2.3.1 step 5 counts *entries*, and entries and positions are different numbers: a
-  /// group whose field the schema does not define is skipped without a position being created, and
-  /// draft §4.4's `__typename` becomes a position that is never enqueued — as does every draft §4
-  /// meta field, which the caller's `introspect` answers instead. Every other caller
-  /// discards this, which is deliberate — a `#[must_use]` here would be asserting that the count
-  /// matters to §6.4.3's completion path, and it does not.
+  /// On an error the caller takes back what was written by [`restore`](Self::restore), and raises it
+  /// at the object: a field that could not be collected has no position to hang a path on, and
+  /// the object is the position that could not be assembled. That holds for a `@skip`/`@include`
+  /// condition that could not be read as well. For the operation's selection set the object is the
+  /// root, whose path is empty and whose null is the whole of `data`.
   ///
-  /// It is the count *before* any refusal, because that is what step 5 asks about: the map
-  /// `CollectFields` produced, not the part of it this expansion managed to commit. A refused
-  /// expansion is answered by the root's discard flag instead, which is a different question with
-  /// a different remedy.
+  /// Out of line on purpose: with a copy in each caller a whole request takes more instructions, up
+  /// to four in a hundred, though the first object of a list takes fewer.
   #[inline(never)]
-  fn expand<'r>(&mut self, holder: &'r H, schema: &'r Schema, ctx: &mut V, slot: u32) -> usize
+  fn collect_site<'r>(
+    &mut self,
+    holder: &'r H,
+    schema: &'r Schema,
+    ctx: &mut V,
+    site: FieldSite,
+    object_type: TypeId,
+    root_set: Option<H::Out<'r, SelectionSet<S>>>,
+  ) -> Result<u32, Fault<'r>>
   where
     'h: 'r,
   {
-    let Some((object_type, meta_object)) = self.begin_expand(slot) else {
-      self.scratch_sets.clear();
-      return 0;
+    let Site {
+      row: field,
+      parent,
+      class,
+      merged,
+      ..
+    } = *self.plan.site(site);
+    let budget = |limit| FieldBudget {
+      parent,
+      field,
+      limit,
     };
-    if self.scratch_sets.is_empty() {
-      // An exit that leaves the slot live, so it settles the count like every other. Nothing was
-      // enqueued, so the value's reader set is empty the moment this returns and the object expires
-      // here rather than at the next `start`.
-      self.settle_pending(slot, 0);
-      return 0;
-    }
-    // Taken before the collection, because the collection interns too: a response key belonging to
-    // a field that never becomes a position must not be left spending a later sibling's arena.
-    let mark = self.mark(slot);
-    // `collect_fields` borrows the scratch; move it out so the borrow checker can see the fields
-    // are disjoint, and put it back afterwards.
-    let mut sets = core::mem::take(&mut self.scratch_sets);
-    let mut scratch = core::mem::take(&mut self.scratch);
-    let allowance = self.metadata_allowance();
-    let collected = collect_fields(
+    let max_metadata = self.limits.max_response_metadata.get();
+    let max_slots = self.limits.max_response_slots.get();
+    // `MergeSelectionSets`: every field that shared this response key contributes its
+    // sub-selections, and §6.3 collects over the concatenation.
+    let merged = self.plan.merged[merged.range()].iter();
+    let sets = root_set.map(Ok).into_iter().chain(merged.map(|&field| {
+      let field = holder.load(field, TOKEN);
+      let set = H::project_opt(field, |field| field.selection_set(), TOKEN);
+      set.ok_or_else(|| *H::get(field, TOKEN).span())
+    }));
+    let before = self.visits.repeatable();
+    collect_fields(
       holder,
       schema,
       &mut self.fragments,
       object_type,
-      &sets,
+      sets,
       ctx,
       &mut self.interner,
-      &mut scratch,
+      &mut self.scratch,
       &mut self.visits,
-      allowance,
-    );
-    sets.clear();
-    self.scratch_sets = sets;
-    self.scratch = scratch;
-    if let Err(fault) = collected {
-      // The scratch goes back before the failure is recorded, because recording it borrows the
-      // whole executor.
-      self.fail_collection(slot, mark, fault);
-      // Zero, because a refused collection produced no `collectedFieldsMap` at all. Draft §6.2.3.1
-      // does not read this number on that path — the root's discard flag answers first, and with a
-      // different refusal — so this is the truthful value rather than a load-bearing one.
-      return 0;
+      // The committed half of the population, so collection charges what is left of the same
+      // ceiling this function and `fail_at` charge.
+      Allowance::new(
+        u64::from(max_metadata).saturating_sub(self.metadata),
+        max_metadata,
+      ),
+    )?;
+
+    let entries = self.scratch.groups().len();
+    let first_site = self.plan.site_count();
+    let room = self.remaining_slots();
+    let mut offered = 0u32;
+    let mut metadata = 0u32;
+    for group_index in 0..entries {
+      let group = self.scratch.groups()[group_index];
+      let refused = |raw| Fault {
+        raw,
+        location: group.first,
+        name: None,
+      };
+      let first = self.scratch.fields[group.start as usize].field;
+      let name = if group.aliased {
+        name_bytes(H::get(holder.load(first, TOKEN), TOKEN))
+      } else {
+        self.interner.get(group.key).as_bytes()
+      };
+      debug_assert_eq!(
+        group.first,
+        *H::get(holder.load(first, TOKEN), TOKEN).span()
+      );
+      // The probe hashes the field's *document* spelling. The response key collection interned is
+      // the **alias** when there is one, so `{ a: <a megabyte of name> }` charges a byte or two at
+      // collection and hashes a megabyte here. Charged before the pass, in the budget that already
+      // prices every other read of a document-chosen name.
+      if !self.visits.take_bytes(name.len()) {
+        return Err(self.visits.budget_fault(group.first));
+      }
+      let Some(sym) = schema.sym(name) else {
+        // Draft 5.3.1 makes a field the type does not define a validation failure, so a validated
+        // document cannot reach this. Omitting the key is the only response that cannot invent one.
+        continue;
+      };
+      let Some((row, definition)) = schema.field_row(object_type, sym) else {
+        continue;
+      };
+      // One ceiling over one population: the merged fields and their spans are counted together,
+      // and every writer of either is charged. Counted apart, `fail_at`'s spans could exhaust the
+      // *merged* ceiling and the message would name merged selections when what filled it was error
+      // locations.
+      //
+      // Defence, not the live path, since `collect_fields` charges this ceiling at its staging
+      // buffer: it admits a selection set only if `2 * fields.len()` fits, and the loop here
+      // charges `2 * group.len` per group, which sums to exactly that — so this cannot fire for a
+      // set that got past collection. It stays because the rule is that *every* writer of a
+      // population charges it, and because the guarantee upstream is an argument rather than a
+      // type.
+      if !self.metadata_room(u64::from(group.len) * 2) {
+        return Err(refused(Raw::SelectionBudget(budget(max_metadata))));
+      }
+      // Neither table is longer than the count that was just found to stay below a `u32` ceiling,
+      // so the narrowings are exact.
+      debug_assert!(self.locations.len() as u64 <= self.metadata);
+      let located = self.locations.len() as u32;
+      let merged = FlatRun {
+        start: self.plan.merged.len() as u32,
+        len: group.len,
+      };
+      self.metadata += u64::from(group.len) * 2;
+      metadata += group.len * 2;
+      self.plan.merged.push(first);
+      self.locations.push(group.first);
+      for index in group.start + 1..group.start + group.len {
+        let field = self.scratch.fields[index as usize].field;
+        self.plan.merged.push(field);
+        self
+          .locations
+          .push(*H::get(holder.load(field, TOKEN), TOKEN).span());
+      }
+      let class = if self.typename == Some(sym) {
+        // Draft §4.4's `__typename` is answered here, and never offered to the driver.
+        // `object_type` is the executor's own conclusion — draft §6.3 has already used it to decide
+        // which fragment type conditions applied — so handing the same question out would let the
+        // answer contradict the selections that answer produced: `... on Cat` fields under a
+        // `"Dog"`, with nothing in the machine able to notice.
+        let name = schema.name(schema.type_def(object_type).name());
+        // A `__typename` whose answer cannot be stored must not become a field with no name or a
+        // name that is somebody else's: the position simply cannot be built.
+        match self.interner.intern(name, &mut self.visits) {
+          Ok(name) => Class::TypeName(name),
+          Err(Unstored::Arena(limit)) => return Err(refused(Raw::NameStorage(limit))),
+          Err(Unstored::Budget(limit)) => return Err(refused(Raw::CollectionBudget(limit))),
+        }
+      } else if class == Class::Meta || self.answers_at_root(object_type, sym) {
+        // `__schema` and `__type` on the query root type, and every field of a draft §4 meta object:
+        // `introspect` answers them from the schema before the call that collected them returns.
+        Class::Meta
+      } else {
+        offered += 1;
+        Class::Offered
+      };
+      if u64::from(self.plan.site_count() - first_site) >= room {
+        return Err(refused(Raw::ResponseBudget(budget(max_slots))));
+      }
+      self.plan.push_site(Site::new(
+        row,
+        object_type,
+        definition.ty(),
+        group.key,
+        class,
+        merged,
+        located,
+      ));
     }
-    let (entries, enqueued, exhausted) =
-      self.commit_groups(holder, schema, slot, object_type, meta_object);
-    if let Some((which, location)) = exhausted {
-      self.fail_expand(slot, mark, which, location);
-    } else {
-      self.settle_pending(slot, enqueued);
+    Ok(self.plan.push_collected(Collected::new(
+      site,
+      object_type,
+      FlatRun {
+        start: first_site,
+        len: self.plan.site_count() - first_site,
+      },
+      // More than a `u32` holds is more than `take` ever admits, which refuses `u32::MAX`.
+      u32::try_from(self.visits.repeatable() - before).unwrap_or(u32::MAX),
+      metadata,
+      offered,
+      entries as u32,
+    )))
+  }
+
+  /// Makes the positions of `collected`'s fields under the object at `slot`: one for each, in
+  /// order, and those that the driver is asked for on the ready chain.
+  ///
+  /// It has nothing to refuse, because `collected` is a use that was charged: by
+  /// [`collect_site`](Self::collect_site) for the object it was collected for, or by
+  /// [`admit`](Self::admit). See [`expand`](Self::expand) for `of`.
+  ///
+  /// With [`push_child`](Self::push_child), which makes one element of a list, this is where every
+  /// position but the root comes from.
+  #[inline]
+  fn place(&mut self, slot: u32, collected: u32, of: Entity) {
+    let &Collected {
+      fields, offered, ..
+    } = self.plan.collected(collected);
+    debug_assert!(u64::from(fields.len) <= self.remaining_slots());
+    debug_assert_eq!(self.slots[slot as usize].first_child, NONE);
+    let first = self.slots.len() as u32;
+    let end = first + fields.len;
+    if first < end {
+      let object = &mut self.slots[slot as usize];
+      object.first_child = first;
+      object.last_child = end - 1;
+      let depth = object.depth + 1;
+      self.max_depth = self.max_depth.max(depth);
+      self.slots.reserve(fields.len as usize);
+      for (at, (id, site)) in self.plan.sites(fields).enumerate() {
+        let index = first + at as u32;
+        let key = Key::Field(site.key);
+        let state = match site.class {
+          Class::Offered => State::Ready,
+          Class::TypeName(name) => State::TypeName(name),
+          Class::Meta => State::MetaField(of),
+        };
+        let mut position = Slot::new(slot, depth, key, id, site.ty.is_non_null(), state);
+        if index + 1 < end {
+          position.next_sibling = index + 1;
+        }
+        self.slots.push(position);
+        if site.class == Class::Offered {
+          // On the ready chain, behind what is there. `NONE` is no slot.
+          match self.slots.get_mut(self.ready_tail as usize) {
+            Some(tail) => tail.next_ready = index,
+            None => self.ready_head = index,
+          }
+          self.ready_tail = index;
+        }
+      }
     }
-    entries
+    self.settle_pending(slot, offered);
   }
 
   #[cold]
   #[inline(never)]
   fn fail_collection(&mut self, slot: u32, mark: Mark, fault: Fault<'_>) {
+    // A field that was written down for nothing counts against the rollback allowance like an
+    // element of a list that is taken back, or a list of objects that do not fit would have as much
+    // of a selection collected for every one of them as the ceiling lets through.
+    self.given_back += self.plan.sites_since(&mark.plan) as u64;
     // No child slot exists yet, but the walk interned as it went, and those names belong to
     // fields that will never be positions. Undoing them is what keeps the next sibling's arena
     // the size it is owed.
@@ -4214,215 +4252,14 @@ where
       }
       (raw, _) => raw,
     };
-    self.fail_at(slot, raw, fault.location);
-  }
-
-  #[inline(always)]
-  fn commit_groups<'r>(
-    &mut self,
-    holder: &'r H,
-    schema: &'r Schema,
-    slot: u32,
-    object_type: TypeId,
-    meta_object: Option<Entity>,
-  ) -> (usize, u32, Option<(Exhausted, SimpleSpan)>)
-  where
-    'h: 'r,
-  {
-    // Draft §6.2.3.1 step 5's `collectedFieldsMap` size, read before the commit loop can refuse
-    // any of it.
-    let entries = self.scratch.groups().len();
-
-    // Counted, not inferred from the group list: a `__typename` child is never enqueued and a
-    // group whose field the schema does not define is skipped, so "groups collected" and "reads
-    // that will happen" are different numbers.
-    let mut enqueued = 0u32;
-    let mut exhausted: Option<(Exhausted, SimpleSpan)> = None;
-    for group_index in 0..entries {
-      let group = self.scratch.groups()[group_index];
-      let first = self.scratch.fields[group.start as usize].field;
-      let first_name = if group.aliased {
-        name_bytes(H::get(holder.load(first, TOKEN), TOKEN))
-      } else {
-        self.interner.get(group.key).as_bytes()
-      };
-      debug_assert_eq!(
-        group.first,
-        *H::get(holder.load(first, TOKEN), TOKEN).span()
-      );
-      // The probe hashes the field's *document* spelling, and this runs once per object position.
-      // The response key collection interned is the **alias** when there is one, so `{ a: <a
-      // megabyte of name> }` charges a byte or two at collection and hashes a megabyte here, per
-      // position — a factor the query never pays for. Charged before the pass, in the budget that
-      // already prices every other read of a document-chosen name; a refusal is the collection
-      // budget's, which is exactly what `Exhausted::Unstored` renders.
-      if !self.visits.take_bytes(first_name.len()) {
-        exhausted = Some((
-          Exhausted::Unstored(Unstored::Budget(self.visits.limit())),
-          group.first,
-        ));
-        break;
-      }
-      let Some(sym) = schema.sym(first_name) else {
-        // Draft 5.3.1 makes a field the type does not define a validation failure, so a validated
-        // document cannot reach this. Omitting the key is the only response that cannot invent one.
-        continue;
-      };
-      let Some((field_row, definition)) = schema.field_row(object_type, sym) else {
-        continue;
-      };
-      // Decided before a single entry is appended, and it has to be: a group that is refused
-      // halfway leaves entries no slot points at, and nothing ever reclaims them, so a client
-      // repeating a near-miss request would grow the executor without ever tripping a ceiling.
-      // Checking first also means there is nothing to roll back.
-      //
-      // The two `as u32` below are made total by the same comparison rather than by an argument
-      // about the ceiling: the conversion is attempted, and a length that will not narrow is
-      // refused through the same door as a length that will not fit.
-      // One ceiling over one population. Charging `merged` and `locations` separately against the
-      // same number, as this did before, made it neither bound it claimed: `fail_at` fed
-      // `locations` without ever consulting it, so error spans could exhaust the *merged* ceiling
-      // and the message would name merged selections when what filled it was error locations.
-      // Counting the two together, and charging every writer, is the only version of this that
-      // does not lie.
-      let (Ok(start), Ok(located)) = (
-        u32::try_from(self.merged.len()),
-        u32::try_from(self.locations.len()),
-      ) else {
-        exhausted = Some((Exhausted::Selections, group.first));
-        break;
-      };
-      // Defence, not the live path, since collection began charging this ceiling at the staging
-      // buffer: collection admits a selection set only if `2 * fields.len()` fits, and the loop
-      // here charges `2 * group.len` per group, which sums to exactly that — so this cannot fire
-      // for a set that got past collection. It stays because the rule is that *every* writer of a
-      // population charges it, and because the guarantee upstream is an argument rather than a
-      // type. What is *not* defence is the position and name arms below, which collection cannot
-      // pre-empt; those are what `a_position_refusal_mid_expansion_costs_its_siblings_nothing`
-      // pins, after the metadata tests moved off this path and left it briefly untested.
-      if !self.metadata_room(u64::from(group.len) * 2) {
-        exhausted = Some((Exhausted::Selections, group.first));
-        break;
-      }
-      self.merged.push(first);
-      self.locations.push(group.first);
-      if group.len > 1 {
-        let end = group.start + group.len;
-        for field_index in (group.start + 1)..end {
-          let field = self.scratch.fields[field_index as usize].field;
-          let field_ref = holder.load(field, TOKEN);
-          self.merged.push(field);
-          self.locations.push(*field_ref.span());
-        }
-      }
-      // Draft §4.4's `__typename` is answered here, complete, and never offered to the driver.
-      // `object_type` is the executor's own conclusion — draft §6.3 has already used it to decide
-      // which fragment type conditions applied — so handing the same question out would let the
-      // answer contradict the selections that answer produced: `... on Cat` fields under a
-      // `"Dog"`, with nothing in the machine able to notice.
-      //
-      // The other two meta-fields are never offered either, and neither is anything beneath them.
-      // `__schema` and `__type` on the query root type, and every field of a draft §4 meta object,
-      // are committed below as placeholders that `introspect` answers from the schema before the
-      // call that collected them returns — see `execute::introspect`.
-      let typename = match self.typename {
-        Some(meta) if meta == sym => {
-          let name = schema.type_def(object_type).name();
-          // A `__typename` whose answer cannot be stored must not become a field with no name or
-          // a name that is somebody else's: the position simply cannot be built.
-          let interned = match self.interner.intern(schema.name(name), &mut self.visits) {
-            Ok(interned) => interned,
-            Err(unstored) => {
-              exhausted = Some((Exhausted::Unstored(unstored), group.first));
-              break;
-            }
-          };
-          Some(interned)
-        }
-        _ => None,
-      };
-      let answered = match (typename, meta_object) {
-        (Some(_), _) => None,
-        (None, Some(entity)) => Some(entity),
-        (None, None) => self
-          .answers_at_root(object_type, sym)
-          .then_some(Entity::Schema),
-      };
-      let state = match (typename, answered) {
-        (Some(name), _) => State::TypeName(name),
-        (None, Some(entity)) => State::MetaField(entity),
-        (None, None) => State::Ready,
-      };
-      let child_meta = Meta {
-        field: Some(first),
-        merged: FlatRun {
-          start,
-          len: group.len,
-        },
-        locations: FlatRun {
-          start: located,
-          len: group.len,
-        },
-        parent_type: object_type,
-        field_row,
-      };
-      let Some(child) = self.push_child_with_meta(
-        slot,
-        Key::Field(group.key),
-        definition.ty(),
-        state,
-        child_meta,
-      ) else {
-        // The scratch vectors have to go home before the failure is recorded, because recording it
-        // borrows the whole executor — the same reason the collection failure above restores first.
-        exhausted = Some((Exhausted::Positions, group.first));
-        break;
-      };
-      if typename.is_none() && answered.is_none() {
-        self.enqueue(child);
-        enqueued += 1;
-      }
-    }
-    (entries, enqueued, exhausted)
-  }
-
-  #[cold]
-  #[inline(never)]
-  fn fail_expand(&mut self, slot: u32, mark: Mark, which: Exhausted, location: SimpleSpan) {
-    // Recorded after the scratch is home, and at the object rather than at the field that could
-    // not be created: the field has no slot, so there is no position to hang a path on, and the
-    // object is the position that could not be assembled. That is the same choice an unreadable
-    // `@skip` condition makes two doc comments up, for the same reason.
-    //
-    // Everything the groups before this one committed goes back. They were about to be nulled
-    // with the parent anyway, so the response is unchanged — what changes is that their charges
-    // stop being held against whatever the driver resolves next.
-    self.restore(slot, mark);
-    let (parent, field) = self.owner(slot);
-    let raw = match which {
-      Exhausted::Positions => Raw::ResponseBudget(FieldBudget {
-        parent,
-        field,
-        limit: self.limits.max_response_slots.get(),
-      }),
-      Exhausted::Selections => Raw::SelectionBudget(FieldBudget {
-        parent,
-        field,
-        limit: self.limits.max_response_metadata.get(),
-      }),
-      // The ceiling arrived with the refusal, so there is no second place for the number to come
-      // from and no way to take it from the wrong one.
-      Exhausted::Unstored(Unstored::Arena(limit)) => Raw::NameStorage(limit),
-      Exhausted::Unstored(Unstored::Budget(limit)) => Raw::CollectionBudget(limit),
-    };
     // `fail_at` rather than `fail`, and the span is the refused selection's own.
     //
-    // `fail` reads the slot's stored locations run, and the *root's* run is empty by
-    // construction, because the root has no field to have a span: a budget tripped at the top level
-    // would reach the driver with `locations()` empty, and every observable error has at least one.
-    // The refused selection is also the narrower node than the parent's whole merged group, which
-    // is the line draft §6.4.1's argument errors already draw.
-    self.fail_at(slot, raw, location);
+    // `fail` reads the locations of the slot's site, and the *root's* are none by construction,
+    // because the root has no field to have a span: a budget tripped at the top level would reach
+    // the driver with `locations()` empty, and every observable error has at least one. The refused
+    // selection is also the narrower node than the parent's whole merged group, which is the line
+    // draft §6.4.1's argument errors already draw.
+    self.fail_at(slot, raw, fault.location);
   }
 
   // ---------------------------------------------------------------------------------------
@@ -4449,7 +4286,7 @@ where
     // pushed: `poll_resolve` loops on to the next ready slot, and that slot's coercion starts here.
     self.retire_arguments();
     let schema = H::get(holder.schema(TOKEN), TOKEN);
-    let Some(definition) = schema.field_at(self.meta[slot as usize].field_row) else {
+    let Some(definition) = schema.field_at(self.site(slot).row) else {
       // The root, which has no field and so no arguments.
       return Coercion::Coerced;
     };
@@ -4475,7 +4312,7 @@ where
   {
     self.retire_arguments();
     let schema = H::get(holder.schema(TOKEN), TOKEN);
-    let Some(definition) = schema.field_at(self.meta[slot as usize].field_row) else {
+    let Some(definition) = schema.field_at(self.site(slot).row) else {
       return (Coercion::Coerced, None);
     };
     let args = definition.args();
@@ -4499,10 +4336,10 @@ where
   where
     'h: 'r,
   {
-    let meta = &self.meta[slot as usize];
-    let field_row = meta.field_row;
-    let parent_type = meta.parent_type;
-    let Some(node_stored) = meta.field else {
+    let site = self.site(slot);
+    let field_row = site.row;
+    let parent_type = site.parent;
+    let Some(&node_stored) = self.plan.merged[site.merged.range()].first() else {
       return Coercion::Coerced;
     };
     let schema_out = holder.schema(TOKEN);
@@ -4909,7 +4746,7 @@ where
   /// pushes the map in the same breath, so the index always names the map this row was reported
   /// with.
   fn fail_with(&mut self, slot: u32, raw: Raw, extensions: u32) {
-    let locations = self.meta[slot as usize].locations;
+    let locations = self.site(slot).locations();
     self.record(slot, raw, locations, extensions);
   }
 
@@ -4950,7 +4787,7 @@ where
     //
     // The root is the one position whose stored range is empty, and it can fail at most once per
     // operation, so the fallback below overshoots the ceiling by at most a single entry.
-    let stored = self.meta[slot as usize].locations;
+    let stored = self.site(slot).locations();
     if !self.metadata_room(1) && stored.len > 0 {
       self.record(slot, raw, stored, NONE);
       return;
@@ -4960,18 +4797,14 @@ where
       return;
     };
     self.locations.push(location);
+    self.metadata += 1;
     self.record(slot, raw, FlatRun { start, len: 1 }, NONE);
   }
 
   /// Whether `more` metadata entries fit under [`Limits::max_response_metadata`].
-  ///
-  /// The population is `merged` and `locations` together, because they are one resource: both are
-  /// per-response-key bookkeeping, both are written by `expand`, and a ceiling that counted only
-  /// one of them would be a ceiling on half a thing.
   #[inline]
   fn metadata_room(&self, more: u64) -> bool {
-    let used = self.merged.len() as u64 + self.locations.len() as u64;
-    used + more <= u64::from(self.limits.max_response_metadata.get())
+    self.metadata + more <= u64::from(self.limits.max_response_metadata.get())
   }
 
   fn record(&mut self, slot: u32, raw: Raw, locations: FlatRun, extensions: u32) {
@@ -4998,7 +4831,7 @@ where
     loop {
       let position = &self.slots[cursor as usize];
       let parent = position.parent;
-      if !position.ty.is_non_null() || parent == NONE {
+      if !position.non_null || parent == NONE {
         break;
       }
       cursor = parent;
@@ -5054,12 +4887,12 @@ where
   ///
   /// - Every slot this reaches ends `discarded` and holding no value, so *emptying* a slot happens
   ///   at most once in an operation.
-  /// - Nothing is ever added under a discarded slot afterwards. [`push_child`](Self::push_child)
-  ///   has three callers, and all are past a `discarded` check — `expand` runs only on a slot
-  ///   `handle_resolved` admitted or a meta object the walk found undiscarded, `complete`'s list
-  ///   arm stops the moment the list is discarded, and draft §4's meta walk fills a list only under
-  ///   an object it has just found undiscarded and stops at its first refusal — so a drained
-  ///   subtree stays drained.
+  /// - Nothing is ever added under a discarded slot afterwards. [`place`](Self::place) and
+  ///   [`push_child`](Self::push_child) have three callers, and all are past a `discarded` check —
+  ///   `expand` runs only on a slot `handle_resolved` admitted or a meta object the walk found
+  ///   undiscarded, `complete`'s list arm stops the moment the list is discarded, and draft §4's
+  ///   meta walk fills a list only under an object it has just found undiscarded and stops at its
+  ///   first refusal — so a drained subtree stays drained.
   /// - The descent therefore stops at any child that already carries the flag instead of walking
   ///   into it, and a child it stops at is a maximal discarded root that this call absorbs into a
   ///   larger one. Each call creates exactly one such root, so the stops across the whole operation
@@ -5191,9 +5024,10 @@ where
     // cheaper than the first" read in the direction where the cost is memory rather than admission.
     self.max_depth = 0;
     self.given_back = 0;
-    self.meta.clear();
-    self.merged.clear();
+    // A selection is collected by what this operation's variables answered, and named by its keys.
+    self.plan.clear();
     self.locations.clear();
+    self.metadata = 0;
     self.visits = Visits::new(self.limits.max_selection_visits.get());
     self.interner.clear();
     self.interner.set_cap(self.limits.max_interned_bytes.get());
@@ -5304,30 +5138,20 @@ where
     }
   }
 
-  /// Creates one position under `parent`, or `None` when
+  /// Creates one element of the list at `parent`, or `None` when
   /// [`Limits::max_response_slots`] has no room for it.
   ///
-  /// This is the *only* function that creates a position, and the ceiling is checked here rather
-  /// than at either caller on purpose. Draft §6.4.3's list clause completes synchronously, so the
-  /// caller that most needs bounding is a loop whose trip count is the driver's own
-  /// [`Values::list_len`](super::Values::list_len); a guard written into that loop would bound
-  /// that loop, and the next phase to grow a position would have to remember to write it again.
-  /// Returning `None` from here makes forgetting impossible: a caller has to answer the empty case
-  /// to get an index at all.
+  /// The fields of an object are made by [`place`](Self::place), all of them at once and past the
+  /// same ceiling. For an element it is checked here rather than at either caller on purpose. Draft
+  /// §6.4.3's list clause completes synchronously, so the caller that most needs bounding is a loop
+  /// whose trip count is the driver's own [`Values::list_len`](super::Values::list_len); a guard
+  /// written into that loop would bound that loop, and the next one would have to remember to write
+  /// it again. Returning `None` from here makes forgetting impossible: a caller has to answer the
+  /// empty case to get an index at all.
   ///
-  /// **Both phases that were predicted to add a caller have landed and neither did.** Draft
-  /// §6.2.2's mutation path re-orders when the top-level fields are *offered* and creates not one
-  /// position the root's own expansion did not already create. Draft §6.2.3's per-event collection
-  /// creates positions through the very same `expand` a query's root does, because
-  /// [`handle_source_event`](Executor::handle_source_event) resets and re-enters
-  /// `root_selection_set` — so an event is bounded because it *is* an execution, not because a
-  /// second site remembered the ceiling. That is the property this design was for, and it is worth
-  /// recording that it held twice rather than leaving the prediction standing.
-  ///
-  /// **Draft §4's introspection did add one, and it is the case the design was for.** The meta
-  /// walk builds `types`, `fields` and every other meta list one element at a time, a loop whose
-  /// trip count is the schema's rather than the driver's, and it calls this for each element — so
-  /// a full introspection of a large schema is refused at the same ceiling, in the same place and
+  /// The other caller is draft §4's meta walk. It builds `types`, `fields` and every other meta list
+  /// one element at a time, a loop whose trip count is the schema's rather than the driver's — so a
+  /// full introspection of a large schema is refused at the same ceiling, in the same place and
   /// with the same error as a long list a resolver returned, with nothing remembered at the site.
   ///
   /// The `as u32` below is exact for the same reason. `self.slots.len()` is strictly less than the
@@ -5336,8 +5160,9 @@ where
   ///
   /// # Where a path's length is written down
   ///
-  /// This is also the only place a position's depth is decided, and it costs an increment because
-  /// the parent is in hand. That is the whole reason it is recorded here rather than counted later:
+  /// This and [`place`](Self::place) are where a position's depth is decided, and it costs an
+  /// increment because the parent is in hand. That is the whole reason it is recorded rather than
+  /// counted later:
   /// draft §7.1.2's order is the reverse of the links, so a serialiser has to turn the chain around
   /// into a buffer, and a buffer with no size hint reallocates and copies its way up. Knowing the
   /// depth without walking is what makes that one exactly-sized allocation —
@@ -5345,13 +5170,13 @@ where
   /// live at the peak. Measuring the depth first and then filling would trade the quadratic this
   /// crate already removed for a constant factor of two over the same links.
   ///
-  /// The addition cannot overflow: a depth is at most one less than the number of slots, and the
-  /// ceiling checked above is a `u32`.
+  /// The addition cannot overflow: a depth is at most one less than the number of slots, and their
+  /// ceiling is a `u32`.
   ///
   /// The running maximum is kept in the same breath and for the same kind of reason one buffer
   /// down: a serialiser walking `data` on an explicit stack holds one frame per open container, and
   /// the deepest that stack gets is this number plus one. Both of the writer's per-level buffers
-  /// are then sized before they are filled, from two numbers this line writes — one comparison
+  /// are then sized before they are filled, from two numbers that are written here — one comparison
   /// against a walk of the finished tree. See [`max_depth`](Self::max_depth) for why it is an upper
   /// bound rather than an equality.
   #[inline]
@@ -5362,19 +5187,30 @@ where
     ty: PackedType,
     state: State<V::Value>,
   ) -> Option<u32> {
-    // A list element inherits the field's metadata wholesale, which is what makes an error at
-    // `items.1` report `Query.items` and the field group's locations while its path stays the
-    // element's. Draft §6.4.3's list clause reuses the field's node for exactly that reason, and
-    // sharing the range rather than copying it keeps a thousand-element list at one entry.
-    let parent_meta = &self.meta[parent as usize];
-    let inherited = Meta {
-      field: parent_meta.field,
-      merged: parent_meta.merged,
-      locations: parent_meta.locations,
-      parent_type: parent_meta.parent_type,
-      field_row: parent_meta.field_row,
-    };
-    self.push_child_with_meta(parent, key, ty, state, inherited)
+    if self.used_slots() >= u64::from(self.limits.max_response_slots.get()) {
+      return None;
+    }
+    let index = self.slots.len() as u32;
+    let depth = self.slots[parent as usize].depth + 1;
+    if depth > self.max_depth {
+      self.max_depth = depth;
+    }
+    // An element has its list's site, which is what makes an error at `items.1` report
+    // `Query.items` and the field group's locations while its path stays the element's. Draft
+    // §6.4.3's list clause reuses the field's node for exactly that reason.
+    let site = self.slots[parent as usize].site;
+    let non_null = ty.is_non_null();
+    self
+      .slots
+      .push(Slot::new(parent, depth, key, site, non_null, state));
+    let last = self.slots[parent as usize].last_child;
+    if last == NONE {
+      self.slots[parent as usize].first_child = index;
+    } else {
+      self.slots[last as usize].next_sibling = index;
+    }
+    self.slots[parent as usize].last_child = index;
+    Some(index)
   }
 
   /// Returns live positions plus detached error path nodes, both charged against
@@ -5443,44 +5279,15 @@ where
     );
   }
 
-  #[inline]
-  fn push_child_with_meta(
-    &mut self,
-    parent: u32,
-    key: Key,
-    ty: PackedType,
-    state: State<V::Value>,
-    meta: Meta<'h, S, H::Store>,
-  ) -> Option<u32> {
-    if self.used_slots() >= u64::from(self.limits.max_response_slots.get()) {
-      return None;
-    }
-    let index = self.slots.len() as u32;
-    let depth = self.slots[parent as usize].depth + 1;
-    if depth > self.max_depth {
-      self.max_depth = depth;
-    }
-    self.slots.push(Slot::new(parent, depth, key, ty, state));
-    self.meta.push(meta);
-    let last = self.slots[parent as usize].last_child;
-    if last == NONE {
-      self.slots[parent as usize].first_child = index;
-    } else {
-      self.slots[last as usize].next_sibling = index;
-    }
-    self.slots[parent as usize].last_child = index;
-    Some(index)
-  }
-
   /// Where every budgeted table stood, so a refused expansion can be undone.
   #[inline]
   fn mark(&self, slot: u32) -> Mark {
     Mark {
       slots: self.slots.len(),
       detached_slots: self.detached_slots.len(),
-      meta: self.meta.len(),
-      merged: self.merged.len(),
+      plan: self.plan.mark(),
       locations: self.locations.len(),
+      metadata: self.metadata,
       interner: self.interner.mark(),
       errors: self.errors.len(),
       error_extensions: self.error_extensions.len(),
@@ -5578,8 +5385,7 @@ where
       self.used_slots() <= u64::from(self.limits.max_response_slots.get()),
       "live slots plus detached path nodes must stay within max_response_slots"
     );
-    self.meta.truncate(mark.meta);
-    self.merged.truncate(mark.merged);
+    self.plan.restore(mark.plan);
     if has_errors {
       // Compact only the post-mark location ranges referenced by surviving error rows so
       // discarded sibling spans are reclaimed while preserving shared ranges.
@@ -5665,6 +5471,9 @@ where
       self.locations.truncate(mark.locations);
       self.interner.restore(mark.interner);
     }
+    // What is left behind the mark is what the surviving errors list, and two that stand at one site
+    // list one run.
+    self.metadata = mark.metadata + (self.locations.len() - mark.locations) as u64;
     self.slots[slot as usize].first_child = mark.first_child;
     self.slots[slot as usize].last_child = mark.last_child;
     if mark.ready_tail == NONE {
@@ -5680,12 +5489,12 @@ where
   ///
   /// Zero is the case that matters and the one a release-at-last-offer scheme never reaches: an
   /// object whose whole sub-selection is `__typename` enqueues nothing, so no offer will ever
-  /// arrive to notice its reader set is empty. Settling on *every* live exit of `expand` — this
-  /// one, and the empty-selection early return — is what catches it, and catches the root with it,
-  /// because `start` expands the root through the same path.
+  /// arrive to notice its reader set is empty. Settling wherever an object's fields are made is what
+  /// catches it, and catches the root with it, because the root's are made by the same
+  /// [`place`](Self::place).
   #[inline]
   fn settle_pending(&mut self, slot: u32, enqueued: u32) {
-    if let State::Object(PendingObject { pending, .. }) = &mut self.slots[slot as usize].state {
+    if let State::Object { pending, .. } = &mut self.slots[slot as usize].state {
       *pending = enqueued;
     }
     if enqueued == 0 {
@@ -5756,7 +5565,7 @@ where
   /// `release_object` to forget to call. Writing the state is the whole operation.
   #[inline]
   fn expire(&mut self, slot: u32) {
-    if matches!(self.slots[slot as usize].state, State::Object(_)) {
+    if matches!(self.slots[slot as usize].state, State::Object { .. }) {
       self.slots[slot as usize].state = State::Expanded;
     }
   }
@@ -5768,8 +5577,7 @@ where
   /// propagation that removed this child is already `Null` and has nothing to account.
   #[inline]
   fn child_departed(&mut self, parent: u32, defer: bool) {
-    let State::Object(PendingObject { pending, .. }) = &mut self.slots[parent as usize].state
-    else {
+    let State::Object { pending, .. } = &mut self.slots[parent as usize].state else {
       return;
     };
     *pending = pending.saturating_sub(1);
@@ -5995,7 +5803,7 @@ where
       !self
         .slots
         .iter()
-        .any(|slot| matches!(slot.state, State::Object(_))),
+        .any(|slot| matches!(slot.state, State::Object { .. })),
       "a response was delivered with an object value still held: some enqueue or departure path \
        is not accounted"
     );
@@ -6139,8 +5947,14 @@ where
   /// Returns the type and the field's row that a message's `Type.field` names this position by.
   #[inline]
   fn owner(&self, slot: u32) -> (TypeId, FieldRow) {
-    let meta = &self.meta[slot as usize];
-    (meta.parent_type, meta.field_row)
+    let site = self.site(slot);
+    (site.parent, site.row)
+  }
+
+  /// Returns the row of the site that the position at `slot` was made from.
+  #[inline]
+  fn site(&self, slot: u32) -> &Site {
+    self.plan.site(self.slots[slot as usize].site)
   }
 
   #[inline]
@@ -6238,15 +6052,15 @@ impl<'r, V> Response<'r, V> {
   ///   still counts here while it renders as a single `null`. This one is not bounded by a
   ///   constant: a response that executed a deep chain and then nulled it reports the depth it
   ///   *had*.
-  /// - **An expansion a ceiling refused.** The positions it created are truncated away and this is
-  ///   not lowered with them, which is at most one level: a refused expansion's children are all
-  ///   one deeper than the position it was refused at.
+  /// - **A list that a ceiling took back.** Its elements and whatever was completed below them are
+  ///   truncated away, and this is not lowered with them. An object that was refused has made no
+  ///   position, and leaves nothing here.
   ///
   /// All three are over-*reservation* and never under-reservation, which is the direction that
-  /// matters for a caller sizing a buffer from it — a walk can never need more. The first and third
-  /// are one level each; the second is the open-ended one, and it is bounded by
-  /// [`Limits::max_response_slots`], the same ceiling that bounds the slab those positions are
-  /// still sitting in, so it is inside the per-response memory a deployment has already sized.
+  /// matters for a caller sizing a buffer from it — a walk can never need more. The first is one
+  /// level. The other two are open-ended, and [`Limits::max_response_slots`] bounds them: all of
+  /// those positions stood under that ceiling at once, so the slack is inside the per-response
+  /// memory a deployment has already sized.
   /// Removing it would take a live-position count per depth level, maintained on `push_child` and
   /// on every discard, which is a table on the executor's hot path to save a serialiser one
   /// allocation it is going to release immediately.
