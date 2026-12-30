@@ -274,10 +274,11 @@ fn an_object_is_made_of_what_it_would_have_had_collected() {
         let Charges {
           slots,
           metadata,
+          listed,
           interned,
           ..
         } = outcome.charges;
-        (slots, metadata, interned, outcome.given_back)
+        (slots, metadata, listed, interned, outcome.given_back)
       };
       assert_eq!(charged(&shared), charged(&alone), "{label}");
       assert!(shared.charges.visits <= alone.charges.visits, "{label}");
@@ -545,6 +546,7 @@ fn every_object_is_charged_for_what_it_is_made_of() {
       slots,
       metadata,
       interned,
+      ..
     } = charges;
     let charges = [visits as usize, slots, metadata as usize, interned];
     assert_eq!(charges, expected, "{len} objects for `{text}`");

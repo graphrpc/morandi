@@ -9033,6 +9033,141 @@ fn deep_discard_abandons_only_requests_in_discarded_subtree() {
   );
 }
 
+/// A driver whose lists have `len` elements, none of which is a leaf that can be written.
+struct NoLeaf {
+  len: usize,
+}
+
+impl Values for NoLeaf {
+  type Value = ();
+
+  fn is_null(&self, _: &()) -> bool {
+    false
+  }
+
+  fn as_bool(&self, _: &()) -> Option<bool> {
+    None
+  }
+
+  fn as_str<'a>(&'a self, _: &'a ()) -> Option<&'a str> {
+    None
+  }
+
+  fn list_len(&self, _: &()) -> Option<usize> {
+    Some(self.len)
+  }
+
+  fn list_item(&mut self, _: &(), _: usize) {}
+
+  fn type_name<'a>(&'a self, _: &'a ()) -> Option<&'a str> {
+    None
+  }
+
+  fn coerce_leaf(&mut self, _: (), _: Leaf<'_>) -> Option<()> {
+    None
+  }
+
+  fn variable(&mut self, _: &str) -> Option<()> {
+    None
+  }
+}
+
+/// An error at an element lists every field that merged into its list's. There are as many elements
+/// as the driver says and as many merged fields as the document says, so what all errors list is
+/// bounded together. Each lists its first location in any case.
+#[test]
+fn what_errors_list_is_bounded_for_all_of_them_together() {
+  const PLACES: usize = if cfg!(miri) { 20 } else { 200 };
+  const ELEMENTS: usize = if cfg!(miri) { 40 } else { 808 };
+  /// Room for the field itself, and then for five errors that list every place, and five places.
+  const ROOM: usize = 5 * (PLACES - 1) + 5;
+
+  let query = std::format!("{{ {}}}", "xs ".repeat(PLACES));
+  let (schema, document) = compile_against("type Query { xs: [Int] }", &query);
+  let listed = |limits| {
+    let mut space = NoLeaf { len: ELEMENTS };
+    let mut executor = Executor::with_limits(&schema, &document, limits);
+    let mut twice = std::vec::Vec::new();
+    // What one operation listed is nothing to the next.
+    for _ in 0..2 {
+      executor.start(&mut space, None, ()).unwrap();
+      let id = executor.poll_resolve(&mut space).unwrap().id();
+      executor.handle_resolved(&mut space, id, ());
+      let response = executor.poll_response().unwrap();
+      let lens: std::vec::Vec<_> = response
+        .errors()
+        .map(|error| {
+          for (at, place) in error.locations().iter().enumerate() {
+            assert_eq!(place.start(), 2 + 3 * at);
+          }
+          error.locations().len()
+        })
+        .collect();
+      twice.push(lens);
+    }
+    assert_eq!(twice[0], twice[1]);
+    twice.remove(0)
+  };
+
+  assert_eq!(listed(Limits::new()), std::vec![PLACES; ELEMENTS]);
+
+  let ceiling = NonZeroU32::new(ROOM as u32).unwrap();
+  let mut expected = std::vec![1; ELEMENTS];
+  expected[..5].fill(PLACES);
+  expected[5] = 6;
+  assert_eq!(
+    listed(Limits::new().with_max_response_metadata(ceiling)),
+    expected
+  );
+}
+
+/// Errors that a list was taken back from list one run, one of them all of it and the next ones less.
+/// The run is kept once and moved for all of them.
+#[test]
+fn errors_that_list_one_run_to_different_lengths_survive_a_rollback() {
+  const FAILING: usize = 28;
+
+  let query =
+    "{ xs xs xs qs { __schema { types { name } types { name } types { name } types { name } } } }";
+  let (schema, document) = compile_against("type Query { xs: [Int] qs: [Query] }", query);
+  // The first list's errors list two places more than their first, which leaves four of sixty.
+  let limits = Limits::new()
+    .with_max_response_metadata(NonZeroU32::new(2 * FAILING as u32 + 4).unwrap())
+    // The root with its two fields and the first list. Then four elements of the second, each with
+    // `__schema` and `types`, whose own elements have no room. The fifth has none itself.
+    .with_max_response_slots(NonZeroU32::new(3 + FAILING as u32 + 4 * 3).unwrap());
+  let mut space = NoLeaf { len: FAILING };
+  let mut executor = Executor::with_limits(&schema, &document, limits);
+  executor.start(&mut space, None, ()).unwrap();
+  for (name, len) in [("xs", FAILING), ("qs", 5)] {
+    let request = executor.poll_resolve(&mut space).unwrap();
+    assert_eq!(request.name(), name);
+    let id = request.id();
+    space.len = len;
+    executor.handle_resolved(&mut space, id, ());
+  }
+  assert_eq!(executor.charges().listed, 2 * FAILING as u32 + 4);
+
+  let response = executor.poll_response().unwrap();
+  let place = |nth: usize| query.match_indices("types").nth(nth).unwrap().0;
+  let errors: std::vec::Vec<_> = response
+    .errors()
+    .skip(FAILING)
+    .map(|error| {
+      let places = error.locations().iter().map(|place| place.start());
+      (error.path().to_string(), places.collect())
+    })
+    .collect();
+  let types = |at: usize, places: usize| -> (String, std::vec::Vec<usize>) {
+    let path = std::format!("qs.{at}.__schema.types");
+    (path, (0..places).map(place).collect())
+  };
+  let mut expected = std::vec![types(0, 4), types(1, 2)];
+  expected.extend([types(2, 1), types(3, 1)]);
+  expected.push(("qs".to_string(), std::vec![query.find("qs").unwrap()]));
+  assert_eq!(errors, expected);
+}
+
 #[test]
 fn rollback_compacts_surviving_locations_for_siblings() {
   #[derive(Clone, Copy, Debug)]
