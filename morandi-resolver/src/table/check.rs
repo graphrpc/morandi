@@ -27,6 +27,8 @@ pub(crate) struct Served {
 pub(crate) enum Of {
   Object {
     is_root: bool,
+    /// Whether a subscription begins here, so that each field is a source of events.
+    gives_events: bool,
     fields: Vec<ServedField>,
   },
   /// An interface or a union, and the objects that it can be.
@@ -179,6 +181,29 @@ fn inner_named<'a>(ours: &'a Type, served: &'a ServedType) -> Option<(&'a str, &
 }
 
 impl Schema<'_> {
+  /// The root of a subscription, where a field of the type `ty` could give it: by itself, in a list,
+  /// or as an object of an interface or a union.
+  fn events_in<'t>(&'t self, ty: &'t ServedType) -> Option<&'t str> {
+    let name = match ty {
+      ServedType::Named(name) => name,
+      ServedType::List(ty) | ServedType::NonNull(ty) => return self.events_in(ty),
+    };
+    let is_root = |name: &&str| {
+      let of = self.0.get(name);
+      matches!(
+        of,
+        Some(Of::Object {
+          gives_events: true,
+          ..
+        })
+      )
+    };
+    match self.0.get(&**name) {
+      Some(Of::Abstract(objects)) => objects.iter().map(|object| &**object).find(is_root),
+      _ => Some(&**name).filter(is_root),
+    }
+  }
+
   /// Whether a value of the Rust type that says `ours` may stand where the schema says `served`: an
   /// answer may promise more than the schema does, and a reader may take more.
   fn fits(&self, ours: &Type, served: &ServedType, way: Way) -> bool {
@@ -311,7 +336,7 @@ impl<R: Resolver, K: Kind> Answers<R, K> {
     let mut scalars: BTreeMap<String, Vec<Reads<K>>> = BTreeMap::new();
     let mut parents: BTreeMap<&str, Parent> = BTreeMap::new();
     let mut row_checks: Vec<(String, Vec<(&'static str, Parent)>)> = Vec::new();
-    for (of, is_root, fields) in objects(served) {
+    for (of, is_root, gives_events, fields) in objects(served) {
       let mut fields = fields
         .iter()
         .filter(|field| !is_reserved(&field.name))
@@ -327,6 +352,13 @@ impl<R: Resolver, K: Kind> Answers<R, K> {
       let mut first: Option<(&str, Parent)> = None;
       let mut same_parent = true;
       for field in fields {
+        if let Some(root) = schema.events_in(&field.ty) {
+          wrong.push(format!(
+            "`{of}.{}` can give `{root}`, the root of a subscription: the fields of that are sources \
+             of events, which no field gives a value of",
+            field.name
+          ));
+        }
         let Some((name, (mut answer, parent))) = answers.remove_entry(&*field.name) else {
           wrong.push(format!("nothing answers `{of}.{}`", field.name));
           continue;
@@ -346,6 +378,12 @@ impl<R: Resolver, K: Kind> Answers<R, K> {
               parent.name, read.name
             ));
           }
+        }
+        if answer.is_source() != gives_events {
+          wrong.push(match gives_events {
+            true => format!("`{at}` is a source of events, and its answer gives one value"),
+            false => format!("`{at}` is one value, and its answer gives a source of events"),
+          });
         }
         if !schema.fits(&answer.gives, &field.ty, Way::Out) {
           wrong.push(format!(
@@ -412,11 +450,15 @@ impl<R: Resolver, K: Kind> Answers<R, K> {
   }
 }
 
-/// The object types of `served` that a table answers: the name of each, whether it is a root, and
-/// its fields.
-fn objects(served: &Served) -> impl Iterator<Item = (&str, bool, &[ServedField])> {
+/// The object types of `served` that a table answers: the name of each, whether it is a root,
+/// whether it is that of a subscription, and its fields.
+fn objects(served: &Served) -> impl Iterator<Item = (&str, bool, bool, &[ServedField])> {
   served.types.iter().filter_map(|(name, of)| match of {
-    Of::Object { is_root, fields } if !is_reserved(name) => Some((&**name, *is_root, &**fields)),
+    Of::Object {
+      is_root,
+      gives_events,
+      fields,
+    } if !is_reserved(name) => Some((&**name, *is_root, *gives_events, &**fields)),
     _ => None,
   })
 }

@@ -79,6 +79,82 @@ mod an_rc_in_an_object {}
 /// ```
 mod an_rc_over_an_await {}
 
+/// The table of a shared program goes to every thread, so a closure in it has no `Rc`. That of a
+/// local one stays on its own.
+///
+/// ```compile_fail,E0277
+/// use std::rc::Rc;
+///
+/// use morandi_resolver::{Answer, Failure, Resolver, Root, Shared, read};
+///
+/// struct Shop;
+/// impl Resolver for Shop {
+///   type Context = ();
+///   type Error = Failure;
+/// }
+///
+/// let name: Rc<str> = "tea".into();
+/// let answer: Answer<Shop, Root, Shared> = read(move |_: &Root| name.to_string());
+/// ```
+///
+/// ```
+/// use std::rc::Rc;
+///
+/// use morandi_resolver::{Answer, Failure, Local, Resolver, Root, read};
+///
+/// struct Shop;
+/// impl Resolver for Shop {
+///   type Context = ();
+///   type Error = Failure;
+/// }
+///
+/// let name: Rc<str> = "tea".into();
+/// let answer: Answer<Shop, Root, Local> = read(move |_: &Root| name.to_string());
+/// ```
+mod an_rc_in_a_shared_table {}
+
+/// Nor has the source of a subscription. What is `Send` in a shared program is any stream in a local
+/// one.
+///
+/// ```compile_fail,E0277
+/// use std::rc::Rc;
+///
+/// use futures_util::{StreamExt as _, stream};
+/// use morandi_resolver::{Answer, Failure, Resolver, Root, Shared, pin, source};
+///
+/// struct Shop;
+/// impl Resolver for Shop {
+///   type Context = ();
+///   type Error = Failure;
+/// }
+///
+/// let answer: Answer<Shop, Root, Shared> = source(|_: &Shop, _: &(), _| {
+///   let kept = Rc::new(1);
+///   let events = stream::iter(0..3).map(move |n| Ok::<_, Failure>(n + *kept));
+///   pin(std::future::ready(Ok::<_, Failure>(events)))
+/// });
+/// ```
+///
+/// ```
+/// use std::rc::Rc;
+///
+/// use futures_util::{StreamExt as _, stream};
+/// use morandi_resolver::{Answer, Failure, Local, Resolver, Root, pin, source};
+///
+/// struct Shop;
+/// impl Resolver for Shop {
+///   type Context = ();
+///   type Error = Failure;
+/// }
+///
+/// let answer: Answer<Shop, Root, Local> = source(|_: &Shop, _: &(), _| {
+///   let kept = Rc::new(1);
+///   let events = stream::iter(0..3).map(move |n| Ok::<_, Failure>(n + *kept));
+///   pin(std::future::ready(Ok::<_, Failure>(events)))
+/// });
+/// ```
+mod an_rc_in_a_shared_source {}
+
 /// A shop of a shared program has no `RefCell`, since the futures of its resolvers borrow it. This
 /// error has no code.
 ///

@@ -8,29 +8,35 @@ use core::{
 };
 use std::{boxed::Box, string::String, sync::Arc};
 
-use futures_util::{StreamExt as _, stream::FuturesUnordered};
+use futures_util::{Stream, StreamExt as _, stream::FuturesUnordered};
 use morandi_proto::{
   Owned, RequestErrorResult, get_operation,
   json::{Tape, write_request_error_result_with, write_response_with},
   session::{
-    Flow, OpRequest, OpenRefusal, OperationKinds, Output, Session, SessionAction, SessionLimits,
+    Flow, OpId, OpRequest, OpenRefusal, OperationKinds, Output, Session, SessionAction,
+    SessionLimits, SourceEnd,
   },
 };
 use morandi_parser::graphql::ast::OperationDefinition;
 
 use super::{
   Document, Variable,
-  caught::{caught, dropped},
-  rounds::{CallId, Rounds},
+  rounds::{CallId, Opening, Rounds},
   value::{Datum, Space, write_leaf},
   variables::Variables,
 };
-use crate::{Boxed, Held, Holds, Kind, Resolver, Shared, Utf8Bytes, table::Done};
+use crate::{
+  Boxed, Failure, Held, Holds, Kind, Resolver, Shared, Utf8Bytes, Value,
+  caught::{caught, dropped},
+  table::{Done, Events},
+};
 
 /// How many fields an operation is lent in one poll, so that others of its thread run too.
 const TURN: NonZeroU32 = NonZeroU32::MIN.saturating_add(4_095);
 
 /// One operation of a [`Document`], which [`Document::call`] makes. It runs when it is awaited.
+///
+/// It has one response. A subscription has many, which [`responses`](Self::responses) gives.
 ///
 /// It holds what it needs, so any runtime can take it as a task. Dropping it ends it, with each call
 /// that is out. One poll of it lends 4,096 fields at most, and others of its thread run between two.
@@ -95,29 +101,58 @@ impl<R: Resolver, K: Kind> Operation<R, K> {
     self.variables.give_tape(variables);
     self
   }
+
+  /// Its responses, one after another: one for each event of a subscription, and the one of a query
+  /// or a mutation.
+  pub const fn responses(self) -> Responses<R, K> {
+    Responses(self)
+  }
 }
 
 impl<R: Resolver, K: Holds<R::Context>> Operation<R, K> {
-  fn turn(&mut self, cx: &mut Context<'_>) -> Poll<Response> {
+  /// The next response of an operation of one of `kinds`, or `None` where there is none any more.
+  fn next(&mut self, kinds: OperationKinds, cx: &mut Context<'_>) -> Poll<Option<Response>> {
+    let next = match caught(|| self.turn(kinds, cx)) {
+      Some(Poll::Pending) => return Poll::Pending,
+      Some(Poll::Ready(next)) => next,
+      // A resolver's panic ends at its field or its call. This is one of a row that the session has
+      // dropped, and a session promises nothing behind that. So the operation is over.
+      None => Next::Last(Response::broken()),
+    };
+    let response = match next {
+      Next::More(response) => return Poll::Ready(Some(response)),
+      Next::Last(response) => Some(response),
+      Next::Over => None,
+    };
+    self.end();
+    Poll::Ready(response)
+  }
+
+  /// Ends it, with each call that is out.
+  fn end(&mut self) {
+    dropped(mem::replace(&mut self.stage, Stage::Over));
+  }
+
+  fn turn(&mut self, kinds: OperationKinds, cx: &mut Context<'_>) -> Poll<Next> {
     if let Stage::Asked = self.stage {
-      match self.open() {
+      match self.open(kinds) {
         Ok(running) => {
           // They were read, and nobody asks for them again.
           self.variables = Variables::new();
           self.stage = Stage::Runs(Box::new(running));
         }
-        Err(response) => return Poll::Ready(response),
+        Err(response) => return Poll::Ready(Next::Last(response)),
       }
     }
     let text = &self.document.checked().text;
     match &mut self.stage {
       Stage::Runs(running) => running.poll(text, cx),
-      Stage::Asked | Stage::Over => Poll::Pending,
+      Stage::Asked | Stage::Over => Poll::Ready(Next::Over),
     }
   }
 
   /// Reads the variables, and opens the operation. What refuses it is its response.
-  fn open(&self) -> Result<Running<R, K>, Response> {
+  fn open(&self, kinds: OperationKinds) -> Result<Running<R, K>, Response> {
     let checked = self.document.checked();
     let parts = checked.program.parts();
     let refused = |errors| Response::refused::<K>(&errors, &checked.text);
@@ -152,7 +187,7 @@ impl<R: Resolver, K: Holds<R::Context>> Operation<R, K> {
       space,
       Datum::Root,
       (),
-      OperationKinds::QUERY.union(OperationKinds::MUTATION),
+      kinds,
       Some(&parts.cost),
       parts.limits,
     );
@@ -170,6 +205,8 @@ impl<R: Resolver, K: Holds<R::Context>> Operation<R, K> {
       session,
       rounds: Rounds::new(checked.program.clone(), self.context.clone()),
       out: FuturesUnordered::new(),
+      source: Feed(Source::None),
+      op,
     })
   }
 
@@ -200,16 +237,50 @@ impl<R: Resolver, K: Holds<R::Context>> Future for Operation<R, K> {
 
   fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Response> {
     let this = self.get_mut();
-    let response = match caught(|| this.turn(cx)) {
-      Some(Poll::Pending) => return Poll::Pending,
-      Some(Poll::Ready(response)) => response,
-      // A resolver's panic ends at its field or its call. This is one of a row that the session has
-      // dropped, and a session promises nothing behind that. So the operation is over.
-      None => Response::broken(),
-    };
-    dropped(mem::replace(&mut this.stage, Stage::Over));
-    Poll::Ready(response)
+    if let Stage::Over = this.stage {
+      return Poll::Pending;
+    }
+    let kinds = OperationKinds::QUERY.union(OperationKinds::MUTATION);
+    let response = core::task::ready!(this.next(kinds, cx));
+    this.end();
+    Poll::Ready(response.unwrap_or_else(Response::broken))
   }
+}
+
+/// The responses of an [`Operation`], one after another, which [`Operation::responses`] gives.
+///
+/// A subscription has one for each event of its source, in the order of the events. The next event is
+/// asked for when the response to the last one was taken, so a slow reader slows its source and
+/// nothing is kept for it. Each event is answered in a [new view](Resolver::begin) of the data.
+///
+/// It ends when the source does. One that ends with an error has a response with that error, and no
+/// `data`, as its last, and so has a subscription that cannot be opened. An error of a field below an
+/// event is one of its response, and the next event comes.
+///
+/// Dropping it ends the subscription: the source is dropped, and each call that is out.
+#[must_use = "an operation runs when its responses are asked for"]
+pub struct Responses<R: Resolver, K: Kind = Shared>(Operation<R, K>);
+
+impl<R: Resolver, K: Holds<R::Context>> Stream for Responses<R, K> {
+  type Item = Response;
+
+  /// It answers `None` again and again once it is over.
+  fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Response>> {
+    self.get_mut().0.next(OperationKinds::ALL, cx)
+  }
+}
+
+impl<R: Resolver, K: Kind> fmt::Debug for Responses<R, K> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_tuple("Responses").field(&self.0).finish()
+  }
+}
+
+/// What an operation answers next.
+enum Next {
+  More(Response),
+  Last(Response),
+  Over,
 }
 
 impl<R: Resolver, K: Kind> fmt::Debug for Operation<R, K> {
@@ -227,11 +298,47 @@ struct Running<R: Resolver, K: Kind> {
   rounds: Rounds<R, K>,
   /// The calls that are out.
   out: FuturesUnordered<Out<K>>,
+  source: Feed<K>,
+  op: OpId,
+}
+
+/// Where the events of a subscription come from. The application's code runs in it.
+enum Source<K: Kind> {
+  /// There is none, or not yet, or it has ended.
+  None,
+  Opening(Opening<K>),
+  /// One event is asked for where `is_due`: the response to the last one was taken.
+  Open {
+    events: Events<K>,
+    is_due: bool,
+  },
+}
+
+impl<K: Kind> Source<K> {
+  /// Whether it wakes the operation that waits for it.
+  const fn is_awaited(&self) -> bool {
+    matches!(self, Self::Opening(_) | Self::Open { is_due: true, .. })
+  }
+}
+
+/// The source of an operation. A panic of the one that it drops ends here.
+struct Feed<K: Kind>(Source<K>);
+
+impl<K: Kind> Feed<K> {
+  fn put(&mut self, source: Source<K>) {
+    dropped(mem::replace(&mut self.0, source));
+  }
+}
+
+impl<K: Kind> Drop for Feed<K> {
+  fn drop(&mut self) {
+    self.put(Source::None);
+  }
 }
 
 impl<R: Resolver, K: Holds<R::Context>> Running<R, K> {
   /// One turn. The places of its errors are counted in `text`.
-  fn poll(&mut self, text: &str, cx: &mut Context<'_>) -> Poll<Response> {
+  fn poll(&mut self, text: &str, cx: &mut Context<'_>) -> Poll<Next> {
     let mut left = TURN.get() as usize;
     loop {
       // All answers that are there go in before anything is lent, so that what stands on them is
@@ -248,9 +355,14 @@ impl<R: Resolver, K: Holds<R::Context>> Running<R, K> {
       let lent = self.session.poll_resolve(&mut self.rounds, left);
       left = left.saturating_sub(lent);
       has_sent |= self.settle();
-      if self.session.has_ready_output() {
-        return Poll::Ready(self.response(text));
+      if let Some(opening) = self.rounds.opening() {
+        self.source.put(Source::Opening(opening));
       }
+      if self.session.has_ready_output() {
+        return Poll::Ready(self.output(text));
+      }
+      // Behind the actions, one of which may ask for an event, and before this waits.
+      has_sent |= self.ask_source(cx);
       if left == 0 {
         cx.waker().wake_by_ref();
         return Poll::Pending;
@@ -259,16 +371,67 @@ impl<R: Resolver, K: Holds<R::Context>> Running<R, K> {
       // its abandonments are taken is lent before this waits, too: the round is not over while it
       // can.
       if !has_sent && !self.session.has_ready_work() {
-        return match self.rounds.is_idle() {
+        return match self.rounds.is_idle() && !self.source.0.is_awaited() {
           false => Poll::Pending,
           // Nobody would wake it any more.
           true => {
             self.rounds.stuck();
-            Poll::Ready(Response::broken())
+            Poll::Ready(Next::Last(Response::broken()))
           }
         };
       }
     }
+  }
+
+  /// Polls the source, if somebody waits for it. Answers whether that brought something.
+  fn ask_source(&mut self, cx: &mut Context<'_>) -> bool {
+    let polled = match &mut self.source.0 {
+      Source::Opening(opening) => match caught(|| Pin::new(opening).poll(cx)) {
+        Some(Poll::Pending) => return false,
+        Some(Poll::Ready(opened)) => opened,
+        None => Err(Failure::unknown()),
+      },
+      Source::Open { events, is_due } if *is_due => {
+        let event = match caught(|| events.poll_next_unpin(cx)) {
+          Some(Poll::Pending) => return false,
+          Some(Poll::Ready(event)) => event,
+          None => Some(Err(Failure::unknown())),
+        };
+        *is_due = false;
+        self.event(event);
+        return true;
+      }
+      Source::Open { .. } | Source::None => return false,
+    };
+    // Its call is over, and the application's future in it is dropped.
+    self.source.put(Source::None);
+    let opened = match polled {
+      Ok(events) => {
+        self.source.put(Source::Open {
+          events,
+          is_due: false,
+        });
+        Ok(())
+      }
+      // The call has told the resolver of its cause.
+      Err(failure) => Err(self.rounds.error_of(&failure)),
+    };
+    self.session.handle_source_opened(self.op, opened);
+    true
+  }
+
+  /// Gives the session what the source has answered. `None` is its end, and so is an error.
+  fn event(&mut self, event: Option<Result<Value<K>, Failure>>) {
+    let end = match event {
+      Some(Ok(event)) => {
+        let event = Datum::Event(event);
+        return self.session.handle_source_event(self.op, event);
+      }
+      Some(Err(failure)) => SourceEnd::Error(self.rounds.source_failed(&failure)),
+      None => SourceEnd::Complete,
+    };
+    self.source.put(Source::None);
+    self.session.handle_source_ended(self.op, end);
   }
 
   /// Takes every action of the session, and then sends what was gathered, if a round is over.
@@ -279,6 +442,11 @@ impl<R: Resolver, K: Holds<R::Context>> Running<R, K> {
       match action {
         SessionAction::Abandon(token) => self.rounds.abandon(token),
         SessionAction::RoundOver(_) => is_over = true,
+        SessionAction::SourceDemand(_) => {
+          if let Source::Open { is_due, .. } = &mut self.source.0 {
+            *is_due = true;
+          }
+        }
         _ => {}
       }
     }
@@ -304,21 +472,29 @@ impl<R: Resolver, K: Holds<R::Context>> Running<R, K> {
     has_sent
   }
 
-  /// The response, which is ready.
-  fn response(&mut self, text: &str) -> Response {
-    let mut response = None;
+  /// What the session has to say, which is ready.
+  fn output(&mut self, text: &str) -> Next {
+    let mut next = None;
     self.session.poll_output(&mut |_, output| {
-      if let Output::Next(next) = output {
-        let mut json = String::new();
-        let written = write_response_with(&mut json, next.response(), text, write_leaf);
-        response = written.is_ok().then_some(Response {
-          json,
-          has_errors: next.response().error_count() > 0,
-        });
-      }
+      next = Some(match output {
+        Output::Next(next) => {
+          let mut json = String::new();
+          let written = write_response_with(&mut json, next.response(), text, write_leaf);
+          match written {
+            Ok(()) => Next::More(Response {
+              json,
+              has_errors: next.response().error_count() > 0,
+            }),
+            Err(_) => Next::Last(Response::broken()),
+          }
+        }
+        Output::Failed(failed) => Next::Last(Response::refused::<K>(failed.errors(), text)),
+        _ => Next::Over,
+      });
       Flow::Pause
     });
-    response.unwrap_or_else(Response::broken)
+    self.rounds.end_event();
+    next.unwrap_or_else(|| Next::Last(Response::broken()))
   }
 }
 

@@ -57,27 +57,27 @@
 //! ```
 
 use core::{fmt, num::NonZeroU32, ops::Range};
-use std::{format, sync::Arc};
+use std::{sync::Arc, vec::Vec};
 
 use morandi_proto::cost::PreparedCost;
-use morandi_compiler::schema::{RootOperation, TypeId, is_reserved};
+use morandi_compiler::schema::RootOperation;
 
 use crate::{
   Answers, Fields, Held, Holds, Kind, Mismatches, Object, Resolver, Root, Shared,
   resolver::Everything,
-  table::{Table as Rows, check::Served},
+  table::{Call, Table as Rows, check::Served},
 };
 
 pub use document::{Document, PrepareError};
 pub use morandi_proto::{Limits, cost::CostPolicy, json};
-pub use operation::{Operation, Response};
+pub use operation::{Operation, Response, Responses};
 pub use morandi_compiler::{graphql::Budget, schema::Schema};
 pub use variables::Variable;
 
-mod caught;
 mod document;
 mod operation;
 mod rounds;
+mod run;
 mod served;
 #[cfg(test)]
 mod tests;
@@ -87,8 +87,10 @@ mod written;
 
 /// The answers of a program and the schema that they agree with, as one value.
 ///
-/// A field is found by its number in that schema, so the two never part. A clone is a count. A table
-/// goes to every thread in either kind of program, so the cores of a server can share one.
+/// A field is found by its number in that schema, so the two never part. A clone is a count. The
+/// table of a [`Shared`] program goes to every thread. That of a [`Local`](crate::Local) one stays on
+/// its own, since an answer in it may hold an `Rc`: a server with a program on each core makes a
+/// table on each, and the cores share the schema.
 ///
 /// ```
 /// use std::sync::Arc;
@@ -141,30 +143,22 @@ impl<R: Resolver, K: Kind> fmt::Debug for Table<R, K> {
 impl<R: Resolver, K: Kind> Answers<R, K> {
   /// The table that these are for `schema`, or the disagreements between the two.
   ///
-  /// What introspection reads needs no answer. A schema with a subscription is refused: no answer
-  /// gives a source of events yet. A variable of a custom scalar is checked by every type that
-  /// reads that scalar, whereas a literal is checked only by the one given it, so all readers of
-  /// one scalar should accept the same values.
+  /// What introspection reads needs no answer.
+  ///
+  /// Each field of a subscription's root is answered by a [`source`](crate::source), and no other
+  /// field is. So a schema in which a field can give that root, as `type Query { sub: Subscription }`
+  /// has one, is refused: nothing below that field could be answered. A field that gives an interface
+  /// or a union with the root among its objects can give it too.
+  ///
+  /// A variable of a custom scalar is checked by every type that reads that scalar, whereas a literal
+  /// is checked only by the one given it, so all readers of one scalar should accept the same values.
   pub fn check(self, schema: &Arc<Schema>) -> Result<Table<R, K>, Mismatches> {
-    if let Some(events) = schema.root(RootOperation::Subscription) {
-      return Err(no_source(schema, events));
-    }
     let rows = self.against(&Served::from(&**schema))?;
     Ok(Table {
       schema: Arc::clone(schema),
       rows: Arc::new(rows),
     })
   }
-}
-
-/// A mismatch for each field of `events`, the type of a subscription's root.
-fn no_source(schema: &Schema, events: TypeId) -> Mismatches {
-  let of = schema.name(schema.type_def(events).name());
-  let fields = schema.field_rows(events);
-  let fields = fields.map(|(_, field)| schema.name(field.name()));
-  let fields = fields.filter(|name| !is_reserved(name.as_bytes()));
-  let line = |name| format!("`{of}.{name}` is a source of events, and no answer gives one");
-  Mismatches(fields.map(line).collect())
 }
 
 /// A [`Table`], the resolver that answers what it asks, and what an operation may cost.
@@ -204,6 +198,25 @@ impl<R: Resolver, K: Holds<R> + Holds<Root>> Program<R, K> {
       none: Fields::from_iter([]),
       everything: Arc::new(Everything),
     }))
+  }
+}
+
+impl<R: Resolver, K: Kind> Parts<R, K> {
+  /// What one call owns.
+  fn call(
+    &self,
+    context: Held<R::Context, K>,
+    parents: Vec<Object<K>>,
+    written: Fields<K>,
+  ) -> Call<R, K> {
+    Call {
+      resolver: self.resolver.clone(),
+      context,
+      parents,
+      written,
+      want: self.everything.clone(),
+      parts: self.everything.clone(),
+    }
   }
 }
 

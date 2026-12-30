@@ -9,7 +9,13 @@ use core::{
 };
 use std::{boxed::Box, rc::Rc, sync::Arc};
 
+use futures_util::Stream;
 use sealed::{TOKEN, Token};
+
+use crate::{
+  Cx, Failure, Fields, Object, Resolver, Value,
+  table::{Call, Name, Read},
+};
 
 #[cfg(test)]
 mod tests;
@@ -45,6 +51,25 @@ pub trait Kind: sealed::Sealed + Copy + fmt::Debug + 'static {
   #[doc(hidden)]
   type Dyn<'f, T>: Future<Output = T> + Unpin;
 
+  /// A stream in a box.
+  #[doc(hidden)]
+  type Stream<'s, T>: Stream<Item = T> + Unpin;
+
+  /// What answers one parent at once.
+  #[doc(hidden)]
+  type AtOnce<R: Resolver>: ?Sized
+    + for<'c> Fn(
+      &'c R,
+      &'c Object<Self>,
+      &'c Fields<Self>,
+      &'c mut Read<Self>,
+      Cx<'c, R>,
+    ) -> Result<Value<Self>, Failure>;
+
+  /// What answers a call by a future of `T`.
+  #[doc(hidden)]
+  type Calls<R: Resolver, T: 'static>: ?Sized + Fn(Name, Call<R, Self>) -> Boxed<'static, T, Self>;
+
   /// The same value, without what the kind knows of it.
   #[doc(hidden)]
   fn plain(value: &Self::Any) -> &dyn Any;
@@ -65,6 +90,18 @@ impl Kind for Shared {
   type Owner = Arc<dyn Any + Send + Sync>;
   type Any = dyn Any + Send + Sync;
   type Dyn<'f, T> = Pin<Box<dyn Future<Output = T> + Send + 'f>>;
+  type Stream<'s, T> = Pin<Box<dyn Stream<Item = T> + Send + 's>>;
+  type AtOnce<R: Resolver> = dyn for<'c> Fn(
+      &'c R,
+      &'c Object<Self>,
+      &'c Fields<Self>,
+      &'c mut Read<Self>,
+      Cx<'c, R>,
+    ) -> Result<Value<Self>, Failure>
+    + Send
+    + Sync;
+  type Calls<R: Resolver, T: 'static> =
+    dyn Fn(Name, Call<R, Self>) -> Boxed<'static, T, Self> + Send + Sync;
 
   fn plain(value: &Self::Any) -> &dyn Any {
     value
@@ -75,6 +112,15 @@ impl Kind for Local {
   type Owner = Rc<dyn Any>;
   type Any = dyn Any;
   type Dyn<'f, T> = Pin<Box<dyn Future<Output = T> + 'f>>;
+  type Stream<'s, T> = Pin<Box<dyn Stream<Item = T> + 's>>;
+  type AtOnce<R: Resolver> = dyn for<'c> Fn(
+    &'c R,
+    &'c Object<Self>,
+    &'c Fields<Self>,
+    &'c mut Read<Self>,
+    Cx<'c, R>,
+  ) -> Result<Value<Self>, Failure>;
+  type Calls<R: Resolver, T: 'static> = dyn Fn(Name, Call<R, Self>) -> Boxed<'static, T, Self>;
 
   fn plain(value: &Self::Any) -> &dyn Any {
     value
@@ -126,3 +172,13 @@ impl<'f, F: Future + 'f> Boxes<'f, F> for Local {
 pub fn pin<'f, F: Future, K: Boxes<'f, F>>(future: F) -> Boxed<'f, F::Output, K> {
   Boxed(K::boxed(future, TOKEN))
 }
+
+/// The events of a subscription, one after another, in a box: `futures`' own `BoxStream` in a
+/// [`Shared`] program and its `LocalBoxStream` in a [`Local`] one. So `StreamExt` makes one of any
+/// stream, by `boxed` or by `boxed_local`, and `TryStreamExt::map_err` says what its error means.
+///
+/// It owns what it needs. The first `Err` in it is its last item: a client reads it, and the
+/// subscription is over.
+///
+/// [`source`](crate::source) takes any stream, so this is a name for a signature and nothing more.
+pub type Source<T, E = Failure, K = Shared> = <K as Kind>::Stream<'static, Result<T, E>>;

@@ -23,6 +23,9 @@ pub(crate) enum Datum<K: Kind> {
   /// What stands for the object of a root, which has no value. No resolver answers it, so a field
   /// whose parent is this one is a root field of the operation.
   Root,
+  /// What stands for the object of a subscription's root while one event is answered: the value of
+  /// the root's one field.
+  Event(Value<K>),
   /// What a resolver answered, or a part of it.
   Answered(Value<K>),
   /// What a client wrote, coerced by the schema.
@@ -34,7 +37,7 @@ impl<K: Kind> Datum<K> {
   pub(super) fn into_written(self) -> Written<K> {
     match self {
       Self::Written(written) => written,
-      Self::Root | Self::Answered(_) => Written::Null,
+      Self::Root | Self::Event(_) | Self::Answered(_) => Written::Null,
     }
   }
 }
@@ -143,7 +146,7 @@ impl<R: Resolver, K: Kind> session::Space for Space<R, K> {
   fn coerce_leaf(&mut self, value: Datum<K>, leaf: Leaf<'_>) -> Option<Datum<K>> {
     match value {
       Datum::Answered(value) => leaf_of(&self.table.schema, value, leaf).map(Datum::Answered),
-      Datum::Root | Datum::Written(_) => None,
+      Datum::Root | Datum::Event(_) | Datum::Written(_) => None,
     }
   }
 }

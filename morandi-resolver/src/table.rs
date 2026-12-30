@@ -11,7 +11,9 @@ use core::{
   ptr::NonNull,
   task::{Context, Poll},
 };
-use std::{collections::BTreeMap, format, string::String, sync::Arc, vec, vec::Vec};
+use std::{boxed::Box, collections::BTreeMap, format, string::String, sync::Arc, vec, vec::Vec};
+
+use futures_util::{Stream, StreamExt as _, stream};
 
 use crate::{
   Arguments, Boxed, Boxes, Cx, Each, Failure, Fields, Held, Holds, Kind, Level, Local, Member,
@@ -120,7 +122,7 @@ type Now<K> = Result<Value<K>, Failure>;
 
 /// What the arguments of one place in an operation were read into, whose type is put away. The first
 /// parent of the place reads them, and each parent is lent them.
-pub(crate) enum Read<K: Kind> {
+pub enum Read<K: Kind> {
   Not,
   /// Their reader was called. It has panicked, if anybody sees this.
   Begun,
@@ -150,31 +152,98 @@ impl<K: Kind> Read<K> {
   }
 }
 
-/// Answers one parent at once.
-type AtOnce<R, K> = dyn for<'c> Fn(&'c R, &'c Object<K>, &'c Fields<K>, &'c mut Read<K>, Cx<'c, R>) -> Now<K>
-  + Send
-  + Sync;
-
 pub(crate) enum Way<R: Resolver, K: Kind> {
-  AtOnce(Arc<AtOnce<R, K>>),
-  Later(Arc<dyn Levels<R, K>>),
-  Blocks(Arc<dyn Levels<R, K>>),
+  AtOnce {
+    answer: Box<K::AtOnce<R>>,
+    /// Whether it reads arguments, which are kept from one parent to the next.
+    has_args: bool,
+  },
+  Later(Box<K::Calls<R, Done<K>>>),
+  Blocks(Box<K::Calls<R, Done<K>>>),
+  Events {
+    open: Box<K::Calls<R, Opened<K>>>,
+    /// Whether to open the source and to ask it for an event blocks.
+    blocks: bool,
+  },
 }
 
 /// The answers of a call, one for each parent.
 pub(crate) type Done<K> = Vec<Result<Value<K>, Failure>>;
 
+/// The events of a subscription, each the value of its root field.
+pub(crate) type Events<K> = <K as Kind>::Stream<'static, Result<Value<K>, Failure>>;
+
+/// The answer of a call that opens a source.
+pub(crate) type Opened<K> = Result<Events<K>, Failure>;
+
 // ---- at once
 
-fn at_once<R: Resolver, P: 'static, T: Output<K>, K: Kind>(
+/// A kind of program whose table can keep the closure `F`. There is nothing to implement: the table
+/// of a [`Shared`] program goes to every thread, and keeps what is `Send` and `Sync`. That of a
+/// [`Local`] one stays on its thread, and keeps all.
+pub trait Keeps<F: 'static>: Kind {
+  /// `way` answers a parent by `answer`. It captures nothing of the application's.
+  #[doc(hidden)]
+  fn at_once<R: Resolver>(
+    answer: F,
+    way: impl for<'c> Fn(
+      &'c F,
+      &'c R,
+      &'c Object<Self>,
+      &'c Fields<Self>,
+      &'c mut Read<Self>,
+      Cx<'c, R>,
+    ) -> Now<Self>
+    + Send
+    + Sync
+    + 'static,
+    _: Token,
+  ) -> Box<Self::AtOnce<R>>;
+}
+
+macro_rules! keeps {
+  ($kind:ty $(, $bound:ident)*) => {
+    impl<F: $($bound +)* 'static> Keeps<F> for $kind {
+      fn at_once<R: Resolver>(
+        answer: F,
+        way: impl for<'c> Fn(
+          &'c F,
+          &'c R,
+          &'c Object<Self>,
+          &'c Fields<Self>,
+          &'c mut Read<Self>,
+          Cx<'c, R>,
+        ) -> Now<Self>
+        + Send
+        + Sync
+        + 'static,
+        _: Token,
+      ) -> Box<Self::AtOnce<R>> {
+        Box::new(move |resolver, parent, written, read, cx| {
+          way(&answer, resolver, parent, written, read, cx)
+        })
+      }
+    }
+  };
+}
+
+keeps!(Shared, Send, Sync);
+keeps!(Local);
+
+fn at_once<R: Resolver, P: 'static, T: Output<K>, K: Keeps<F>, F: 'static>(
   takes: Vec<Member<K>>,
-  answer: impl for<'c> Fn(&'c R, &'c Object<K>, &'c Fields<K>, &'c mut Read<K>, Cx<'c, R>) -> Now<K>
+  has_args: bool,
+  answer: F,
+  way: impl for<'c> Fn(&'c F, &'c R, &'c Object<K>, &'c Fields<K>, &'c mut Read<K>, Cx<'c, R>) -> Now<K>
   + Send
   + Sync
   + 'static,
 ) -> Answer<R, P, K> {
   Answer {
-    way: Way::AtOnce(Arc::new(answer)),
+    way: Way::AtOnce {
+      answer: K::at_once(answer, way, TOKEN),
+      has_args,
+    },
     gives: T::describe(),
     gives_kind: T::__kind(),
     gives_rows: rows_of::<T, K>(),
@@ -202,20 +271,31 @@ fn foreign<P: 'static, K: Kind>(object: &Object<K>) -> Failure {
 }
 
 /// Makes the field's value of its parent: `read(|product: &Product| product.id.clone())`.
-pub fn read<R: Resolver, P: 'static, T: Output<K>, K: Kind>(
-  read: impl Fn(&P) -> T + Send + Sync + 'static,
-) -> Answer<R, P, K> {
-  at_once::<R, P, T, K>(Vec::new(), move |_, object, written, _, _| {
+pub fn read<R, P, T, K, F>(read: F) -> Answer<R, P, K>
+where
+  R: Resolver,
+  P: 'static,
+  T: Output<K>,
+  K: Keeps<F>,
+  F: Fn(&P) -> T + 'static,
+{
+  at_once::<R, P, T, K, F>(Vec::new(), false, read, |read, _, object, written, _, _| {
     written.only(&[])?;
     Ok(read(parent(object)?).into_value())
   })
 }
 
 /// The same for a row that may not decode.
-pub fn try_read<R: Resolver, P: 'static, T: Output<K>, E: Into<Failure>, K: Kind>(
-  read: impl Fn(&P) -> Result<T, E> + Send + Sync + 'static,
-) -> Answer<R, P, K> {
-  at_once::<R, P, T, K>(Vec::new(), move |_, object, written, _, _| {
+pub fn try_read<R, P, T, E, K, F>(read: F) -> Answer<R, P, K>
+where
+  R: Resolver,
+  P: 'static,
+  T: Output<K>,
+  E: Into<Failure>,
+  K: Keeps<F>,
+  F: Fn(&P) -> Result<T, E> + 'static,
+{
+  at_once::<R, P, T, K, F>(Vec::new(), false, read, |read, _, object, written, _, _| {
     written.only(&[])?;
     read(parent(object)?).map(T::into_value).map_err(Into::into)
   })
@@ -223,16 +303,21 @@ pub fn try_read<R: Resolver, P: 'static, T: Output<K>, E: Into<Failure>, K: Kind
 
 /// Lends a part of the parent, which is shared and not copied: `lend(|product: &Product|
 /// &product.price)`.
-pub fn lend<R: Resolver, P: 'static, T: Output<K>, K: Kind>(
-  part: impl for<'x> Fn(&'x P) -> &'x T + Send + Sync + 'static,
-) -> Answer<R, P, K> {
-  at_once::<R, P, T, K>(Vec::new(), move |_, object, written, _, _| {
+pub fn lend<R, P, T, K, F>(part: F) -> Answer<R, P, K>
+where
+  R: Resolver,
+  P: 'static,
+  T: Output<K>,
+  K: Keeps<F>,
+  F: for<'x> Fn(&'x P) -> &'x T + 'static,
+{
+  at_once::<R, P, T, K, F>(Vec::new(), false, part, |part, _, object, written, _, _| {
     written.only(&[])?;
     let lent = object.lend().try_part(|any| {
       K::plain(any)
         .downcast_ref::<P>()
         .or_else(no_value)
-        .map(&part)
+        .map(part)
     });
     lent.map(T::view).ok_or_else(|| foreign::<P, K>(object))
   })
@@ -240,10 +325,15 @@ pub fn lend<R: Resolver, P: 'static, T: Output<K>, K: Kind>(
 
 /// Lends a part that may not be there, in whose place the field is `null`:
 /// `lend_option(|product: &Product| product.prices.first())`.
-pub fn lend_option<R: Resolver, P: 'static, T: Output<K>, K: Kind>(
-  part: impl for<'x> Fn(&'x P) -> Option<&'x T> + Send + Sync + 'static,
-) -> Answer<R, P, K> {
-  at_once::<R, P, Option<T>, K>(Vec::new(), move |_, object, written, _, _| {
+pub fn lend_option<R, P, T, K, F>(part: F) -> Answer<R, P, K>
+where
+  R: Resolver,
+  P: 'static,
+  T: Output<K>,
+  K: Keeps<F>,
+  F: for<'x> Fn(&'x P) -> Option<&'x T> + 'static,
+{
+  at_once::<R, P, Option<T>, K, F>(Vec::new(), false, part, |part, _, object, written, _, _| {
     written.only(&[])?;
     let lent = object
       .lend()
@@ -256,10 +346,16 @@ pub fn lend_option<R: Resolver, P: 'static, T: Output<K>, K: Kind>(
 }
 
 /// [`lend`] for a row that may not decode.
-pub fn try_lend<R: Resolver, P: 'static, T: Output<K>, E: Into<Failure>, K: Kind>(
-  part: impl for<'x> Fn(&'x P) -> Result<&'x T, E> + Send + Sync + 'static,
-) -> Answer<R, P, K> {
-  at_once::<R, P, T, K>(Vec::new(), move |_, object, written, _, _| {
+pub fn try_lend<R, P, T, E, K, F>(part: F) -> Answer<R, P, K>
+where
+  R: Resolver,
+  P: 'static,
+  T: Output<K>,
+  E: Into<Failure>,
+  K: Keeps<F>,
+  F: for<'x> Fn(&'x P) -> Result<&'x T, E> + 'static,
+{
+  at_once::<R, P, T, K, F>(Vec::new(), false, part, |part, _, object, written, _, _| {
     written.only(&[])?;
     let mut failure = None;
     let lent = object.lend().try_part(|any| {
@@ -278,34 +374,40 @@ pub fn try_lend<R: Resolver, P: 'static, T: Output<K>, E: Into<Failure>, K: Kind
 /// parent is answered, and every parent is lent the same `A`. The operation keeps it until it ends.
 /// So in a [`Shared`] program `A` is `Send` and `Sync`, as it is for [`level`], and in a [`Local`]
 /// one it may be anything.
-pub fn now<R, P, A, T, E, K>(
-  answer: impl for<'c> Fn(&'c R, &'c P, &'c A, Cx<'c, R>) -> Result<T, E> + Send + Sync + 'static,
-) -> Answer<R, P, K>
+///
+/// A field that takes nothing has `()` for its `A`, and nothing is kept for it.
+pub fn now<R, P, A, T, E, K, F>(answer: F) -> Answer<R, P, K>
 where
   R: Resolver,
   P: 'static,
   A: Arguments<K>,
   T: Output<K>,
   E: Into<Failure>,
-  K: Holds<A>,
+  K: Holds<A> + Keeps<F>,
+  F: for<'c> Fn(&'c R, &'c P, &'c A, Cx<'c, R>) -> Result<T, E> + 'static,
 {
-  let takes = A::describe();
-  let takes_nothing = takes.is_empty();
-  at_once::<R, P, T, K>(takes, move |resolver, object, written, read, cx| {
-    let parent = parent(object)?;
-    let nothing: A;
-    // Whoever asks keeps nothing for a field that takes nothing.
-    let args = match takes_nothing {
-      true => {
-        nothing = A::read(written)?;
-        &nothing
-      }
-      false => read.args(written)?,
-    };
-    answer(resolver, parent, args, cx)
-      .map(T::into_value)
-      .map_err(Into::into)
-  })
+  // Any type but this one is read, though it describes nothing: what its reader does is its own.
+  let has_args = TypeId::of::<A>() != TypeId::of::<()>();
+  at_once::<R, P, T, K, F>(
+    A::describe(),
+    has_args,
+    answer,
+    move |answer, resolver, object, written, read, cx| {
+      let parent = parent(object)?;
+      let nothing: A;
+      // Whoever asks keeps nothing for a field that takes nothing.
+      let args = match has_args {
+        true => read.args(written)?,
+        false => {
+          nothing = A::read(written)?;
+          &nothing
+        }
+      };
+      answer(resolver, parent, args, cx)
+        .map(T::into_value)
+        .map_err(Into::into)
+    },
+  )
 }
 
 // ---- later, for a whole level
@@ -415,12 +517,7 @@ type Types<P, A, T, E> = PhantomData<fn(P, A) -> (T, E)>;
 /// [`Local`] one runs all.
 pub trait Runs<L, R: Resolver>: Kind {
   #[doc(hidden)]
-  fn run(
-    level: Arc<L>,
-    field: Name,
-    call: Call<R, Self>,
-    _: Token,
-  ) -> Boxed<'static, Done<Self>, Self>;
+  fn calls(level: L, _: Token) -> Box<Self::Calls<R, Done<Self>>>;
 }
 
 /// Everything that one call owns.
@@ -505,19 +602,9 @@ pub(crate) fn report<R: Resolver>(
   resolver.report(context, &format!("{field:?}"), cause);
 }
 
-pub(crate) trait Levels<R: Resolver, K: Kind>: Send + Sync {
-  fn call(self: Arc<Self>, field: Name, call: Call<R, K>) -> Boxed<'static, Done<K>, K>;
-}
-
-impl<L: Send + Sync, R: Resolver, K: Runs<L, R>> Levels<R, K> for L {
-  fn call(self: Arc<Self>, field: Name, call: Call<R, K>) -> Boxed<'static, Done<K>, K> {
-    K::run(self, field, call, TOKEN)
-  }
-}
-
 /// Owns a level, and lends it. It says nothing of threads.
 async fn one_level<R, P, A, T, E, W, K>(
-  level: Arc<LevelOf<P, A, T, E, W>>,
+  level: Held<LevelOf<P, A, T, E, W>, K>,
   field: Name,
   call: Call<R, K>,
 ) -> Done<K>
@@ -539,7 +626,7 @@ where
       // `parents` is non-empty (`call.parents.is_empty()` returned above) and holds non-zero-sized
       // `&P` references, so its base address stays unique while `answer` is polled.
       let of = NonNull::from(parents.as_slice()).addr();
-      let answer = level.asks.ask(
+      let answer = level.get().asks.ask(
         call.resolver.get(),
         Level::of(&parents),
         &args,
@@ -562,13 +649,9 @@ where
   E: Into<Failure> + 'static,
   W: Asks<R, P, A, T, E, Shared> + Send + Sync + 'static,
 {
-  fn run(
-    level: Arc<LevelOf<P, A, T, E, W>>,
-    field: Name,
-    call: Call<R, Self>,
-    _: Token,
-  ) -> Boxed<'static, Done<Self>, Self> {
-    pin(one_level(level, field, call))
+  fn calls(level: LevelOf<P, A, T, E, W>, _: Token) -> Box<Self::Calls<R, Done<Self>>> {
+    let level: Held<_, Self> = Held::new(level);
+    Box::new(move |field, call| pin(one_level(level.clone(), field, call)))
   }
 }
 
@@ -581,33 +664,28 @@ where
   E: Into<Failure> + 'static,
   W: Asks<R, P, A, T, E, Local> + 'static,
 {
-  fn run(
-    level: Arc<LevelOf<P, A, T, E, W>>,
-    field: Name,
-    call: Call<R, Self>,
-    _: Token,
-  ) -> Boxed<'static, Done<Self>, Self> {
-    pin(one_level(level, field, call))
+  fn calls(level: LevelOf<P, A, T, E, W>, _: Token) -> Box<Self::Calls<R, Done<Self>>> {
+    let level: Held<_, Self> = Held::new(level);
+    Box::new(move |field, call| pin(one_level(level.clone(), field, call)))
   }
 }
 
 fn later<R, P, A, T, E, W, K>(
   asks: W,
-  way: impl FnOnce(Arc<dyn Levels<R, K>>) -> Way<R, K>,
+  way: impl FnOnce(Box<K::Calls<R, Done<K>>>) -> Way<R, K>,
 ) -> Answer<R, P, K>
 where
   R: Resolver,
   A: Arguments<K>,
   T: Output<K>,
   K: Runs<LevelOf<P, A, T, E, W>, R>,
-  LevelOf<P, A, T, E, W>: Send + Sync + 'static,
 {
   let level = LevelOf {
     asks,
     types: PhantomData,
   };
   Answer {
-    way: way(Arc::new(level)),
+    way: way(K::calls(level, TOKEN)),
     gives: T::describe(),
     gives_kind: T::__kind(),
     gives_rows: rows_of::<T, K>(),
@@ -623,11 +701,7 @@ where
   A: Arguments<K>,
   T: Output<K>,
   K: Runs<LevelOf<P, A, T, E, Later<F>>, R>,
-  F: for<'l> Fn(&'l R, Level<'l, P>, &'l A, Cx<'l, R>) -> Boxed<'l, Result<Each<T>, E>, K>
-    + Send
-    + Sync
-    + 'static,
-  LevelOf<P, A, T, E, Later<F>>: 'static,
+  F: for<'l> Fn(&'l R, Level<'l, P>, &'l A, Cx<'l, R>) -> Boxed<'l, Result<Each<T>, E>, K>,
 {
   later(Later(answer), Way::Later)
 }
@@ -639,9 +713,7 @@ where
   A: Arguments<K>,
   T: Output<K>,
   K: Runs<LevelOf<P, A, T, Failure, Plain<F, E>>, R>,
-  F:
-    for<'l> Fn(&'l R, Level<'l, P>, &'l A, Cx<'l, R>) -> Result<Each<T>, E> + Send + Sync + 'static,
-  LevelOf<P, A, T, Failure, Plain<F, E>>: 'static,
+  F: for<'l> Fn(&'l R, Level<'l, P>, &'l A, Cx<'l, R>) -> Result<Each<T>, E>,
 {
   later(Plain(answer, PhantomData), Way::Blocks)
 }
@@ -654,10 +726,203 @@ where
   A: Arguments<K>,
   T: Output<K>,
   K: Runs<LevelOf<Root, A, T, E, Alone<F>>, R>,
-  F: for<'l> Fn(&'l R, &'l A, Cx<'l, R>) -> Boxed<'l, Result<T, E>, K> + Send + Sync + 'static,
-  LevelOf<Root, A, T, E, Alone<F>>: 'static,
+  F: for<'l> Fn(&'l R, &'l A, Cx<'l, R>) -> Boxed<'l, Result<T, E>, K>,
 {
   later(Alone(answer), Way::Later)
+}
+
+// ---- the events of a subscription
+
+/// What opens the source of a subscription: one of the two below, each around a closure.
+pub trait Opens<R: Resolver, A, S, E, K: Kind> {
+  #[doc(hidden)]
+  fn open<'l>(
+    &'l self,
+    resolver: &'l R,
+    args: &'l A,
+    cx: Cx<'l, R>,
+    _: Token,
+  ) -> Boxed<'l, Result<S, E>, K>;
+}
+
+impl<R, A, S, E, K, F> Opens<R, A, S, E, K> for Later<F>
+where
+  R: Resolver,
+  K: Kind,
+  F: for<'l> Fn(&'l R, &'l A, Cx<'l, R>) -> Boxed<'l, Result<S, E>, K>,
+{
+  fn open<'l>(
+    &'l self,
+    resolver: &'l R,
+    args: &'l A,
+    cx: Cx<'l, R>,
+    _: Token,
+  ) -> Boxed<'l, Result<S, E>, K> {
+    (self.0)(resolver, args, cx)
+  }
+}
+
+impl<R, A, I, E, K, F> Opens<R, A, stream::Iter<I::IntoIter>, Failure, K> for Plain<F, E>
+where
+  R: Resolver,
+  I: IntoIterator,
+  E: Into<Failure>,
+  K: for<'l> Boxes<'l, Ready<Result<stream::Iter<I::IntoIter>, Failure>>>,
+  F: for<'l> Fn(&'l R, &'l A, Cx<'l, R>) -> Result<I, E>,
+{
+  fn open<'l>(
+    &'l self,
+    resolver: &'l R,
+    args: &'l A,
+    cx: Cx<'l, R>,
+    _: Token,
+  ) -> Boxed<'l, Result<stream::Iter<I::IntoIter>, Failure>, K> {
+    let events = (self.0)(resolver, args, cx);
+    pin(ready(events.map(stream::iter).map_err(Into::into)))
+  }
+}
+
+/// A closure that opens a source, with the types that its table does not show.
+pub struct SourceOf<A, S, E, W> {
+  opens: W,
+  types: PhantomData<fn(A) -> (S, E)>,
+}
+
+/// A kind of program that can run the source of `L`. There is nothing to implement, as in
+/// [`Runs`].
+pub trait Streams<L, R: Resolver>: Kind {
+  #[doc(hidden)]
+  fn sources(source: L, _: Token) -> Box<Self::Calls<R, Opened<Self>>>;
+}
+
+/// Opens a source, and says nothing of threads. The source keeps nothing of the call: what the view
+/// of its resolver holds, as a snapshot of the database is, ends with this.
+async fn one_source<R, A, S, T, X, E, W, K>(
+  source: Held<SourceOf<A, S, E, W>, K>,
+  field: Name,
+  call: Call<R, K>,
+) -> Result<impl Stream<Item = Result<Value<K>, Failure>> + use<R, A, S, T, X, E, W, K>, Failure>
+where
+  R: Resolver,
+  A: Arguments<K>,
+  S: Stream<Item = Result<T, X>>,
+  T: Output<K>,
+  X: Into<Failure>,
+  E: Into<Failure>,
+  W: Opens<R, A, S, E, K>,
+  K: Kind,
+{
+  let opened = match A::read(&call.written) {
+    Ok(args) => {
+      let opens = &source.get().opens;
+      let events = opens.open(call.resolver.get(), &args, call.cx(), TOKEN);
+      events.await.map_err(Into::into)
+    }
+    Err(failure) => Err(failure),
+  };
+  if let Some(cause) = opened.as_ref().err().and_then(Failure::cause) {
+    report(call.resolver.get(), call.context.get(), field, cause);
+  }
+  let events = opened?;
+  Ok(events.map(|event| event.map(T::into_value).map_err(Into::into)))
+}
+
+impl<R, A, S, T, X, E, W> Streams<SourceOf<A, S, E, W>, R> for Shared
+where
+  R: Resolver<Context: Send + Sync> + Send + Sync,
+  A: Arguments<Shared> + Send + Sync,
+  S: Stream<Item = Result<T, X>> + Send + 'static,
+  T: Output<Shared>,
+  X: Into<Failure> + 'static,
+  E: Into<Failure> + 'static,
+  W: Opens<R, A, S, E, Shared> + Send + Sync + 'static,
+{
+  fn sources(source: SourceOf<A, S, E, W>, _: Token) -> Box<Self::Calls<R, Opened<Self>>> {
+    let source: Held<_, Self> = Held::new(source);
+    Box::new(move |field, call| {
+      let opened = one_source(source.clone(), field, call);
+      pin(async move { Ok(Box::pin(opened.await?) as Events<Self>) })
+    })
+  }
+}
+
+impl<R, A, S, T, X, E, W> Streams<SourceOf<A, S, E, W>, R> for Local
+where
+  R: Resolver,
+  A: Arguments<Local>,
+  S: Stream<Item = Result<T, X>> + 'static,
+  T: Output<Local>,
+  X: Into<Failure> + 'static,
+  E: Into<Failure> + 'static,
+  W: Opens<R, A, S, E, Local> + 'static,
+{
+  fn sources(source: SourceOf<A, S, E, W>, _: Token) -> Box<Self::Calls<R, Opened<Self>>> {
+    let source: Held<_, Self> = Held::new(source);
+    Box::new(move |field, call| {
+      let opened = one_source(source.clone(), field, call);
+      pin(async move { Ok(Box::pin(opened.await?) as Events<Self>) })
+    })
+  }
+}
+
+fn events<R, A, S, T, X, E, W, K>(opens: W, blocks: bool) -> Answer<R, Root, K>
+where
+  R: Resolver,
+  A: Arguments<K>,
+  S: Stream<Item = Result<T, X>>,
+  T: Output<K>,
+  K: Streams<SourceOf<A, S, E, W>, R>,
+{
+  let source = SourceOf {
+    opens,
+    types: PhantomData,
+  };
+  Answer {
+    way: Way::Events {
+      open: K::sources(source, TOKEN),
+      blocks,
+    },
+    gives: T::describe(),
+    gives_kind: T::__kind(),
+    gives_rows: rows_of::<T, K>(),
+    takes: A::describe(),
+    parent: PhantomData,
+  }
+}
+
+/// Answers a field of a subscription's root: a future opens its source, a stream that gives one
+/// event after another.
+///
+/// It takes any stream of `Result`s that owns what it needs, [`Source`](crate::Source) among them.
+/// Each `Ok` is the value of the field for one event, and what is selected below is answered as
+/// anywhere else. The first `Err` ends the subscription, and a client reads it. One event is asked
+/// for at a time, and the next one when the response to it was taken.
+pub fn source<R, A, S, T, X, E, K, F>(open: F) -> Answer<R, Root, K>
+where
+  R: Resolver,
+  A: Arguments<K>,
+  S: Stream<Item = Result<T, X>>,
+  T: Output<K>,
+  K: Streams<SourceOf<A, S, E, Later<F>>, R>,
+  F: for<'l> Fn(&'l R, &'l A, Cx<'l, R>) -> Boxed<'l, Result<S, E>, K>,
+{
+  events(Later(open), false)
+}
+
+/// The same by a plain function, whose events are an iterator. To open it and to ask it for the next
+/// one may block.
+pub fn blocking_source<R, A, I, T, X, E, K, F>(open: F) -> Answer<R, Root, K>
+where
+  R: Resolver,
+  A: Arguments<K>,
+  I: IntoIterator<Item = Result<T, X>>,
+  T: Output<K>,
+  E: Into<Failure>,
+  K: Streams<SourceOf<A, stream::Iter<I::IntoIter>, Failure, Plain<F, E>>, R>
+    + for<'l> Boxes<'l, Ready<Result<stream::Iter<I::IntoIter>, Failure>>>,
+  F: for<'l> Fn(&'l R, &'l A, Cx<'l, R>) -> Result<I, E>,
+{
+  events(Plain(open, PhantomData), true)
 }
 
 // ---- objects, and the table of them
@@ -676,6 +941,13 @@ pub(crate) struct Field<R: Resolver, K: Kind> {
   pub(crate) gives_kind: Option<OutputKind>,
   pub(crate) gives_rows: Vec<(&'static str, Parent)>,
   pub(crate) takes: Vec<Member<K>>,
+}
+
+impl<R: Resolver, K: Kind> Field<R, K> {
+  /// Whether it gives one event after another.
+  pub(crate) const fn is_source(&self) -> bool {
+    matches!(self.way, Way::Events { .. })
+  }
 }
 
 /// The answers of the object type `name`, each by the name of its field.
@@ -799,6 +1071,9 @@ pub(crate) enum Asked {
   Later,
   /// The same, and its future blocks the thread that polls it, and is ready then.
   Blocks,
+  /// [`Table::open`], for the subscription that the field is the root of. Where it `blocks`, so do
+  /// the future and the stream that it gives.
+  Events { blocks: bool },
 }
 
 impl<R: Resolver, K: Kind> Table<R, K> {
@@ -817,10 +1092,13 @@ impl<R: Resolver, K: Kind> Table<R, K> {
   /// How the field of this number is asked, or `None` where nothing answers it.
   pub(crate) fn asked(&self, number: u32) -> Option<Asked> {
     self.field(number).map(|(_, field)| match field.way {
-      Way::AtOnce(_) if field.takes.is_empty() => Asked::AtOnce,
-      Way::AtOnce(_) => Asked::WithArgs,
+      Way::AtOnce {
+        has_args: false, ..
+      } => Asked::AtOnce,
+      Way::AtOnce { has_args: true, .. } => Asked::WithArgs,
       Way::Later(_) => Asked::Later,
       Way::Blocks(_) => Asked::Blocks,
+      Way::Events { blocks, .. } => Asked::Events { blocks },
     })
   }
 
@@ -837,7 +1115,7 @@ impl<R: Resolver, K: Kind> Table<R, K> {
     let Some((
       name,
       Field {
-        way: Way::AtOnce(answer),
+        way: Way::AtOnce { answer, .. },
         ..
       },
     )) = self.field(number)
@@ -862,8 +1140,28 @@ impl<R: Resolver, K: Kind> Table<R, K> {
           way: Way::Later(level) | Way::Blocks(level),
           ..
         },
-      ) => Some(Arc::clone(level).call(*name, call)),
+      ) => Some(level(*name, call)),
       _ => None,
     }
+  }
+
+  /// Opens the source of a subscription's root field.
+  pub(crate) fn open(&self, number: u32, call: Call<R, K>) -> Option<Boxed<'static, Opened<K>, K>> {
+    match self.field(number)? {
+      (
+        name,
+        Field {
+          way: Way::Events { open, .. },
+          ..
+        },
+      ) => Some(open(*name, call)),
+      _ => None,
+    }
+  }
+
+  /// The name of the field of this number.
+  #[cfg(feature = "graphql")]
+  pub(crate) fn name(&self, number: u32) -> Option<Name> {
+    self.field(number).map(|&(name, _)| name)
   }
 }

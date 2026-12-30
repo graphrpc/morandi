@@ -15,16 +15,12 @@ use morandi_proto::{
   session::{FieldCx, FieldError, Resolution, Resolve, ResolveToken, SourceCx, Space},
 };
 
-use super::{
-  Parts, Program,
-  caught::{caught, dropped},
-  value::Datum,
-  written::arguments,
-};
+use super::{Parts, Program, value::Datum, written::arguments};
 use crate::{
   Boxed, Cx, Failure, Fields, Held, Holds, Kind, Object, Resolver, Utf8Bytes, Value, Want,
+  caught::{caught, dropped},
   resolver::Everything,
-  table::{Asked, Call, Done, Read},
+  table::{Asked, Done, Opened, Read, report},
 };
 
 /// What a driver holds for one operation beside its session: it answers what can be answered at
@@ -49,7 +45,14 @@ pub(crate) struct Rounds<R: Resolver, K: Kind> {
   next: CallId,
   /// The calls that nobody waits for any more, and that the driver has still to hear of.
   unwanted: Vec<CallId>,
+  /// The call that opens the source of a subscription, until the driver takes it.
+  opening: Option<Opening<K>>,
+  /// The row of the field whose events these are.
+  events_of: Option<u32>,
 }
+
+/// The call that opens a source.
+pub(crate) type Opening<K> = Boxed<'static, Opened<K>, K>;
 
 /// Which call of an operation.
 pub(crate) type CallId = u64;
@@ -84,7 +87,44 @@ impl<R: Resolver, K: Kind> Rounds<R, K> {
       calls: BTreeMap::new(),
       next: 0,
       unwanted: Vec::new(),
+      opening: None,
+      events_of: None,
     }
+  }
+
+  /// The call that opens the source of a subscription, once it is there. A driver asks behind each
+  /// time that the session has lent, and gives the session what it answers.
+  pub(crate) fn opening(&mut self) -> Option<Opening<K>> {
+    self.opening.take()
+  }
+
+  /// A response was taken, and with it all that its event was: the view of the data that it read in
+  /// ends here. What is lent from here on is of the next event, and begins one of its own.
+  ///
+  /// All actions were taken before. So the last round was sent, and nobody waits for a call of it.
+  pub(crate) fn end_event(&mut self) {
+    // The next event would read in an old view else. The operation ends by this, as by any panic.
+    assert!(
+      self.gathered.is_empty() && self.calls.is_empty(),
+      "a response was taken while something below it was open"
+    );
+    dropped(self.view.take());
+  }
+
+  /// `failure`, by which a source ended, as a client reads it. The resolver is told its cause.
+  pub(crate) fn source_failed(&self, failure: &Failure) -> FieldError<Datum<K>> {
+    let program = self.program.parts();
+    let name = self.events_of.and_then(|row| program.table.rows.name(row));
+    if let (Some(cause), Some(name)) = (failure.cause(), name) {
+      // Whether the resolver panics as it is told changes nothing of what a client reads.
+      caught(|| report(program.resolver.get(), self.given.get(), name, cause));
+    }
+    self.error_of(failure)
+  }
+
+  /// `failure` as a client reads it.
+  pub(crate) fn error_of(&self, failure: &Failure) -> FieldError<Datum<K>> {
+    error_of(&self.program.parts().limits, failure)
   }
 
   /// Whether no call is out.
@@ -138,15 +178,7 @@ impl<R: Resolver, K: Kind> Rounds<R, K> {
         continue;
       }
       let program = self.program.parts();
-      let everything = &program.everything;
-      let call = Call {
-        resolver: program.resolver.clone(),
-        context: level.context,
-        parents: level.parents,
-        written: level.written,
-        want: everything.clone(),
-        parts: everything.clone(),
-      };
+      let call = program.call(level.context, level.parents, level.written);
       let Some(future) = program.table.rows.call(level.row, call) else {
         continue;
       };
@@ -213,6 +245,8 @@ impl<R: Resolver, K: Holds<R::Context>> Rounds<R, K> {
     let program = self.program.parts();
     let row = field.row().get();
     let (parent, is_root) = match field.parent_value() {
+      // The root's one field, whose value the event is.
+      Datum::Event(event) => return Ok(Some(event.clone())),
       Datum::Answered(Value::Object(object)) => (object, false),
       Datum::Root => (&program.root, true),
       // Nobody asks a leaf for a field.
@@ -280,9 +314,34 @@ impl<R: Resolver, K: Holds<R::Context>> Rounds<R, K> {
         self.give_up(before);
         Ok(None)
       }
+      // The root's type is that of another field too, below which nobody opens a source.
+      Some(Asked::Events { .. }) => Err(Failure::unknown()),
       // A table that agrees with its schema answers every field that can be asked for.
       None => Err(Failure::unknown()),
     }
+  }
+
+  /// The call that opens the source of `field`, in a view of its own.
+  fn open<S>(
+    &mut self,
+    variables: &Coerced<Datum<K>>,
+    field: &SourceField<'_, 'static, S, Datum<K>, Owned<S>>,
+  ) -> Result<Opening<K>, Failure>
+  where
+    S: AsRef<[u8]> + 'static,
+  {
+    let program = self.program.parts();
+    let row = field.row().get();
+    self.events_of = Some(row);
+    let written = match field.arguments() {
+      written if written.is_empty() => program.none.clone(),
+      written => arguments(&program.table.schema, written, variables)?,
+    };
+    let context = Held::new(program.resolver.get().begin(self.given.get()));
+    let call = program.call(context, Vec::new(), written);
+    let rows = &program.table.rows;
+    // `Answers::check` has seen to it that a source answers the field.
+    rows.open(row, call).ok_or_else(Failure::unknown)
   }
 }
 
@@ -313,11 +372,18 @@ where
 
   fn source(
     &mut self,
-    _: &mut SourceCx<'_, S, Sp, C>,
-    _: &SourceField<'_, 'static, S, Datum<K>, Owned<S>>,
+    cx: &mut SourceCx<'_, S, Sp, C>,
+    field: &SourceField<'_, 'static, S, Datum<K>, Owned<S>>,
   ) -> Resolution<(), Datum<K>> {
-    // No table with a subscription agrees with its schema, so nobody is asked for one.
-    Resolution::Error(FieldError::new("internal error"))
+    // As in `field`, a panic of the application's code does not cross the session.
+    let opening = caught(|| self.open(cx.variables(), field));
+    match opening.unwrap_or_else(|| Err(Failure::unknown())) {
+      Ok(opening) => {
+        self.opening = Some(opening);
+        Resolution::Pending
+      }
+      Err(failure) => Resolution::Error(self.error_of(&failure)),
+    }
   }
 }
 

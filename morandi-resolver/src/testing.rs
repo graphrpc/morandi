@@ -31,6 +31,27 @@ macro_rules! in_both_kinds {
 }
 pub(crate) use in_both_kinds;
 
+/// The same for rows that make answers, each a plain function in which `K` is the kind. A table
+/// keeps a closure, whose type has no name, so no function that is generic over the kind makes one.
+#[cfg(feature = "graphql")]
+macro_rules! tables_of_both_kinds {
+  ($($(#[$attribute:meta])* fn $row:ident() $body:block)+) => {
+    mod shared_tables {
+      use super::*;
+      type K = crate::Shared;
+      $($(#[$attribute])* #[test] fn $row() $body)+
+    }
+
+    mod local_tables {
+      use super::*;
+      type K = crate::Local;
+      $($(#[$attribute])* #[test] fn $row() $body)+
+    }
+  };
+}
+#[cfg(feature = "graphql")]
+pub(crate) use tables_of_both_kinds;
+
 struct Unpark(Thread);
 
 impl Wake for Unpark {

@@ -1,9 +1,13 @@
 //! What goes wrong, and what a client reads of it.
 
 use core::{convert::Infallible, error::Error, fmt};
-use std::{boxed::Box, sync::Arc};
+use std::{
+  boxed::Box,
+  string::{String, ToString as _},
+  sync::Arc,
+};
 
-use crate::Utf8Bytes;
+use crate::{Utf8Bytes, caught::dropped};
 
 #[cfg(test)]
 mod tests;
@@ -41,7 +45,53 @@ pub struct Failure(Arc<Inner>);
 struct Inner {
   message: Utf8Bytes,
   code: Option<Utf8Bytes>,
-  cause: Option<Arc<dyn Error + Send + Sync>>,
+  cause: Cause,
+}
+
+/// What the application gave, if it gave anything. Its destructor is the application's code, and may
+/// panic where the last clone of a failure goes: in the middle of an answer, or of a row beside it.
+/// That ends here, and changes nothing of what a client reads.
+#[derive(Clone, Default)]
+struct Cause(Option<Arc<dyn Error + Send + Sync>>);
+
+impl Drop for Cause {
+  fn drop(&mut self) {
+    if let Some(cause) = self.0.take() {
+      dropped(cause);
+    }
+  }
+}
+
+/// What an error says, and what its sources say.
+#[derive(Debug)]
+struct Told {
+  says: String,
+  source: Option<Box<Self>>,
+}
+
+impl Told {
+  /// `error` with its sources, as many as are left of `most`: an error can be its own source.
+  fn of(error: &(dyn Error + '_), most: u32) -> Self {
+    let left = most.saturating_sub(1);
+    let source = error.source().filter(|_| left > 0);
+    Self {
+      says: error.to_string(),
+      source: source.map(|source| Box::new(Self::of(source, left))),
+    }
+  }
+}
+
+impl fmt::Display for Told {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_str(&self.says)
+  }
+}
+
+impl Error for Told {
+  fn source(&self) -> Option<&(dyn Error + 'static)> {
+    let source = self.source.as_deref()?;
+    Some(source)
+  }
 }
 
 impl Failure {
@@ -50,7 +100,7 @@ impl Failure {
     Self(Arc::new(Inner {
       message: message.into(),
       code: None,
-      cause: None,
+      cause: Cause::default(),
     }))
   }
 
@@ -58,12 +108,42 @@ impl Failure {
   /// (as `` `after`: internal error ``). Nothing of `cause` is read by a client:
   /// [`Resolver::report`](crate::Resolver::report) is given `cause`.
   ///
-  /// An error that cannot leave its thread is given by its text:
-  /// `Failure::internal(error.to_string())`.
+  /// A `Failure` goes to any thread, and so does what is given here. One that stays on its own, as
+  /// an error with an `Rc` in it does, is given to [`internal_text`](Self::internal_text).
   pub fn internal(cause: impl Into<Box<dyn Error + Send + Sync>>) -> Self {
     let mut failure = Self::unknown();
-    Arc::make_mut(&mut failure.0).cause = Some(cause.into().into());
+    Arc::make_mut(&mut failure.0).cause = Cause(Some(cause.into().into()));
     failure
+  }
+
+  /// The same for an error of any type. It may stay on its thread, as one of a
+  /// [`Local`](crate::Local) program does, and it may borrow.
+  ///
+  /// It is kept by what it says: [`Resolver::report`](crate::Resolver::report) is given an error with
+  /// its text, whose sources have the texts of its own, up to thirty-two in all.
+  ///
+  /// ```
+  /// use std::rc::Rc;
+  ///
+  /// use morandi_resolver::Failure;
+  ///
+  /// #[derive(Debug)]
+  /// struct Torn(Rc<str>);
+  ///
+  /// impl std::fmt::Display for Torn {
+  ///   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+  ///     write!(f, "the disk at {} is gone", self.0)
+  ///   }
+  /// }
+  ///
+  /// impl std::error::Error for Torn {}
+  ///
+  /// let failure = Failure::internal_text(&Torn("/var/shop".into()));
+  /// assert_eq!(failure.message(), "internal error");
+  /// assert_eq!(failure.cause().unwrap().to_string(), "the disk at /var/shop is gone");
+  /// ```
+  pub fn internal_text(cause: &(dyn Error + '_)) -> Self {
+    Self::internal(Told::of(cause, 32))
   }
 
   /// An internal error of which nobody knows more.
@@ -99,7 +179,7 @@ impl Failure {
 
   /// What was given to [`internal`](Self::internal). It is for a log, and a transport never sends it.
   pub fn cause(&self) -> Option<&(dyn Error + 'static)> {
-    let cause = self.0.cause.as_deref()?;
+    let cause = self.0.cause.0.as_deref()?;
     Some(cause)
   }
 }

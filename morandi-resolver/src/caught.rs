@@ -4,7 +4,8 @@ use core::mem;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// Runs `code`. `None` where it panicked. What it had begun to change is for its caller to judge.
-pub(super) fn caught<T>(code: impl FnOnce() -> T) -> Option<T> {
+#[cfg(feature = "graphql")]
+pub(crate) fn caught<T>(code: impl FnOnce() -> T) -> Option<T> {
   match catch_unwind(AssertUnwindSafe(code)) {
     Ok(value) => Some(value),
     Err(payload) => {
@@ -15,7 +16,7 @@ pub(super) fn caught<T>(code: impl FnOnce() -> T) -> Option<T> {
 }
 
 /// Drops `value`, whose destructor may panic.
-pub(super) fn dropped<T>(value: T) {
+pub(crate) fn dropped<T>(value: T) {
   let Err(payload) = catch_unwind(AssertUnwindSafe(|| drop(value))) else {
     return;
   };

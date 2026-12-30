@@ -19,6 +19,7 @@
   )
 )]
 
+mod caught;
 mod failure;
 #[cfg(feature = "graphql")]
 pub mod graphql;
@@ -45,15 +46,15 @@ pub use held::{Held, Holds, Lent};
 #[doc(hidden)]
 pub use input::__has_unique_names;
 pub use input::{Arguments, Fields, Input, Items, Member, Own, Shape, Written};
-pub use kind::{Boxed, Boxes, Kind, Local, Shared, pin};
+pub use kind::{Boxed, Boxes, Kind, Local, Shared, Source, pin};
 pub use level::{Each, Level};
 pub use packvec_0_3::Utf8Bytes;
 pub use resolver::{Cx, Resolver, Want};
 #[cfg(feature = "graphql")]
 pub use table::check::Mismatches;
 pub use table::{
-  Answer, Answers, ObjectAnswers, Root, blocking, lend, lend_option, level, now, object, read,
-  root, try_lend, try_read,
+  Answer, Answers, ObjectAnswers, Root, blocking, blocking_source, lend, lend_option, level, now,
+  object, read, root, source, try_lend, try_read,
 };
 pub use value::{List, Object, ObjectType, Output, Type, Value};
 #[doc(hidden)]

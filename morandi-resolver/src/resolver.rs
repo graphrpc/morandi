@@ -56,7 +56,8 @@ pub trait Resolver: 'static {
 
   /// The context of a new view of the data, from the one that was authenticated.
   ///
-  /// It is called once for a query, and once for each event of a subscription. For a mutation it is
+  /// It is called once for a query. For a subscription it is called for the call that opens its
+  /// source, before that call, and once for each event. For a mutation it is
   /// called for the resolver of each root field, and again for what is selected below that field,
   /// which so sees what the resolver has written. It is called when the first field of a view is
   /// asked for, and never for a view of which nothing is asked. A call of an older view that was
@@ -71,6 +72,10 @@ pub trait Resolver: 'static {
   /// parents failed. For a variable of a scalar of the schema's own, which is read before any field
   /// is asked for, it is told the scalar's name, and where an operation cannot go on by a defect of
   /// this crate, `the operation`. A panic is not told: the panic hook has it.
+  ///
+  /// `context` is that of the view in which it happened. For a source that has opened and ends with
+  /// an error no view is open. It is then told the root's field, and the context that the caller
+  /// gave, of which no view was begun. A variable and `the operation` come with that one too.
   ///
   /// This body writes a line to standard error, until the application has a better place for it.
   fn report(&self, _context: &Self::Context, field: &str, error: &(dyn Error + 'static)) {

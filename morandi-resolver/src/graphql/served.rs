@@ -23,6 +23,7 @@ impl From<&Schema> for Served {
     let of = |id: TypeId, kind| match kind {
       TypeKind::Object => Of::Object {
         is_root: is_root(id),
+        gives_events: schema.root(RootOperation::Subscription) == Some(id),
         fields: schema
           .field_rows(id)
           .map(|(row, field)| ServedField {
