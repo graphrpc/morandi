@@ -4,7 +4,7 @@ use core::fmt;
 use std::{format, vec::Vec};
 
 use morandi_proto::{
-  Leaf,
+  EnumLeaf, Leaf,
   coerce::{Build, Input, Literal, Refusal},
   json::{self, Json},
   session,
@@ -174,13 +174,10 @@ pub(super) fn leaf_of<K: Kind>(
 }
 
 /// Whether the enum `of` of `schema` has the value `name`.
-fn is_value_of(schema: &Schema, of: &str, name: &str) -> bool {
-  let of = schema
-    .sym(of.as_bytes())
-    .and_then(|of| schema.type_of_sym(of));
-  let value = schema.sym(name.as_bytes());
-  of.zip(value)
-    .is_some_and(|(of, value)| schema.has_enum_value(of, value))
+fn is_value_of(schema: &Schema, of: EnumLeaf<'_>, name: &str) -> bool {
+  schema
+    .sym(name.as_bytes())
+    .is_some_and(|value| schema.has_enum_value(of.id(), value))
 }
 
 /// Writes a leaf that [`leaf_of`] let stand, or a part of an error's `extensions`.

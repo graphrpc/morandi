@@ -761,3 +761,63 @@ mod two_parents_of_one_object {}
 /// });
 /// ```
 mod one_answer_for_a_level {}
+
+/// An answer keeps the exact parent type it was written for.
+///
+/// ```compile_fail,E0308
+/// use morandi_resolver::{Answer, Failure, Resolver, read};
+///
+/// struct Shop;
+/// impl Resolver for Shop {
+///   type Context = ();
+///   type Error = Failure;
+/// }
+///
+/// let answer: Answer<Shop, fn(&'static ())> = read(|_: &fn(&'static ())| 1_i32);
+/// let coerced: Answer<Shop, fn(&())> = answer;
+/// let _ = coerced;
+/// ```
+///
+/// ```
+/// use morandi_resolver::{Answer, Failure, Resolver, read};
+///
+/// struct Shop;
+/// impl Resolver for Shop {
+///   type Context = ();
+///   type Error = Failure;
+/// }
+///
+/// let answer: Answer<Shop, fn(&'static ())> = read(|_: &fn(&'static ())| 1_i32);
+/// let kept: Answer<Shop, fn(&'static ())> = answer;
+/// let _ = kept;
+/// ```
+mod a_parent_type_cannot_widen {}
+
+/// A `union!` variant names the exact payload type of that variant.
+///
+/// ```compile_fail,E0308
+/// use morandi_resolver::union;
+///
+/// struct A;
+/// struct B;
+/// enum Hit {
+///   A(A),
+///   B(B),
+/// }
+/// union! { Hit = "Hit" { A(B) = "A", B(A) = "B" } }
+/// let _ = (Hit::A(A), Hit::B(B));
+/// ```
+///
+/// ```
+/// use morandi_resolver::union;
+///
+/// struct A;
+/// struct B;
+/// enum Hit {
+///   A(A),
+///   B(B),
+/// }
+/// union! { Hit = "Hit" { A(A) = "A", B(B) = "B" } }
+/// let _ = (Hit::A(A), Hit::B(B));
+/// ```
+mod a_union_variant_names_its_own_type {}

@@ -1,7 +1,10 @@
 //! What a field answers: each value is a view of what a resolver made, and copies nothing of it but
 //! a `String`.
 
-use core::fmt;
+use core::{
+  any::{TypeId, type_name},
+  fmt,
+};
 use std::{boxed::Box, string::String, vec::Vec};
 
 use crate::{Held, Holds, Kind, Lent, Shared, Utf8Bytes};
@@ -202,6 +205,28 @@ pub enum OutputKind {
   Abstract,
 }
 
+/// The Rust row types that an [`Output`] can yield for schema object types, collected at startup.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct Rows {
+  entries: Vec<(&'static str, TypeId, &'static str)>,
+}
+
+impl Rows {
+  /// Records that this output can yield a `T` row for the schema object named `name`.
+  #[doc(hidden)]
+  pub fn push<T: 'static>(&mut self, name: &'static str) {
+    self
+      .entries
+      .push((name, TypeId::of::<T>(), type_name::<T>()));
+  }
+
+  /// Takes the collected `(schema_object_name, rust_type_id, rust_type_name)` entries.
+  pub(crate) fn into_entries(self) -> Vec<(&'static str, TypeId, &'static str)> {
+    self.entries
+  }
+}
+
 /// A Rust type that stands for one object type. [`object!`](crate::object!) implements it.
 pub trait ObjectType {
   /// The name of that type in the schema.
@@ -246,13 +271,19 @@ pub trait ObjectType {
 ///
 /// No reference is an answer, since what a call lends ends with the call. A program whose rows live
 /// for ever may say otherwise for a type of its own: `impl Output for &'static Country`.
+///
+/// Startup validation checks the Rust row types declared by [`object!`](crate::object!) and
+/// [`union!`](crate::union!) against the parent type each schema object's fields are read off.
+/// When a hand-written `Output` does not declare its rows, startup validation skips row-type
+/// checking for it and the runtime downcast check remains.
 #[diagnostic::on_unimplemented(
   message = "`{Self}` is not what a field can answer",
   note = "`object!` and `union!` say what a type of your own stands for"
 )]
 pub trait Output<K: Kind = Shared>: Sized + 'static {
   /// Its type in the schema, which the start of a program compares with the field's own (and its
-  /// kind where both sides say it; enum values and union members of an answer are not compared).
+  /// kind and object row types where both sides say them; enum values and whether a union variant
+  /// belongs to a union are not compared).
   fn describe() -> Type;
 
   /// Its kind in the schema, when declared by the type or its macro. Hand-written implementations
@@ -261,6 +292,12 @@ pub trait Output<K: Kind = Shared>: Sized + 'static {
   fn __kind() -> Option<OutputKind> {
     None
   }
+
+  /// The Rust row types that values of this output can hold for schema object types, when declared
+  /// by the type or its macro. Hand-written implementations leave this empty; startup validation
+  /// then skips row-type checking and the runtime downcast check remains.
+  #[doc(hidden)]
+  fn __rows(_rows: &mut Rows) {}
 
   /// The value of one that somebody else owns. A leaf reads it, and what is no leaf keeps a part.
   fn view(part: Lent<'_, Self, K>) -> Value<K>;
@@ -327,6 +364,10 @@ impl<T: Output<K>, K: Kind> Output<K> for Option<T> {
     T::__kind()
   }
 
+  fn __rows(rows: &mut Rows) {
+    T::__rows(rows);
+  }
+
   fn view(option: Lent<'_, Self, K>) -> Value<K> {
     option.try_part(Option::as_ref).map_or(Value::Null, T::view)
   }
@@ -345,6 +386,10 @@ impl<T: Output<K>, K: Kind> Output<K> for Box<T> {
     T::__kind()
   }
 
+  fn __rows(rows: &mut Rows) {
+    T::__rows(rows);
+  }
+
   fn view(boxed: Lent<'_, Self, K>) -> Value<K> {
     T::view(boxed.part(|boxed| &**boxed))
   }
@@ -361,6 +406,10 @@ impl<T: Output<K>, K: Holds<Vec<T>>> Output<K> for Vec<T> {
 
   fn __kind() -> Option<OutputKind> {
     T::__kind()
+  }
+
+  fn __rows(rows: &mut Rows) {
+    T::__rows(rows);
   }
 
   fn view(items: Lent<'_, Self, K>) -> Value<K> {
@@ -392,6 +441,10 @@ macro_rules! object {
         ::core::option::Option::Some($crate::OutputKind::Object)
       }
 
+      fn __rows(__morandi_rows: &mut $crate::Rows) {
+        __morandi_rows.push::<Self>($name);
+      }
+
       fn view(__morandi_row: $crate::Lent<'_, Self, __MorandiK>) -> $crate::Value<__MorandiK> {
         $crate::Value::Object($crate::Object::named(__morandi_row.keep(), $name))
       }
@@ -421,7 +474,9 @@ macro_rules! object {
 /// union! { Found = "Found" { Product(Product) = "Product", Customer(Customer) = "Customer" } }
 /// ```
 ///
-/// Its value is the object in it.
+/// Its value is the object in it. Each variant stands for the exact type written in it: `Box<T>`
+/// is not unwrapped by the macro, so `Answers::check` refuses `Box<Product>` when `Product`'s
+/// fields read `Product`.
 #[macro_export]
 macro_rules! union {
   ($type:ty = $name:literal {}) => {
@@ -456,11 +511,18 @@ macro_rules! union {
         ::core::option::Option::Some($crate::OutputKind::Abstract)
       }
 
+      fn __rows(__morandi_rows: &mut $crate::Rows) {
+        $(__morandi_rows.push::<$member>($of);)+
+      }
+
       fn view(__morandi_one: $crate::Lent<'_, Self, __MorandiK>) -> $crate::Value<__MorandiK> {
         match __morandi_one.get() {
           $(Self::$variant(_) => {
             let __morandi_member = __morandi_one.try_part(|__morandi_one| match __morandi_one {
-              Self::$variant(__morandi_member) => ::core::option::Option::Some(__morandi_member),
+              Self::$variant(__morandi_member) => {
+                let __morandi_member: &$member = __morandi_member;
+                ::core::option::Option::Some(__morandi_member)
+              }
               #[allow(unreachable_patterns)]
               _ => ::core::option::Option::None,
             });
@@ -474,6 +536,7 @@ macro_rules! union {
       fn into_value(self) -> $crate::Value<__MorandiK> {
         $crate::Value::Object(match self {
           $(Self::$variant(__morandi_member) => {
+            let __morandi_member: $member = __morandi_member;
             $crate::Object::named($crate::Held::new(__morandi_member), $of)
           })+
         })

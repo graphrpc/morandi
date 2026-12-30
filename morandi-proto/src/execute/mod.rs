@@ -86,8 +86,8 @@ use crate::{
 };
 
 use super::{
-  Argument, ArgumentSource, Error, Extensions, FieldRequest, Leaf, Node, ReqId, ResponseStream,
-  SourceEventError, SourceField, Values,
+  Argument, ArgumentSource, EnumLeaf, Error, Extensions, FieldRequest, Leaf, Node, ReqId,
+  ResponseStream, SourceEventError, SourceField, Values,
   collect::{
     Admission, Allowance, Compared, Fault, InternerMark, Unstored, Visits, collect_fields,
     collect_merged, collect_set, metered_variable_key, scan_eq,
@@ -6146,7 +6146,7 @@ where
   fn leaf<'r>(schema: &'r Schema, base: TypeId, kind: TypeKind) -> Leaf<'r> {
     let name = schema.name(schema.type_def(base).name());
     if kind == TypeKind::Enum {
-      return Leaf::Enum(name);
+      return Leaf::Enum(EnumLeaf::new(base, name));
     }
     match name {
       "Int" => Leaf::Int,

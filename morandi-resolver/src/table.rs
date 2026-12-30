@@ -15,7 +15,7 @@ use std::{collections::BTreeMap, format, string::String, sync::Arc, vec, vec::Ve
 
 use crate::{
   Arguments, Boxed, Boxes, Cx, Each, Failure, Fields, Held, Holds, Kind, Level, Local, Member,
-  Object, Output, OutputKind, Resolver, Shared, Type, Value, Written,
+  Object, Output, OutputKind, Resolver, Rows, Shared, Type, Value, Written,
   input::Reads,
   kind::sealed::{TOKEN, Token},
   pin,
@@ -54,6 +54,29 @@ impl Parent {
   pub(crate) fn is(self, other: Self) -> bool {
     self.id == other.id
   }
+
+  /// The Rust `TypeId` of this parent type.
+  pub(crate) const fn id(self) -> TypeId {
+    self.id
+  }
+}
+
+fn rows_of<T: Output<K>, K: Kind>() -> Vec<(&'static str, Parent)> {
+  let mut rows = Rows::default();
+  T::__rows(&mut rows);
+  rows
+    .into_entries()
+    .into_iter()
+    .map(|(name, id, type_name)| {
+      (
+        name,
+        Parent {
+          id,
+          name: type_name,
+        },
+      )
+    })
+    .collect()
 }
 
 /// A root as a `P`, where `P` is [`Root`]: it has no value, so it is in no row.
@@ -87,8 +110,9 @@ pub struct Answer<R: Resolver, P, K: Kind = Shared> {
   way: Way<R, K>,
   gives: Type,
   gives_kind: Option<OutputKind>,
+  gives_rows: Vec<(&'static str, Parent)>,
   takes: Vec<Member<K>>,
-  parent: PhantomData<fn(P)>,
+  parent: PhantomData<fn(P) -> P>,
 }
 
 /// What a field gives that is answered at once.
@@ -153,6 +177,7 @@ fn at_once<R: Resolver, P: 'static, T: Output<K>, K: Kind>(
     way: Way::AtOnce(Arc::new(answer)),
     gives: T::describe(),
     gives_kind: T::__kind(),
+    gives_rows: rows_of::<T, K>(),
     takes,
     parent: PhantomData,
   }
@@ -585,6 +610,7 @@ where
     way: way(Arc::new(level)),
     gives: T::describe(),
     gives_kind: T::__kind(),
+    gives_rows: rows_of::<T, K>(),
     takes: A::describe(),
     parent: PhantomData,
   }
@@ -648,6 +674,7 @@ pub(crate) struct Field<R: Resolver, K: Kind> {
   way: Way<R, K>,
   pub(crate) gives: Type,
   pub(crate) gives_kind: Option<OutputKind>,
+  pub(crate) gives_rows: Vec<(&'static str, Parent)>,
   pub(crate) takes: Vec<Member<K>>,
 }
 
@@ -661,6 +688,7 @@ pub fn object<R: Resolver, P: 'static, K: Holds<P>>(
       way,
       gives,
       gives_kind,
+      gives_rows,
       takes,
       ..
     } = answer;
@@ -670,6 +698,7 @@ pub fn object<R: Resolver, P: 'static, K: Holds<P>>(
         way,
         gives,
         gives_kind,
+        gives_rows,
         takes,
       },
     )

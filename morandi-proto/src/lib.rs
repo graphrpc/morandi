@@ -531,7 +531,7 @@ pub use response::{Ancestors, Children, INLINE_SEGMENTS, Node, Path, PathIter, S
 pub use subscribe::{ResponseStream, SourceEventError};
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
-pub use values::{Leaf, Values};
+pub use values::{EnumLeaf, Leaf, Values};
 
 /// The features this crate was compiled with, as constants the umbrella asserts against.
 ///

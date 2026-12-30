@@ -1,6 +1,6 @@
 //! A table against the schema that it is to answer.
 
-use core::{any::TypeId, fmt};
+use core::{any::TypeId, fmt, mem};
 use std::{
   borrow::ToOwned,
   boxed::Box,
@@ -309,6 +309,8 @@ impl<R: Resolver, K: Kind> Answers<R, K> {
     let mut found = BTreeMap::new();
     let mut seen = BTreeSet::new();
     let mut scalars: BTreeMap<String, Vec<Reads<K>>> = BTreeMap::new();
+    let mut parents: BTreeMap<&str, Parent> = BTreeMap::new();
+    let mut row_checks: Vec<(String, Vec<(&'static str, Parent)>)> = Vec::new();
     for (of, is_root, fields) in objects(served) {
       let mut fields = fields
         .iter()
@@ -323,8 +325,9 @@ impl<R: Resolver, K: Kind> Answers<R, K> {
       };
       // The first field that is answered, and the type that it is read off: a row is of one type.
       let mut first: Option<(&str, Parent)> = None;
+      let mut same_parent = true;
       for field in fields {
-        let Some((name, (answer, parent))) = answers.remove_entry(&*field.name) else {
+        let Some((name, (mut answer, parent))) = answers.remove_entry(&*field.name) else {
           wrong.push(format!("nothing answers `{of}.{}`", field.name));
           continue;
         };
@@ -337,6 +340,7 @@ impl<R: Resolver, K: Kind> Answers<R, K> {
         } else {
           let (other, read) = *first.get_or_insert((name, parent));
           if !parent.is(read) {
+            same_parent = false;
             wrong.push(format!(
               "`{at}` is read off `{}`, and `{of}.{other}` off `{}`",
               parent.name, read.name
@@ -352,6 +356,8 @@ impl<R: Resolver, K: Kind> Answers<R, K> {
           schema.output_kind_mismatch(&at, &answer.gives, answer.gives_kind, &field.ty)
         {
           wrong.push(mismatch);
+        } else if !answer.gives_rows.is_empty() {
+          row_checks.push((at.clone(), mem::take(&mut answer.gives_rows)));
         }
         let mut walk = Walk {
           schema: &schema,
@@ -362,11 +368,36 @@ impl<R: Resolver, K: Kind> Answers<R, K> {
         walk.members(&at, "argument", &answer.takes, &field.takes);
         found.insert(field.number, (Name { of, field: name }, answer));
       }
+      // Root object types accept any object as a parent, and an object whose own fields disagree on
+      // their parent type has no single row type to compare producers against.
+      if !is_root
+        && same_parent
+        && let Some((_, read)) = first
+      {
+        parents.insert(of, read);
+      }
       let left = answers.into_keys();
       wrong.extend(left.map(|name| format!("the schema has no `{of}.{name}`")));
     }
     let left = ours.into_keys();
     wrong.extend(left.map(|name| format!("the schema has no object type `{name}`")));
+
+    for (at, gives_rows) in row_checks {
+      let mut checked = BTreeSet::new();
+      for (row_name, given) in gives_rows {
+        if !checked.insert((row_name, given.id())) {
+          continue;
+        }
+        if let Some(&expected) = parents.get(row_name)
+          && !given.is(expected)
+        {
+          wrong.push(format!(
+            "`{at}` gives `{}` for `{row_name}`, whose fields are read off `{}`",
+            given.name, expected.name
+          ));
+        }
+      }
+    }
 
     if !wrong.is_empty() {
       return Err(Mismatches(wrong));

@@ -36,6 +36,41 @@
 //! column buffer, and only the service knows which.
 
 use derive_more::{IsVariant, TryUnwrap, Unwrap};
+use morandi_compiler::schema::TypeId;
+
+/// An enum type named by [`Leaf::Enum`], carrying its schema [`TypeId`] alongside its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct EnumLeaf<'a> {
+  id: TypeId,
+  name: &'a str,
+}
+
+impl<'a> EnumLeaf<'a> {
+  /// Creates an [`EnumLeaf`] for the schema enum `id` named `name`.
+  #[inline]
+  pub const fn new(id: TypeId, name: &'a str) -> Self {
+    Self { id, name }
+  }
+
+  /// Returns the enum's schema [`TypeId`].
+  #[inline]
+  pub const fn id(&self) -> TypeId {
+    self.id
+  }
+
+  /// Returns the enum's name as the schema spells it.
+  #[inline]
+  pub const fn name(&self) -> &'a str {
+    self.name
+  }
+}
+
+impl core::fmt::Display for EnumLeaf<'_> {
+  #[inline]
+  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    f.write_str(self.name)
+  }
+}
 
 /// The leaf type a value is being serialised against, for [`Values::coerce_leaf`].
 ///
@@ -71,8 +106,8 @@ pub enum Leaf<'a> {
   Id,
   /// A scalar the schema declared, by name. Only the service knows how to serialise one.
   Scalar(&'a str),
-  /// An enum, by name. The result must be one of its members (draft §6.4.3).
-  Enum(&'a str),
+  /// An enum, with its schema [`TypeId`] and name. The result must be one of its members (draft §6.4.3).
+  Enum(EnumLeaf<'a>),
 }
 
 impl Leaf<'_> {
@@ -85,7 +120,8 @@ impl Leaf<'_> {
       Self::String => "String",
       Self::Boolean => "Boolean",
       Self::Id => "ID",
-      Self::Scalar(name) | Self::Enum(name) => name,
+      Self::Scalar(name) => name,
+      Self::Enum(leaf) => leaf.name(),
     }
   }
 }
@@ -323,4 +359,24 @@ pub trait Values {
   /// [`ArgumentSource::Literal`](crate::ArgumentSource::Literal) is read by the driver
   /// itself.
   fn variable(&mut self, name: &str) -> Option<Self::Value>;
+}
+
+#[cfg(test)]
+mod tests {
+  use std::format;
+
+  use super::*;
+
+  #[test]
+  fn enum_leaf_carries_id_and_name() {
+    let id = TypeId::new(11);
+    let enum_leaf = EnumLeaf::new(id, "Order");
+    assert_eq!(enum_leaf.id(), id);
+    assert_eq!(enum_leaf.name(), "Order");
+    assert_eq!(format!("{enum_leaf}"), "Order");
+
+    let leaf = Leaf::Enum(enum_leaf);
+    assert_eq!(leaf.name(), "Order");
+    assert_eq!(format!("{leaf}"), "Order");
+  }
 }
