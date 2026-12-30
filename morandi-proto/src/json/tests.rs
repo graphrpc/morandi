@@ -115,6 +115,117 @@ fn nothing_above_the_control_range_is_written_as_an_escape() {
   }
 }
 
+/// The writes of one string, in order: a sink that ends at any limit has taken a prefix of them.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Writes(Vec<String>);
+
+impl fmt::Write for Writes {
+  fn write_str(&mut self, text: &str) -> fmt::Result {
+    self.0.push(text.into());
+    Ok(())
+  }
+}
+
+/// The writes of `value` as a JSON string, worked out a character at a time from the map alone.
+fn writes_by_the_map(value: &str) -> Writes {
+  let mut writes = Writes(vec!["\"".into()]);
+  let mut plain = String::new();
+  for ch in value.chars() {
+    let escape: &[&str] = match ch {
+      '"' => &["\\", "\""],
+      '\\' => &["\\", "\\"],
+      '\u{8}' => &["\\", "b"],
+      '\u{c}' => &["\\", "f"],
+      '\n' => &["\\", "n"],
+      '\r' => &["\\", "r"],
+      '\t' => &["\\", "t"],
+      '\0'..='\u{1f}' => {
+        let digits = format!("{:02x}", u32::from(ch));
+        writes.0.push(core::mem::take(&mut plain));
+        writes.0.push("\\u00".into());
+        writes.0.extend(digits.chars().map(String::from));
+        continue;
+      }
+      _ => {
+        plain.push(ch);
+        continue;
+      }
+    };
+    writes.0.push(core::mem::take(&mut plain));
+    writes
+      .0
+      .extend(escape.iter().map(|part| String::from(*part)));
+  }
+  writes.0.extend([plain, "\"".into()]);
+  writes
+}
+
+#[track_caller]
+fn assert_written_by_the_map(value: &str) {
+  let mut json = Json::new(Writes::default());
+  json.string(value).expect("the sink takes everything");
+  assert_eq!(json.into_inner(), writes_by_the_map(value), "{value:?}");
+}
+
+#[test]
+fn an_escape_is_found_wherever_it_stands() {
+  let lengths = if cfg!(miri) { 7..10 } else { 0..26 };
+  for len in lengths {
+    for at in 0..len {
+      for ch in [
+        '"', '\\', '\0', '\u{8}', '\u{1f}', ' ', '!', '#', '[', ']', '\u{7f}',
+      ] {
+        // Between bytes of the highest values that a text has, and of the lowest that are plain.
+        for filler in ["\u{7f}", " ", "a"] {
+          let mut value = filler.repeat(at);
+          value.push(ch);
+          value.push_str(&filler.repeat(len - at - 1));
+          assert_written_by_the_map(&value);
+        }
+      }
+    }
+  }
+}
+
+#[test]
+fn strings_made_by_chance_are_written_by_the_map() {
+  const PARTS: [&str; 18] = [
+    "\"",
+    "\\",
+    "\n",
+    "\t",
+    "\u{0}",
+    "\u{1f}",
+    " ",
+    "!",
+    "[",
+    "\u{7f}",
+    "\u{80}",
+    "\u{e9}",
+    "\u{2028}",
+    "\u{ffff}",
+    "\u{1f600}",
+    "a",
+    "plain text of a sentence",
+    "https://shop.example/tea",
+  ];
+  let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+  let mut below = |n: usize| {
+    seed ^= seed << 13;
+    seed ^= seed >> 7;
+    seed ^= seed << 17;
+    usize::try_from(seed % u64::try_from(n).unwrap()).unwrap()
+  };
+  for _ in 0..if cfg!(miri) { 20 } else { 20_000 } {
+    // From texts with few escapes to texts of little else.
+    let first = below(PARTS.len());
+    let value: String = (0..below(24))
+      .map(|_| PARTS[first + below(PARTS.len() - first)])
+      .collect();
+    assert_written_by_the_map(&value);
+  }
+}
+
 /// A `Display` rendering is escaped as it streams, and correctly across fragment boundaries — the
 /// property that a per-fragment escaper has to keep and a buffer-then-escape one gets for free.
 #[test]
