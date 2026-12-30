@@ -12,7 +12,7 @@
 use std::path::PathBuf;
 
 use morandi_codegen::{
-  ArgumentOptions, Base, CodegenOptions, SerdeOptions,
+  Accessor, ArgumentOptions, Base, CodegenOptions, SerdeOptions,
   build::Schema,
   graphqlx::{Layout, Limits, Options, Package, SourceFile, Tier, schema},
   quote::ToTokens,
@@ -167,7 +167,9 @@ fn objects() {
 
 #[test]
 fn families() {
-  let options = CodegenOptions::new().with_waived([schema::MISSING_QUERY_ROOT_OPERATION_TYPE]);
+  let options = CodegenOptions::new()
+    .with_accessors(Accessor::ALL)
+    .with_waived([schema::MISSING_QUERY_ROOT_OPERATION_TYPE]);
   case("families", options, |file| {
     let items = app_module(file);
     let methods: Vec<&syn::ImplItemFn> = items
@@ -206,7 +208,9 @@ fn families() {
 
 #[test]
 fn claims() {
-  let options = CodegenOptions::new().with_waived([schema::MISSING_QUERY_ROOT_OPERATION_TYPE]);
+  let options = CodegenOptions::new()
+    .with_accessors(Accessor::ALL)
+    .with_waived([schema::MISSING_QUERY_ROOT_OPERATION_TYPE]);
   case("claims", options, |file| {
     let items = app_module(file);
     let methods: Vec<String> = items
@@ -235,7 +239,9 @@ fn claims() {
 
 #[test]
 fn one_of() {
-  let options = CodegenOptions::new().with_waived([schema::MISSING_QUERY_ROOT_OPERATION_TYPE]);
+  let options = CodegenOptions::new()
+    .with_accessors(Accessor::ALL)
+    .with_waived([schema::MISSING_QUERY_ROOT_OPERATION_TYPE]);
   case("one_of", options, |file| {
     let items = app_module(file);
     let filter = items
@@ -335,52 +341,58 @@ fn identity() {
 
 #[test]
 fn collections() {
-  case("collections", CodegenOptions::new(), |file| {
-    let items = app_module(file);
-    let doc_methods: Vec<String> = items
-      .iter()
-      .filter_map(|item| match item {
-        syn::Item::Impl(imp)
-          if imp.trait_.is_none() && imp.self_ty.to_token_stream().to_string() == "Doc" =>
-        {
-          Some(imp.items.iter().filter_map(|m| match m {
-            syn::ImplItem::Fn(f) => Some(f.sig.ident.to_string()),
-            _ => None,
-          }))
-        }
-        _ => None,
-      })
-      .flatten()
-      .collect();
-    for expected in [
-      "insert_score",
-      "get_score",
-      "get_score_mut",
-      "contains_score",
-      "remove_score",
-      "with_score",
-      "scores_len",
-      "insert_tag",
-      "contains_tag",
-      "remove_tag",
-      "with_tag",
-      "tags_len",
-      "counts_insert",
-      "flags_insert",
-    ] {
-      assert!(
-        doc_methods.iter().any(|n| n == expected),
-        "missing `{expected}` in {doc_methods:?}"
-      );
-    }
-    assert!(!doc_methods.iter().any(|n| n == "maybe_scores_insert"));
-    assert!(!doc_methods.iter().any(|n| n == "maybe_tags_insert"));
-  });
+  case(
+    "collections",
+    CodegenOptions::new().with_accessors(Accessor::ALL),
+    |file| {
+      let items = app_module(file);
+      let doc_methods: Vec<String> = items
+        .iter()
+        .filter_map(|item| match item {
+          syn::Item::Impl(imp)
+            if imp.trait_.is_none() && imp.self_ty.to_token_stream().to_string() == "Doc" =>
+          {
+            Some(imp.items.iter().filter_map(|m| match m {
+              syn::ImplItem::Fn(f) => Some(f.sig.ident.to_string()),
+              _ => None,
+            }))
+          }
+          _ => None,
+        })
+        .flatten()
+        .collect();
+      for expected in [
+        "insert_score",
+        "get_score",
+        "get_score_mut",
+        "contains_score",
+        "remove_score",
+        "with_score",
+        "scores_len",
+        "insert_tag",
+        "contains_tag",
+        "remove_tag",
+        "with_tag",
+        "tags_len",
+        "counts_insert",
+        "flags_insert",
+      ] {
+        assert!(
+          doc_methods.iter().any(|n| n == expected),
+          "missing `{expected}` in {doc_methods:?}"
+        );
+      }
+      assert!(!doc_methods.iter().any(|n| n == "maybe_scores_insert"));
+      assert!(!doc_methods.iter().any(|n| n == "maybe_tags_insert"));
+    },
+  );
 }
 
 #[test]
 fn presence() {
-  let options = CodegenOptions::new().with_waived([schema::MISSING_QUERY_ROOT_OPERATION_TYPE]);
+  let options = CodegenOptions::new()
+    .with_accessors(Accessor::ALL)
+    .with_waived([schema::MISSING_QUERY_ROOT_OPERATION_TYPE]);
   case("presence", options, |file| {
     let items = app_module(file);
     let types = |owner: &str| {
@@ -522,7 +534,9 @@ fn markers() {
 
 #[test]
 fn unions() {
-  let options = CodegenOptions::new().with_waived([schema::MISSING_QUERY_ROOT_OPERATION_TYPE]);
+  let options = CodegenOptions::new()
+    .with_accessors(Accessor::ALL)
+    .with_waived([schema::MISSING_QUERY_ROOT_OPERATION_TYPE]);
   case("unions", options, |file| {
     let variants = |name: &str| -> Vec<String> {
       let item = app_module(file).iter().find_map(|item| match item {

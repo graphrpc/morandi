@@ -19,7 +19,7 @@ use crate::{
 };
 
 fn waive_query_root() -> CodegenOptions {
-  CodegenOptions::new().with_waived([schema::MISSING_QUERY_ROOT_OPERATION_TYPE])
+  crate::test_support::every_accessor().with_waived([schema::MISSING_QUERY_ROOT_OPERATION_TYPE])
 }
 
 fn def_id(model: &Model, canonical: &str) -> DefId {

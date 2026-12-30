@@ -34,14 +34,15 @@ fn arguments(model: &Model, directive: DefId) -> Vec<(String, String, bool)> {
         .type_expr(member.ty().expect("an argument has a type"))
         .ty();
       let ty = model.ty(ty);
-      let TyKind::Named(named) = ty.kind() else {
-        panic!("`{}` is not a named type", member.name());
+      let named = |kind| match kind {
+        TyKind::Named(named) => model.def(named.def()).name().to_owned(),
+        _ => panic!("`{}` is not of a named type", member.name()),
       };
-      (
-        member.name().to_owned(),
-        model.def(named.def()).name().to_owned(),
-        ty.non_null(),
-      )
+      let name = match ty.kind() {
+        TyKind::List(element) => format!("[{}]", named(model.ty(element).kind())),
+        kind => named(kind),
+      };
+      (member.name().to_owned(), name, ty.non_null())
     })
     .collect()
 }
@@ -130,6 +131,7 @@ fn the_package_defines_what_section_9_lists() {
     ("literalConst", boolean),
     ("collection", boolean),
     ("default", string),
+    ("accessors", "[string]"),
     ("presence", boolean),
   ]
   .into_iter()

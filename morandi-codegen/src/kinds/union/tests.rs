@@ -8,12 +8,14 @@ use vitrina_codegen::{ItemModel, VariantModel};
 
 use crate::{
   Base, CodegenOptions, DiagnosticKind, GenCx, Generator, ItemBody, Items, Output, Plan,
-  test_support::{analyze, analyze_with_base, begin, generate, generate_with, run_with},
+  test_support::{
+    analyze, analyze_with_base, begin, every_accessor, generate, generate_with, run_with,
+  },
 };
 
 /// Waives what a library lacks.
 fn options() -> CodegenOptions {
-  CodegenOptions::new().with_waived([schema::MISSING_QUERY_ROOT_OPERATION_TYPE])
+  every_accessor().with_waived([schema::MISSING_QUERY_ROOT_OPERATION_TYPE])
 }
 
 fn one(text: &str) -> Analysis {

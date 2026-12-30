@@ -233,7 +233,7 @@ fn def(model: &Model, name: &str) -> DefId {
 
 fn run(text: &str, plugins: &[&dyn Plugin]) -> (Analysis, Output) {
   let analysis = analyze_all(&[("app", text)]);
-  let base = Base::new(stating(&[]));
+  let base = Base::new(stating(&[]).with_accessors(crate::Accessor::ALL));
   let output = run_with(&base, Plan::new(&analysis), plugins, &analysis);
   (analysis, output)
 }
@@ -473,7 +473,7 @@ fn two_generators_give_one_associated_name() {
       "User",
       parse_quote!(
         impl UserOrdersArgs {
-          pub fn set_first(&self) {}
+          pub fn with_first(&self) {}
         }
       ),
     )
@@ -490,7 +490,7 @@ fn two_generators_give_one_associated_name() {
     &output,
     COLLISION,
     &[
-      "the plugin `columns` adds `set_first` to `UserOrdersArgs`",
+      "the plugin `columns` adds `with_first` to `UserOrdersArgs`",
       "from the generator's item for `User`",
     ],
     0,

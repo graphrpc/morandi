@@ -9,13 +9,14 @@ use crate::{
   Base, CodegenOptions, DiagnosticKind, GenCx, Generator, Items, Plan, Role, RoleView, Shape,
   kinds::enumeration::ORDERED_DOC,
   test_support::{
-    analyze, analyze_all, analyze_with_base, begin, generate, generate_with, run_with, stating,
+    analyze, analyze_all, analyze_with_base, begin, every_accessor, generate, generate_with,
+    run_with, stating,
   },
 };
 use vitrina_codegen::ViewSpec;
 
 fn waive_query_root() -> CodegenOptions {
-  CodegenOptions::new().with_waived([schema::MISSING_QUERY_ROOT_OPERATION_TYPE])
+  every_accessor().with_waived([schema::MISSING_QUERY_ROOT_OPERATION_TYPE])
 }
 
 fn generate_parsed(text: &str) -> syn::File {
@@ -242,7 +243,7 @@ fn an_argument_keeps_its_nullness() {
      type Page<T> { first: T!  maybe: T }\n\
      type Query { a: Page<User>!  b: Page<User!>! }\n",
   )]);
-  let (tables, reported) = begin(&analysis, &CodegenOptions::new());
+  let (tables, reported) = begin(&analysis, &every_accessor());
   assert!(reported.is_empty(), "{reported:#?}");
   let model = analysis.model();
   let query = model.def(def_id(model, "^::app::Query"));
@@ -1205,7 +1206,7 @@ fn an_argument_of_a_plain_parameter_is_its_non_null_type() {
      type Conn<T> { items: [T!]! }\n\
      type Query { a: Conn<User>!  b: Conn<User!>! }\n",
   )]);
-  let output = generate(&analysis, &CodegenOptions::new());
+  let output = generate(&analysis, &every_accessor());
   let text = output
     .file()
     .unwrap_or_else(|| panic!("no file: {:#?}", output.diagnostics()));
@@ -1254,7 +1255,13 @@ fn where_a_tree_stands_does_not_change_it() {
   };
   let alone = written(waive_query_root(), false);
   assert_eq!(written(waive_query_root(), true), alone);
-  assert_eq!(written(stating(&[("app", "::x::app")]), false), alone);
+  assert_eq!(
+    written(
+      stating(&[("app", "::x::app")]).with_accessors(crate::Accessor::ALL),
+      false
+    ),
+    alone
+  );
 }
 
 /// The generics of the item `name`, a struct, an enum or a trait: its parameters, and its predicates.

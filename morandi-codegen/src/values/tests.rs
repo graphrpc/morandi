@@ -217,11 +217,10 @@ fn an_input_object_is_new_then_builders() {
     &waive_query_root(),
   );
   let c = compact(&out);
+  // `c` starts at `None` in `new`, so its null calls nothing.
   assert!(
     c.contains(&compact_expr(parse_quote!(
-      super::app::P::new(1i32)
-        .maybe_with_c(::core::option::Option::None)
-        .with_e(5i32)
+      super::app::P::new(1i32).with_e(5i32)
     ))),
     "{out}"
   );

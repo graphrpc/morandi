@@ -8,11 +8,11 @@ use vitrina_codegen::{FieldIdent, FieldModel, ItemModel};
 
 use crate::{
   CodegenOptions, Derives, DiagnosticKind, GenCx, Generator, ItemBody, Items, SerdeOptions,
-  test_support::{analyze, analyze_with_base, generate, generate_with},
+  test_support::{analyze, analyze_with_base, every_accessor, generate, generate_with},
 };
 
 fn waive_query_root() -> CodegenOptions {
-  CodegenOptions::new().with_waived([schema::MISSING_QUERY_ROOT_OPERATION_TYPE])
+  every_accessor().with_waived([schema::MISSING_QUERY_ROOT_OPERATION_TYPE])
 }
 
 fn generate_parsed(text: &str, options: &CodegenOptions) -> syn::File {
@@ -122,7 +122,7 @@ fn root_operation_types_are_ordinary_structs() {
     "type Query { ok: Boolean! }\n\
      type Mutation { reset: Boolean! }\n\
      type Subscription { tick: Int! }\n",
-    &CodegenOptions::new(),
+    &every_accessor(),
   );
   let items = app_items(&file);
   for name in ["Query", "Mutation", "Subscription"] {

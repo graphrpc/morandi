@@ -1,9 +1,9 @@
 use std::panic::{self, AssertUnwindSafe};
 
 use morandi_codegen::{
-  Base, BaseForm, CodegenOptions, Derives, Downstream, ExternPackage, GenCx, Generator, HeldType,
-  Item, ItemBody, Items, MemberState, PerDefinition, Plan, Plugin, PluginCx, Position, Run,
-  RustType, Scalar, SerdeOptions, TypeInfo, Written,
+  Accessor, Base, BaseForm, CodegenOptions, Derives, Downstream, ExternPackage, GenCx, Generator,
+  HeldType, Item, ItemBody, Items, MemberState, PerDefinition, Plan, Plugin, PluginCx, Position,
+  Run, RustType, Scalar, SerdeOptions, TypeInfo, Written,
   build::{self, Directory, Runs, Schema},
   graphqlx::{Def, DefId, Layout, Limits, MemberId, Namespace, Options, Tier, schema},
   quote::{format_ident, quote},
@@ -358,7 +358,10 @@ fn main() {
   app_dir
     .rerun_if_changed()
     .expect("cargo reads rerun-if-changed lines");
-  let app_opts = CodegenOptions::new().with_waived([schema::MISSING_QUERY_ROOT_OPERATION_TYPE]);
+  // Its tests call every family.
+  let app_opts = CodegenOptions::new()
+    .with_waived([schema::MISSING_QUERY_ROOT_OPERATION_TYPE])
+    .with_accessors(Accessor::ALL);
   let app_gen = Base::new(app_opts);
   let app_pkg = app_dir.package();
   let app_schema = Schema::new(&app_gen, &app_pkg, &[]);
@@ -372,7 +375,9 @@ fn main() {
   legacy_dir
     .rerun_if_changed()
     .expect("cargo reads rerun-if-changed lines");
-  let legacy_opts = CodegenOptions::new().with_base_form(BaseForm::File);
+  let legacy_opts = CodegenOptions::new()
+    .with_base_form(BaseForm::File)
+    .with_accessors([Accessor::Vec]);
   let legacy_gen = Base::new(legacy_opts);
   let legacy_pkg = legacy_dir.package();
   let legacy_schema = Schema::new(&legacy_gen, &legacy_pkg, &[]);
@@ -398,7 +403,9 @@ fn main() {
   packvec_dir
     .rerun_if_changed()
     .expect("cargo reads rerun-if-changed lines");
-  let names_opts = CodegenOptions::new().with_waived([schema::MISSING_QUERY_ROOT_OPERATION_TYPE]);
+  let names_opts = CodegenOptions::new()
+    .with_waived([schema::MISSING_QUERY_ROOT_OPERATION_TYPE])
+    .with_accessors([Accessor::Ref]);
   let names_gen = Base::new(names_opts);
   let names_pkg = names_dir.package();
   let dep_pkgs = [vitrina_dir.package(), packvec_dir.package()];
@@ -413,7 +420,11 @@ fn main() {
   generic_dir
     .rerun_if_changed()
     .expect("cargo reads rerun-if-changed lines");
-  let generic_gen = Base::new(CodegenOptions::new());
+  let generic_gen = Base::new(CodegenOptions::new().with_accessors([
+    Accessor::Map,
+    Accessor::Members,
+    Accessor::Unwrap,
+  ]));
   let generic_pkg = generic_dir.package();
   let generic_schema = Schema::new(&generic_gen, &generic_pkg, &[]);
   tree(&mut failed, "generic", || {
@@ -455,7 +466,18 @@ fn main() {
   ]);
   let patch_opts = CodegenOptions::new()
     .with_waived([schema::MISSING_QUERY_ROOT_OPERATION_TYPE])
-    .with_derives(patch_derives);
+    .with_derives(patch_derives)
+    .with_accessors([
+      Accessor::Mut,
+      Accessor::Ref,
+      Accessor::RefMut,
+      Accessor::Set,
+      Accessor::Update,
+      Accessor::Clear,
+      Accessor::Without,
+      Accessor::Take,
+      Accessor::MaybeSet,
+    ]);
   let patch_gen = Base::new(patch_opts);
   let patch_pkg = patch_dir.package();
   let patch_schema = Schema::new(&patch_gen, &patch_pkg, &[]);
@@ -533,8 +555,11 @@ fn main() {
   interfaces_dir
     .rerun_if_changed()
     .expect("cargo reads rerun-if-changed lines");
-  let interfaces_gen =
-    Base::new(CodegenOptions::new().with_waived([schema::MISSING_QUERY_ROOT_OPERATION_TYPE]));
+  let interfaces_gen = Base::new(
+    CodegenOptions::new()
+      .with_waived([schema::MISSING_QUERY_ROOT_OPERATION_TYPE])
+      .with_accessors([Accessor::Unwrap]),
+  );
   let interfaces_pkg = interfaces_dir.package();
   let interfaces_schema = Schema::new(&interfaces_gen, &interfaces_pkg, &[]);
   tree(&mut failed, "interfaces", || {
@@ -553,8 +578,11 @@ fn main() {
   unions_dir
     .rerun_if_changed()
     .expect("cargo reads rerun-if-changed lines");
-  let unions_gen =
-    Base::new(CodegenOptions::new().with_waived([schema::MISSING_QUERY_ROOT_OPERATION_TYPE]));
+  let unions_gen = Base::new(
+    CodegenOptions::new()
+      .with_waived([schema::MISSING_QUERY_ROOT_OPERATION_TYPE])
+      .with_accessors([Accessor::Unwrap, Accessor::TryUnwrap]),
+  );
   let unions_pkg = unions_dir.package();
   let unions_schema = Schema::new(&unions_gen, &unions_pkg, &[]);
   tree(&mut failed, "unions", || {
@@ -583,8 +611,11 @@ fn main() {
   facts_dir
     .rerun_if_changed()
     .expect("cargo reads rerun-if-changed lines");
-  let facts_gen =
-    Base::new(CodegenOptions::new().with_waived([schema::MISSING_QUERY_ROOT_OPERATION_TYPE]));
+  let facts_gen = Base::new(
+    CodegenOptions::new()
+      .with_waived([schema::MISSING_QUERY_ROOT_OPERATION_TYPE])
+      .with_accessors([Accessor::Map]),
+  );
   let facts_pkg = facts_dir.package();
   let facts_schema = Schema::new(&facts_gen, &facts_pkg, &[]);
   tree(&mut failed, "facts", || {
@@ -600,6 +631,7 @@ fn main() {
   let switches_gen = Base::new(
     CodegenOptions::new()
       .with_waived([schema::MISSING_QUERY_ROOT_OPERATION_TYPE])
+      .with_accessors([Accessor::Set, Accessor::Clear])
       .with_default_impls(true)
       .with_schema_defaults(true)
       .with_display(true),
@@ -637,10 +669,13 @@ fn main() {
     registered_dir
       .rerun_if_changed()
       .expect("cargo reads rerun-if-changed lines");
-    let options = CodegenOptions::new().with_base_form(form).with_waived([
-      schema::MISSING_QUERY_ROOT_OPERATION_TYPE,
-      schema::SCHEMA_EXTENSION_WITHOUT_SCHEMA,
-    ]);
+    let options = CodegenOptions::new()
+      .with_base_form(form)
+      .with_accessors([Accessor::Ref])
+      .with_waived([
+        schema::MISSING_QUERY_ROOT_OPERATION_TYPE,
+        schema::SCHEMA_EXTENSION_WITHOUT_SCHEMA,
+      ]);
     let shop = Downstream::new("shop", &options)
       .with_definitions("enum Unit { EACH PAIR }")
       .with_scalar(
@@ -705,6 +740,7 @@ fn main() {
   let type_defaults_gen = Base::new(
     CodegenOptions::new()
       .with_waived([schema::MISSING_QUERY_ROOT_OPERATION_TYPE])
+      .with_accessors([Accessor::Clear])
       .with_default_impls(true),
   );
   let type_defaults_pkg = type_defaults_dir.package();
@@ -726,8 +762,11 @@ fn main() {
   generic_interfaces_dir
     .rerun_if_changed()
     .expect("cargo reads rerun-if-changed lines");
-  let generic_interfaces_gen =
-    Base::new(CodegenOptions::new().with_waived([schema::MISSING_QUERY_ROOT_OPERATION_TYPE]));
+  let generic_interfaces_gen = Base::new(
+    CodegenOptions::new()
+      .with_waived([schema::MISSING_QUERY_ROOT_OPERATION_TYPE])
+      .with_accessors([Accessor::MaybeWith, Accessor::Unwrap]),
+  );
   let generic_interfaces_pkg = generic_interfaces_dir.package();
   let generic_interfaces_schema =
     Schema::new(&generic_interfaces_gen, &generic_interfaces_pkg, &[]);
@@ -767,7 +806,11 @@ fn main() {
   arguments_dir
     .rerun_if_changed()
     .expect("cargo reads rerun-if-changed lines");
-  let arguments_gen = Base::new(CodegenOptions::new().with_serde(Some(SerdeOptions::new())));
+  let arguments_gen = Base::new(
+    CodegenOptions::new()
+      .with_accessors([Accessor::Set])
+      .with_serde(Some(SerdeOptions::new())),
+  );
   let arguments_pkg = arguments_dir.package();
   let arguments_schema = Schema::new(&arguments_gen, &arguments_pkg, &[]).with_plugins(&[&Answers]);
   tree(&mut failed, "arguments", || {

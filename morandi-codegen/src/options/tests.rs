@@ -323,9 +323,11 @@ fn the_rust_api_records_the_same_facts() {
 
 #[test]
 fn the_rust_api_states_default_and_attributes() {
-  let options = waive_query_root().with_type_facts([TypeFacts::of("crate::Cents")
-    .with_default()
-    .with_field_attr("#[doc(hidden)]")]);
+  let options = waive_query_root()
+    .with_type_facts([TypeFacts::of("crate::Cents")
+      .with_default()
+      .with_field_attr("#[doc(hidden)]")])
+    .with_accessors([crate::Accessor::Clear]);
   let file = file_of(
     "scalar Cents @extern(lang: \"rust\", type: \"crate::Cents\")\n\
      input P { a: Cents!  b: Cents  c: [Cents!]! }\n",

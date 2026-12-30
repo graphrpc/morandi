@@ -274,10 +274,25 @@ fn the_manifest_may_stand_anywhere() {
 }
 
 #[test]
+fn an_output_has_the_accessors_that_it_asks_for() {
+  let scratch = one_output("accessors");
+  let written = |key: &str| {
+    scratch.write(MANIFEST, &format!("{PACKAGE}{OUTPUT}{key}"));
+    let (code, _, err) = scratch.run(Command::Generate);
+    assert_eq!(code, 0, "{err}");
+    let file = scratch.read("out/app.rs");
+    ["fn into_article(", "fn set_article(", "fn article_mut("].map(|method| file.contains(method))
+  };
+  assert_eq!(written(""), [true, false, false]);
+  assert_eq!(written("accessors = [\"set\"]\n"), [true, true, false]);
+  assert_eq!(written("accessors = [\"all\"]\n"), [true, true, true]);
+}
+
+#[test]
 fn each_mistake_of_the_manifest_is_named() {
   let both = format!("{PACKAGE}{OUTPUT}");
   // A line added after `both` is the manifest's line 10.
-  let cases: [(&str, String, &[&str]); 11] = [
+  let cases: [(&str, String, &[&str]); 12] = [
     (
       "unknown key",
       format!("{both}colour = true\n"),
@@ -297,6 +312,11 @@ fn each_mistake_of_the_manifest_is_named() {
       "no such code",
       format!("{both}waive = [\"morandi::schema::nothing\"]\n"),
       &[":10: `waive`: morandi has no code `morandi::schema::nothing`"],
+    ),
+    (
+      "no such family",
+      format!("{both}accessors = [\"set\", \"get\"]\n"),
+      &[":10: `accessors`: `get` is no family of accessors: they are mut, ref,"],
     ),
     (
       "a keyword",
@@ -444,10 +464,10 @@ fn a_limit_can_be_raised() {
 #[test]
 fn nothing_says_cargo() {
   let scratch = one_output("cargo");
-  // `set_a` takes the name of `a`'s setter, so a warning says which method is left out.
+  // `into_a` takes a name that `a` has a use for, so a warning says which method is left out.
   scratch.write(
     "app/schema.graphqlx",
-    "type Row { set_a: Int  a: Int }\ntype Query { r: Row }\n",
+    "type Row { into_a: Int  a: Int }\ntype Query { r: Row }\n",
   );
   let output = process::Command::new(env!("CARGO_BIN_EXE_morandi-codegen"))
     .current_dir(&scratch.0)

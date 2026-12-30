@@ -53,111 +53,9 @@ pub mod app {
         pub const fn is_here(&self,) -> ::core::primitive::bool {
             ::core::matches!(self, Self::Here(..))
         }
-        /// Returns the payload of `Here`, panicking on any other variant.
-        pub fn unwrap_here(self,) -> super::app::Here {
-            match self {
-                Self::Here(__vitrina_value) => __vitrina_value,
-                ref __vitrina_other => ::core::panic!(
-                    "{}",
-                    Self::__vitrina_variant_name(__vitrina_other)
-                ),
-            }
-        }
-        /// Returns a reference to the payload of `Here`, panicking on any other variant.
-        pub const fn unwrap_here_ref(&self,) -> &super::app::Here {
-            match *self {
-                Self::Here(ref __vitrina_value) => __vitrina_value,
-                _ => ::core::panic!("{}", Self::__vitrina_variant_name(self)),
-            }
-        }
-        /// Returns a mutable reference to the payload of `Here`, panicking on any other variant.
-        pub const fn unwrap_here_mut(&mut self,) -> &mut super::app::Here {
-            match *self {
-                Self::Here(ref mut __vitrina_value) => __vitrina_value,
-                _ => ::core::panic!("{}", Self::__vitrina_variant_name(self)),
-            }
-        }
-        /// Returns the payload of `Here`, or `Err(self)` on any other variant.
-        pub fn try_unwrap_here(self,) -> ::core::result::Result<super::app::Here, Self> {
-            match self {
-                Self::Here(__vitrina_value) => ::core::result::Result::Ok(__vitrina_value),
-                __vitrina_other => ::core::result::Result::Err(__vitrina_other),
-            }
-        }
-        /// Returns a reference to the payload of `Here`, or `Err(self)` on any other variant.
-        pub const fn try_unwrap_here_ref(&self,) -> ::core::result::Result< &super::app::Here, &Self> {
-            match *self {
-                Self::Here(ref __vitrina_value) => ::core::result::Result::Ok(__vitrina_value),
-                _ => ::core::result::Result::Err(self),
-            }
-        }
-        /// Returns a mutable reference to the payload of `Here`, or `Err(self)` on any other variant.
-        pub const fn try_unwrap_here_mut(
-            &mut self,
-        ) -> ::core::result::Result< &mut super::app::Here, &mut Self> {
-            match *self {
-                Self::Here(ref mut __vitrina_value) => ::core::result::Result::Ok(__vitrina_value),
-                _ => ::core::result::Result::Err(self),
-            }
-        }
         /// Returns whether `self` is `There`.
         pub const fn is_there(&self,) -> ::core::primitive::bool {
             ::core::matches!(self, Self::There(..))
-        }
-        /// Returns the payload of `There`, panicking on any other variant.
-        pub fn unwrap_there(self,) -> super::app::inner::There {
-            match self {
-                Self::There(__vitrina_value) => __vitrina_value,
-                ref __vitrina_other => ::core::panic!(
-                    "{}",
-                    Self::__vitrina_variant_name(__vitrina_other)
-                ),
-            }
-        }
-        /// Returns a reference to the payload of `There`, panicking on any other variant.
-        pub const fn unwrap_there_ref(&self,) -> &super::app::inner::There {
-            match *self {
-                Self::There(ref __vitrina_value) => __vitrina_value,
-                _ => ::core::panic!("{}", Self::__vitrina_variant_name(self)),
-            }
-        }
-        /// Returns a mutable reference to the payload of `There`, panicking on any other variant.
-        pub const fn unwrap_there_mut(&mut self,) -> &mut super::app::inner::There {
-            match *self {
-                Self::There(ref mut __vitrina_value) => __vitrina_value,
-                _ => ::core::panic!("{}", Self::__vitrina_variant_name(self)),
-            }
-        }
-        /// Returns the payload of `There`, or `Err(self)` on any other variant.
-        pub fn try_unwrap_there(self,) -> ::core::result::Result<super::app::inner::There, Self> {
-            match self {
-                Self::There(__vitrina_value) => ::core::result::Result::Ok(__vitrina_value),
-                __vitrina_other => ::core::result::Result::Err(__vitrina_other),
-            }
-        }
-        /// Returns a reference to the payload of `There`, or `Err(self)` on any other variant.
-        pub const fn try_unwrap_there_ref(
-            &self,
-        ) -> ::core::result::Result< &super::app::inner::There, &Self> {
-            match *self {
-                Self::There(ref __vitrina_value) => ::core::result::Result::Ok(__vitrina_value),
-                _ => ::core::result::Result::Err(self),
-            }
-        }
-        /// Returns a mutable reference to the payload of `There`, or `Err(self)` on any other variant.
-        pub const fn try_unwrap_there_mut(
-            &mut self,
-        ) -> ::core::result::Result< &mut super::app::inner::There, &mut Self> {
-            match *self {
-                Self::There(ref mut __vitrina_value) => ::core::result::Result::Ok(__vitrina_value),
-                _ => ::core::result::Result::Err(self),
-            }
-        }
-        const fn __vitrina_variant_name(&self) -> &'static ::core::primitive::str {
-            match *self {
-                Self::Here(..) => "unexpected variant `Here`",
-                Self::There(..) => "unexpected variant `There`",
-            }
         }
     }
     #[allow(clippy::large_enum_variant)]
@@ -254,32 +152,9 @@ pub mod app {
                 )
             } else { ::core::option::Option::None }
         }
-        /// Returns `name` as an `Option` of a mutable reference.
-        pub const fn name_mut(&mut self,) -> ::core::option::Option< &mut ::packvec::Utf8Bytes> {
-            ::vitrina::__private::__assert_optional:: < ::core::option::Option< ::packvec::Utf8Bytes> >();
-            ::core::option::Option::as_mut(&mut self.name)
-        }
-        /// Returns `name` as an `Option` of a reference.
-        pub const fn name_ref(&self,) -> ::core::option::Option< & ::packvec::Utf8Bytes> {
-            ::vitrina::__private::__assert_optional:: < ::core::option::Option< ::packvec::Utf8Bytes> >();
-            ::core::option::Option::as_ref(&self.name)
-        }
-        /// Returns `name` as an `Option` of a mutable reference.
-        pub const fn name_ref_mut(
-            &mut self,
-        ) -> ::core::option::Option< &mut ::packvec::Utf8Bytes> {
-            ::vitrina::__private::__assert_optional:: < ::core::option::Option< ::packvec::Utf8Bytes> >();
-            ::core::option::Option::as_mut(&mut self.name)
-        }
         /// Returns `name` by value, consuming `self`.
         pub fn into_name(self,) -> ::core::option::Option< ::packvec::Utf8Bytes> {
             self.name
-        }
-        /// Sets `name`.
-        pub fn set_name(&mut self, __vitrina_value: ::packvec::Utf8Bytes) -> &mut Self {
-            ::vitrina::__private::__assert_optional:: < ::core::option::Option< ::packvec::Utf8Bytes> >();
-            self.name = ::core::option::Option::Some(__vitrina_value);
-            self
         }
         /// Sets `name` and returns `self`.
         #[must_use]
@@ -287,52 +162,6 @@ pub mod app {
             ::vitrina::__private::__assert_optional:: < ::core::option::Option< ::packvec::Utf8Bytes> >();
             self.name = ::core::option::Option::Some(__vitrina_value);
             self
-        }
-        /// Clears `name`.
-        pub fn clear_name(&mut self,) -> &mut Self {
-            ::vitrina::__private::__assert_optional:: < ::core::option::Option< ::packvec::Utf8Bytes> >();
-            self.name = ::core::option::Option::None;
-            self
-        }
-        /// Updates `name` in place with `f`.
-        pub fn update_name(
-            &mut self,
-            __vitrina_f: impl ::core::ops::FnOnce(
-                &mut ::core::option::Option< ::packvec::Utf8Bytes>
-            )
-        ) -> &mut Self {
-            __vitrina_f(&mut self.name);
-            self
-        }
-        /// Sets `name` to `value` (or `None` to clear it).
-        pub fn maybe_set_name(
-            &mut self,
-            __vitrina_value: ::core::option::Option< ::packvec::Utf8Bytes>
-        ) -> &mut Self {
-            ::vitrina::__private::__assert_optional:: < ::core::option::Option< ::packvec::Utf8Bytes> >();
-            self.name = __vitrina_value;
-            self
-        }
-        /// Sets `name` to `value` (or `None` to clear it) and returns `self`.
-        #[must_use]
-        pub fn maybe_with_name(
-            mut self,
-            __vitrina_value: ::core::option::Option< ::packvec::Utf8Bytes>
-        ) -> Self {
-            ::vitrina::__private::__assert_optional:: < ::core::option::Option< ::packvec::Utf8Bytes> >();
-            self.name = __vitrina_value;
-            self
-        }
-        /// Clears `name` and returns `self`.
-        #[must_use]
-        pub fn without_name(mut self,) -> Self {
-            ::vitrina::__private::__assert_optional:: < ::core::option::Option< ::packvec::Utf8Bytes> >();
-            self.name = ::core::option::Option::None;
-            self
-        }
-        /// Takes `name` out, leaving its default value.
-        pub fn take_name(&mut self,) -> ::core::option::Option< ::packvec::Utf8Bytes> {
-            ::core::mem::take(&mut self.name)
         }
     }
     impl ::vitrina::Viewable for User {
@@ -392,231 +221,18 @@ pub mod app {
         pub const fn users(&self,) -> &[super::app::User] {
             ::std::vec::Vec::as_slice(&self.users)
         }
-        /// Returns the pinned mutable view of `users`.
-        pub const fn users_mut(&mut self,) -> &mut [super::app::User] {
-            ::std::vec::Vec::as_mut_slice(&mut self.users)
-        }
-        /// Returns a reference to `users`.
-        pub const fn users_ref(&self,) -> & ::std::vec::Vec<super::app::User> {
-            &self.users
-        }
-        /// Returns a mutable reference to `users`.
-        pub const fn users_ref_mut(&mut self,) -> &mut ::std::vec::Vec<super::app::User> {
-            &mut self.users
-        }
         /// Returns `users` by value, consuming `self`.
         pub fn into_users(self,) -> ::std::vec::Vec<super::app::User> {
             self.users
-        }
-        /// Sets `users`.
-        pub fn set_users(
-            &mut self,
-            __vitrina_value: ::std::vec::Vec<super::app::User>
-        ) -> &mut Self {
-            self.users = __vitrina_value;
-            self
-        }
-        /// Sets `users` and returns `self`.
-        #[must_use]
-        pub fn with_users(mut self, __vitrina_value: ::std::vec::Vec<super::app::User>) -> Self {
-            self.users = __vitrina_value;
-            self
-        }
-        /// Clears `users`.
-        pub fn clear_users(&mut self,) -> &mut Self {
-            < ::std::vec::Vec<super::app::User> as ::vitrina::Sequence> ::truncate(
-                &mut self.users,
-                0
-            );
-            self
-        }
-        /// Updates `users` in place with `f`.
-        pub fn update_users(
-            &mut self,
-            __vitrina_f: impl ::core::ops::FnOnce(&mut ::std::vec::Vec<super::app::User>)
-        ) -> &mut Self {
-            __vitrina_f(&mut self.users);
-            self
-        }
-        /// Clears `users` and returns `self`.
-        #[must_use]
-        pub fn without_users(mut self,) -> Self {
-            < ::std::vec::Vec<super::app::User> as ::vitrina::Sequence> ::truncate(
-                &mut self.users,
-                0
-            );
-            self
-        }
-        /// Takes `users` out, leaving its default value.
-        pub fn take_users(&mut self,) -> ::std::vec::Vec<super::app::User> {
-            ::core::mem::take(&mut self.users)
-        }
-        /// Returns the number of items in `users`.
-        pub fn users_len(&self,) -> ::core::primitive::usize {
-            <[
-                super::app::User
-            ]> ::len(
-                < ::std::vec::Vec<super::app::User> as ::vitrina::Sequence> ::as_slice(&self.users)
-            )
-        }
-        /// Returns whether `users` is empty.
-        pub fn users_is_empty(&self,) -> ::core::primitive::bool {
-            <[
-                super::app::User
-            ]> ::is_empty(
-                < ::std::vec::Vec<super::app::User> as ::vitrina::Sequence> ::as_slice(&self.users)
-            )
-        }
-        /// Returns the item of `users` at `index`, if any.
-        pub fn users_at(
-            &self,
-            __vitrina_index: ::core::primitive::usize
-        ) -> ::core::option::Option< &super::app::User> {
-            <[
-                super::app::User
-            ]> ::get(
-                < ::std::vec::Vec<super::app::User> as ::vitrina::Sequence> ::as_slice(&self.users),
-                __vitrina_index
-            )
-        }
-        /// Returns the item of `users` at `index`, mutably, if any.
-        pub fn users_at_mut(
-            &mut self,
-            __vitrina_index: ::core::primitive::usize
-        ) -> ::core::option::Option< &mut super::app::User> {
-            <[
-                super::app::User
-            ]> ::get_mut(
-                < ::std::vec::Vec<super::app::User> as ::vitrina::Sequence> ::as_mut_slice(
-                    &mut self.users
-                ),
-                __vitrina_index
-            )
-        }
-        /// Returns whether `users` contains `value`.
-        pub fn users_contains<__VitrinaI>(
-            &self,
-            __vitrina_value: &__VitrinaI
-        ) -> ::core::primitive::bool
-        where
-            ::std::vec::Vec<super::app::User> : ::vitrina::__private::SequenceContains<__VitrinaI> {
-            < ::std::vec::Vec<super::app::User> as ::vitrina::__private::SequenceContains<__VitrinaI>> ::contains(
-                &self.users,
-                __vitrina_value,
-            )
-        }
-        /// Returns an iterator over the items of `users`.
-        pub fn users_iter(&self,) -> ::core::slice::Iter<'_, super::app::User> {
-            <[
-                super::app::User
-            ]> ::iter(
-                < ::std::vec::Vec<super::app::User> as ::vitrina::Sequence> ::as_slice(&self.users)
-            )
-        }
-        /// Returns a mutable iterator over the items of `users`.
-        pub fn users_iter_mut(&mut self,) -> ::core::slice::IterMut<'_, super::app::User> {
-            <[
-                super::app::User
-            ]> ::iter_mut(
-                < ::std::vec::Vec<super::app::User> as ::vitrina::Sequence> ::as_mut_slice(
-                    &mut self.users
-                )
-            )
-        }
-        /// Appends `value` to `users`.
-        pub fn users_push(&mut self, __vitrina_value: super::app::User) -> &mut Self {
-            < ::std::vec::Vec<super::app::User> as ::vitrina::Sequence> ::push(
-                &mut self.users,
-                __vitrina_value
-            );
-            self
-        }
-        /// Appends every item of `iter` to `users`.
-        pub fn users_extend(
-            &mut self,
-            __vitrina_iter: impl ::core::iter::IntoIterator<Item = super::app::User>
-        ) -> &mut Self {
-            < ::std::vec::Vec<super::app::User> as ::vitrina::Sequence> ::extend_from(
-                &mut self.users,
-                __vitrina_iter
-            );
-            self
-        }
-        /// Inserts `value` into `users` at `index`.
-        pub fn users_insert(
-            &mut self,
-            __vitrina_index: ::core::primitive::usize,
-            __vitrina_value: super::app::User
-        ) -> &mut Self {
-            < ::std::vec::Vec<super::app::User> as ::vitrina::Sequence> ::insert(
-                &mut self.users,
-                __vitrina_index,
-                __vitrina_value
-            );
-            self
-        }
-        /// Removes and returns the item of `users` at `index`.
-        pub fn users_remove(
-            &mut self,
-            __vitrina_index: ::core::primitive::usize
-        ) -> super::app::User {
-            < ::std::vec::Vec<super::app::User> as ::vitrina::Sequence> ::remove(
-                &mut self.users,
-                __vitrina_index
-            )
-        }
-        /// Removes and returns the last item of `users`, if any.
-        pub fn users_pop(&mut self,) -> ::core::option::Option<super::app::User> {
-            < ::std::vec::Vec<super::app::User> as ::vitrina::Sequence> ::pop(&mut self.users)
-        }
-        /// Keeps only the items of `users` for which `f` returns `true`.
-        pub fn users_retain(
-            &mut self,
-            __vitrina_f: impl ::core::ops::FnMut(&super::app::User) -> ::core::primitive::bool
-        ) -> &mut Self {
-            < ::std::vec::Vec<super::app::User> as ::vitrina::Sequence> ::retain(
-                &mut self.users,
-                __vitrina_f
-            );
-            self
-        }
-        /// Shortens `users` to at most `len` items.
-        pub fn users_truncate(&mut self, __vitrina_len: ::core::primitive::usize) -> &mut Self {
-            < ::std::vec::Vec<super::app::User> as ::vitrina::Sequence> ::truncate(
-                &mut self.users,
-                __vitrina_len
-            );
-            self
         }
         /// Returns `first` as an `Option` of a reference.
         pub const fn first(&self,) -> ::core::option::Option< &super::app::User> {
             ::vitrina::__private::__assert_optional:: < ::core::option::Option<super::app::User> >();
             ::core::option::Option::as_ref(&self.first)
         }
-        /// Returns `first` as an `Option` of a mutable reference.
-        pub const fn first_mut(&mut self,) -> ::core::option::Option< &mut super::app::User> {
-            ::vitrina::__private::__assert_optional:: < ::core::option::Option<super::app::User> >();
-            ::core::option::Option::as_mut(&mut self.first)
-        }
-        /// Returns `first` as an `Option` of a reference.
-        pub const fn first_ref(&self,) -> ::core::option::Option< &super::app::User> {
-            ::vitrina::__private::__assert_optional:: < ::core::option::Option<super::app::User> >();
-            ::core::option::Option::as_ref(&self.first)
-        }
-        /// Returns `first` as an `Option` of a mutable reference.
-        pub const fn first_ref_mut(&mut self,) -> ::core::option::Option< &mut super::app::User> {
-            ::vitrina::__private::__assert_optional:: < ::core::option::Option<super::app::User> >();
-            ::core::option::Option::as_mut(&mut self.first)
-        }
         /// Returns `first` by value, consuming `self`.
         pub fn into_first(self,) -> ::core::option::Option<super::app::User> {
             self.first
-        }
-        /// Sets `first`.
-        pub fn set_first(&mut self, __vitrina_value: super::app::User) -> &mut Self {
-            ::vitrina::__private::__assert_optional:: < ::core::option::Option<super::app::User> >();
-            self.first = ::core::option::Option::Some(__vitrina_value);
-            self
         }
         /// Sets `first` and returns `self`.
         #[must_use]
@@ -624,50 +240,6 @@ pub mod app {
             ::vitrina::__private::__assert_optional:: < ::core::option::Option<super::app::User> >();
             self.first = ::core::option::Option::Some(__vitrina_value);
             self
-        }
-        /// Clears `first`.
-        pub fn clear_first(&mut self,) -> &mut Self {
-            ::vitrina::__private::__assert_optional:: < ::core::option::Option<super::app::User> >();
-            self.first = ::core::option::Option::None;
-            self
-        }
-        /// Updates `first` in place with `f`.
-        pub fn update_first(
-            &mut self,
-            __vitrina_f: impl ::core::ops::FnOnce(&mut ::core::option::Option<super::app::User>)
-        ) -> &mut Self {
-            __vitrina_f(&mut self.first);
-            self
-        }
-        /// Sets `first` to `value` (or `None` to clear it).
-        pub fn maybe_set_first(
-            &mut self,
-            __vitrina_value: ::core::option::Option<super::app::User>
-        ) -> &mut Self {
-            ::vitrina::__private::__assert_optional:: < ::core::option::Option<super::app::User> >();
-            self.first = __vitrina_value;
-            self
-        }
-        /// Sets `first` to `value` (or `None` to clear it) and returns `self`.
-        #[must_use]
-        pub fn maybe_with_first(
-            mut self,
-            __vitrina_value: ::core::option::Option<super::app::User>
-        ) -> Self {
-            ::vitrina::__private::__assert_optional:: < ::core::option::Option<super::app::User> >();
-            self.first = __vitrina_value;
-            self
-        }
-        /// Clears `first` and returns `self`.
-        #[must_use]
-        pub fn without_first(mut self,) -> Self {
-            ::vitrina::__private::__assert_optional:: < ::core::option::Option<super::app::User> >();
-            self.first = ::core::option::Option::None;
-            self
-        }
-        /// Takes `first` out, leaving its default value.
-        pub fn take_first(&mut self,) -> ::core::option::Option<super::app::User> {
-            ::core::mem::take(&mut self.first)
         }
     }
     impl ::vitrina::Viewable for Here {
@@ -747,58 +319,9 @@ pub mod app {
         pub const fn item(&self,) -> &T {
             &self.item
         }
-        /// Returns a mutable reference to `item`.
-        pub const fn item_mut(&mut self,) -> &mut T {
-            &mut self.item
-        }
-        /// Returns a reference to `item`.
-        pub const fn item_ref(&self,) -> &T {
-            &self.item
-        }
-        /// Returns a mutable reference to `item`.
-        pub const fn item_ref_mut(&mut self,) -> &mut T {
-            &mut self.item
-        }
         /// Returns `item` by value, consuming `self`.
         pub fn into_item(self,) -> T where T: ::core::marker::Sized, Self: ::core::marker::Sized {
             self.item
-        }
-        /// Sets `item`.
-        pub fn set_item(&mut self, __vitrina_value: T) -> &mut Self where T: ::core::marker::Sized {
-            self.item = __vitrina_value;
-            self
-        }
-        /// Sets `item` and returns `self`.
-        #[must_use]
-        pub fn with_item(mut self, __vitrina_value: T) -> Self
-        where
-            T: ::core::marker::Sized,
-            Self: ::core::marker::Sized {
-            self.item = __vitrina_value;
-            self
-        }
-        /// Clears `item`.
-        pub fn clear_item(&mut self,) -> &mut Self where T: ::core::default::Default {
-            self.item = ::core::default::Default::default();
-            self
-        }
-        /// Updates `item` in place with `f`.
-        pub fn update_item(&mut self, __vitrina_f: impl ::core::ops::FnOnce(&mut T)) -> &mut Self {
-            __vitrina_f(&mut self.item);
-            self
-        }
-        /// Clears `item` and returns `self`.
-        #[must_use]
-        pub fn without_item(mut self,) -> Self
-        where
-            T: ::core::default::Default,
-            Self: ::core::marker::Sized {
-            self.item = ::core::default::Default::default();
-            self
-        }
-        /// Takes `item` out, leaving its default value.
-        pub fn take_item(&mut self,) -> T where T: ::core::default::Default {
-            ::core::mem::take(&mut self.item)
         }
     }
     impl<T> ::vitrina::Viewable for Page<T> {
@@ -906,54 +429,8 @@ pub mod app {
         pub fn text(&self,) -> & ::core::primitive::str {
             < ::packvec::Utf8Bytes> ::as_str(&self.text)
         }
-        /// Returns a mutable reference to `text`.
-        pub const fn text_mut(&mut self,) -> &mut ::packvec::Utf8Bytes {
-            &mut self.text
-        }
-        /// Returns a reference to `text`.
-        pub const fn text_ref(&self,) -> & ::packvec::Utf8Bytes {
-            &self.text
-        }
-        /// Returns a mutable reference to `text`.
-        pub const fn text_ref_mut(&mut self,) -> &mut ::packvec::Utf8Bytes {
-            &mut self.text
-        }
         /// Returns `text` by value, consuming `self`.
-        pub fn into_text(self,) -> ::packvec::Utf8Bytes {
-            self.text
-        }
-        /// Sets `text`.
-        pub fn set_text(&mut self, __vitrina_value: ::packvec::Utf8Bytes) -> &mut Self {
-            self.text = __vitrina_value;
-            self
-        }
-        /// Sets `text` and returns `self`.
-        #[must_use]
-        pub fn with_text(mut self, __vitrina_value: ::packvec::Utf8Bytes) -> Self {
-            self.text = __vitrina_value;
-            self
-        }
-        /// Clears `text`.
-        pub fn clear_text(&mut self,) -> &mut Self {
-            self.text = ::core::default::Default::default();
-            self
-        }
-        /// Updates `text` in place with `f`.
-        pub fn update_text(
-            &mut self,
-            __vitrina_f: impl ::core::ops::FnOnce(&mut ::packvec::Utf8Bytes)
-        ) -> &mut Self {
-            __vitrina_f(&mut self.text);
-            self
-        }
-        /// Clears `text` and returns `self`.
-        #[must_use]
-        pub fn without_text(mut self,) -> Self {
-            self.text = ::core::default::Default::default();
-            self
-        }
-        /// Takes `text` out, leaving its default value.
-        pub fn take_text(&mut self,) -> ::packvec::Utf8Bytes { ::core::mem::take(&mut self.text) }
+        pub fn into_text(self,) -> ::packvec::Utf8Bytes { self.text }
     }
     impl ::vitrina::Viewable for Search {
         type View<'a> = &'a Self where Self: 'a;
@@ -1015,254 +492,18 @@ pub mod app {
             pub const fn users(&self,) -> &[super::super::app::User] {
                 ::std::vec::Vec::as_slice(&self.users)
             }
-            /// Returns the pinned mutable view of `users`.
-            pub const fn users_mut(&mut self,) -> &mut [super::super::app::User] {
-                ::std::vec::Vec::as_mut_slice(&mut self.users)
-            }
-            /// Returns a reference to `users`.
-            pub const fn users_ref(&self,) -> & ::std::vec::Vec<super::super::app::User> {
-                &self.users
-            }
-            /// Returns a mutable reference to `users`.
-            pub const fn users_ref_mut(
-                &mut self,
-            ) -> &mut ::std::vec::Vec<super::super::app::User> {
-                &mut self.users
-            }
             /// Returns `users` by value, consuming `self`.
             pub fn into_users(self,) -> ::std::vec::Vec<super::super::app::User> {
                 self.users
-            }
-            /// Sets `users`.
-            pub fn set_users(
-                &mut self,
-                __vitrina_value: ::std::vec::Vec<super::super::app::User>
-            ) -> &mut Self {
-                self.users = __vitrina_value;
-                self
-            }
-            /// Sets `users` and returns `self`.
-            #[must_use]
-            pub fn with_users(
-                mut self,
-                __vitrina_value: ::std::vec::Vec<super::super::app::User>
-            ) -> Self {
-                self.users = __vitrina_value;
-                self
-            }
-            /// Clears `users`.
-            pub fn clear_users(&mut self,) -> &mut Self {
-                < ::std::vec::Vec<super::super::app::User> as ::vitrina::Sequence> ::truncate(
-                    &mut self.users,
-                    0
-                );
-                self
-            }
-            /// Updates `users` in place with `f`.
-            pub fn update_users(
-                &mut self,
-                __vitrina_f: impl ::core::ops::FnOnce(
-                    &mut ::std::vec::Vec<super::super::app::User>
-                )
-            ) -> &mut Self {
-                __vitrina_f(&mut self.users);
-                self
-            }
-            /// Clears `users` and returns `self`.
-            #[must_use]
-            pub fn without_users(mut self,) -> Self {
-                < ::std::vec::Vec<super::super::app::User> as ::vitrina::Sequence> ::truncate(
-                    &mut self.users,
-                    0
-                );
-                self
-            }
-            /// Takes `users` out, leaving its default value.
-            pub fn take_users(&mut self,) -> ::std::vec::Vec<super::super::app::User> {
-                ::core::mem::take(&mut self.users)
-            }
-            /// Returns the number of items in `users`.
-            pub fn users_len(&self,) -> ::core::primitive::usize {
-                <[
-                    super::super::app::User
-                ]> ::len(
-                    < ::std::vec::Vec<super::super::app::User> as ::vitrina::Sequence> ::as_slice(
-                        &self.users
-                    )
-                )
-            }
-            /// Returns whether `users` is empty.
-            pub fn users_is_empty(&self,) -> ::core::primitive::bool {
-                <[
-                    super::super::app::User
-                ]> ::is_empty(
-                    < ::std::vec::Vec<super::super::app::User> as ::vitrina::Sequence> ::as_slice(
-                        &self.users
-                    )
-                )
-            }
-            /// Returns the item of `users` at `index`, if any.
-            pub fn users_at(
-                &self,
-                __vitrina_index: ::core::primitive::usize
-            ) -> ::core::option::Option< &super::super::app::User> {
-                <[
-                    super::super::app::User
-                ]> ::get(
-                    < ::std::vec::Vec<super::super::app::User> as ::vitrina::Sequence> ::as_slice(
-                        &self.users
-                    ),
-                    __vitrina_index
-                )
-            }
-            /// Returns the item of `users` at `index`, mutably, if any.
-            pub fn users_at_mut(
-                &mut self,
-                __vitrina_index: ::core::primitive::usize
-            ) -> ::core::option::Option< &mut super::super::app::User> {
-                <[
-                    super::super::app::User
-                ]> ::get_mut(
-                    < ::std::vec::Vec<super::super::app::User> as ::vitrina::Sequence> ::as_mut_slice(
-                        &mut self.users
-                    ),
-                    __vitrina_index
-                )
-            }
-            /// Returns whether `users` contains `value`.
-            pub fn users_contains<__VitrinaI>(
-                &self,
-                __vitrina_value: &__VitrinaI
-            ) -> ::core::primitive::bool
-            where
-                ::std::vec::Vec<super::super::app::User> : ::vitrina::__private::SequenceContains<__VitrinaI> {
-                < ::std::vec::Vec<super::super::app::User> as ::vitrina::__private::SequenceContains<__VitrinaI>> ::contains(
-                    &self.users,
-                    __vitrina_value,
-                )
-            }
-            /// Returns an iterator over the items of `users`.
-            pub fn users_iter(&self,) -> ::core::slice::Iter<'_, super::super::app::User> {
-                <[
-                    super::super::app::User
-                ]> ::iter(
-                    < ::std::vec::Vec<super::super::app::User> as ::vitrina::Sequence> ::as_slice(
-                        &self.users
-                    )
-                )
-            }
-            /// Returns a mutable iterator over the items of `users`.
-            pub fn users_iter_mut(&mut self,) -> ::core::slice::IterMut<'_, super::super::app::User> {
-                <[
-                    super::super::app::User
-                ]> ::iter_mut(
-                    < ::std::vec::Vec<super::super::app::User> as ::vitrina::Sequence> ::as_mut_slice(
-                        &mut self.users
-                    )
-                )
-            }
-            /// Appends `value` to `users`.
-            pub fn users_push(&mut self, __vitrina_value: super::super::app::User) -> &mut Self {
-                < ::std::vec::Vec<super::super::app::User> as ::vitrina::Sequence> ::push(
-                    &mut self.users,
-                    __vitrina_value
-                );
-                self
-            }
-            /// Appends every item of `iter` to `users`.
-            pub fn users_extend(
-                &mut self,
-                __vitrina_iter: impl ::core::iter::IntoIterator<Item = super::super::app::User>
-            ) -> &mut Self {
-                < ::std::vec::Vec<super::super::app::User> as ::vitrina::Sequence> ::extend_from(
-                    &mut self.users,
-                    __vitrina_iter
-                );
-                self
-            }
-            /// Inserts `value` into `users` at `index`.
-            pub fn users_insert(
-                &mut self,
-                __vitrina_index: ::core::primitive::usize,
-                __vitrina_value: super::super::app::User
-            ) -> &mut Self {
-                < ::std::vec::Vec<super::super::app::User> as ::vitrina::Sequence> ::insert(
-                    &mut self.users,
-                    __vitrina_index,
-                    __vitrina_value
-                );
-                self
-            }
-            /// Removes and returns the item of `users` at `index`.
-            pub fn users_remove(
-                &mut self,
-                __vitrina_index: ::core::primitive::usize
-            ) -> super::super::app::User {
-                < ::std::vec::Vec<super::super::app::User> as ::vitrina::Sequence> ::remove(
-                    &mut self.users,
-                    __vitrina_index
-                )
-            }
-            /// Removes and returns the last item of `users`, if any.
-            pub fn users_pop(&mut self,) -> ::core::option::Option<super::super::app::User> {
-                < ::std::vec::Vec<super::super::app::User> as ::vitrina::Sequence> ::pop(
-                    &mut self.users
-                )
-            }
-            /// Keeps only the items of `users` for which `f` returns `true`.
-            pub fn users_retain(
-                &mut self,
-                __vitrina_f: impl ::core::ops::FnMut(
-                    &super::super::app::User
-                ) -> ::core::primitive::bool
-            ) -> &mut Self {
-                < ::std::vec::Vec<super::super::app::User> as ::vitrina::Sequence> ::retain(
-                    &mut self.users,
-                    __vitrina_f
-                );
-                self
-            }
-            /// Shortens `users` to at most `len` items.
-            pub fn users_truncate(&mut self, __vitrina_len: ::core::primitive::usize) -> &mut Self {
-                < ::std::vec::Vec<super::super::app::User> as ::vitrina::Sequence> ::truncate(
-                    &mut self.users,
-                    __vitrina_len
-                );
-                self
             }
             /// Returns `first` as an `Option` of a reference.
             pub const fn first(&self,) -> ::core::option::Option< &super::super::app::User> {
                 ::vitrina::__private::__assert_optional:: < ::core::option::Option<super::super::app::User> >();
                 ::core::option::Option::as_ref(&self.first)
             }
-            /// Returns `first` as an `Option` of a mutable reference.
-            pub const fn first_mut(
-                &mut self,
-            ) -> ::core::option::Option< &mut super::super::app::User> {
-                ::vitrina::__private::__assert_optional:: < ::core::option::Option<super::super::app::User> >();
-                ::core::option::Option::as_mut(&mut self.first)
-            }
-            /// Returns `first` as an `Option` of a reference.
-            pub const fn first_ref(&self,) -> ::core::option::Option< &super::super::app::User> {
-                ::vitrina::__private::__assert_optional:: < ::core::option::Option<super::super::app::User> >();
-                ::core::option::Option::as_ref(&self.first)
-            }
-            /// Returns `first` as an `Option` of a mutable reference.
-            pub const fn first_ref_mut(
-                &mut self,
-            ) -> ::core::option::Option< &mut super::super::app::User> {
-                ::vitrina::__private::__assert_optional:: < ::core::option::Option<super::super::app::User> >();
-                ::core::option::Option::as_mut(&mut self.first)
-            }
             /// Returns `first` by value, consuming `self`.
             pub fn into_first(self,) -> ::core::option::Option<super::super::app::User> {
                 self.first
-            }
-            /// Sets `first`.
-            pub fn set_first(&mut self, __vitrina_value: super::super::app::User) -> &mut Self {
-                ::vitrina::__private::__assert_optional:: < ::core::option::Option<super::super::app::User> >();
-                self.first = ::core::option::Option::Some(__vitrina_value);
-                self
             }
             /// Sets `first` and returns `self`.
             #[must_use]
@@ -1270,52 +511,6 @@ pub mod app {
                 ::vitrina::__private::__assert_optional:: < ::core::option::Option<super::super::app::User> >();
                 self.first = ::core::option::Option::Some(__vitrina_value);
                 self
-            }
-            /// Clears `first`.
-            pub fn clear_first(&mut self,) -> &mut Self {
-                ::vitrina::__private::__assert_optional:: < ::core::option::Option<super::super::app::User> >();
-                self.first = ::core::option::Option::None;
-                self
-            }
-            /// Updates `first` in place with `f`.
-            pub fn update_first(
-                &mut self,
-                __vitrina_f: impl ::core::ops::FnOnce(
-                    &mut ::core::option::Option<super::super::app::User>
-                )
-            ) -> &mut Self {
-                __vitrina_f(&mut self.first);
-                self
-            }
-            /// Sets `first` to `value` (or `None` to clear it).
-            pub fn maybe_set_first(
-                &mut self,
-                __vitrina_value: ::core::option::Option<super::super::app::User>
-            ) -> &mut Self {
-                ::vitrina::__private::__assert_optional:: < ::core::option::Option<super::super::app::User> >();
-                self.first = __vitrina_value;
-                self
-            }
-            /// Sets `first` to `value` (or `None` to clear it) and returns `self`.
-            #[must_use]
-            pub fn maybe_with_first(
-                mut self,
-                __vitrina_value: ::core::option::Option<super::super::app::User>
-            ) -> Self {
-                ::vitrina::__private::__assert_optional:: < ::core::option::Option<super::super::app::User> >();
-                self.first = __vitrina_value;
-                self
-            }
-            /// Clears `first` and returns `self`.
-            #[must_use]
-            pub fn without_first(mut self,) -> Self {
-                ::vitrina::__private::__assert_optional:: < ::core::option::Option<super::super::app::User> >();
-                self.first = ::core::option::Option::None;
-                self
-            }
-            /// Takes `first` out, leaving its default value.
-            pub fn take_first(&mut self,) -> ::core::option::Option<super::super::app::User> {
-                ::core::mem::take(&mut self.first)
             }
         }
         impl ::vitrina::Viewable for There {

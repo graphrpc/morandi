@@ -11,11 +11,11 @@ use crate::{
   ArgumentOptions, Base, CodegenOptions, DiagnosticKind, GenCx, Generator, Output, Position,
   RustType, SerdeOptions, SpanKind,
   build::Schema,
-  test_support::{analyze, analyze_with_base, generate, generate_with},
+  test_support::{analyze, analyze_with_base, every_accessor, generate, generate_with},
 };
 
 fn waive_query_root() -> CodegenOptions {
-  CodegenOptions::new().with_waived([schema::MISSING_QUERY_ROOT_OPERATION_TYPE])
+  every_accessor().with_waived([schema::MISSING_QUERY_ROOT_OPERATION_TYPE])
 }
 
 /// The options that write a struct for the arguments of each field.

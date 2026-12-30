@@ -1279,7 +1279,8 @@ fn the_base_holds_under_judged_metadata() {
   }
 
   // In the File form the base joins the root, so a `Core` root is refused at the base's own
-  // arguments, each a `^::alloc::string`, as `BaseForm::File` says.
+  // arguments, each a `^::alloc::string`, as `BaseForm::File` says: six, and `accessors` twice, for its
+  // list and for the list's element.
   let generator = Base::new(
     CodegenOptions::new()
       .with_base_form(BaseForm::File)
@@ -1301,7 +1302,7 @@ fn the_base_holds_under_judged_metadata() {
     .into_iter()
     .filter(|(code, _)| *code == tier)
     .collect();
-  assert_eq!(refused.len(), 6, "{:#?}", analysis.diagnostics());
+  assert_eq!(refused.len(), 8, "{:#?}", analysis.diagnostics());
   assert!(refused.iter().all(|&(_, at)| at == Some(base)));
 }
 
@@ -1712,7 +1713,7 @@ fn one_refused_run_writes_nothing() {
   // The first run warns of a dropped method, and the second is refused.
   let text = "type Row { set_a: Int  a: Int }\ntype Query { r: Row }\n";
   let failed = two(&scratch, text, |runs| {
-    let first = Base::new(CodegenOptions::new());
+    let first = Base::new(crate::test_support::every_accessor());
     assert!(runs.run("rows.rs", Run::new(&first)).is_some());
     let row = runs
       .analysis()
@@ -1742,7 +1743,7 @@ fn one_refused_run_writes_nothing() {
 
 #[test]
 fn a_report_of_two_runs_is_shown_once() {
-  let generator = Base::new(CodegenOptions::new());
+  let generator = Base::new(crate::test_support::every_accessor());
   let text = "type Row { set_a: Int  a: Int }\ntype Query { r: Row }\n";
   let root = package("app", &[("schema.graphqlx", text)], &[]);
   let schema = Schema::new(&generator, &root, &[]);

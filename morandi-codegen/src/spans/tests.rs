@@ -14,12 +14,12 @@ use crate::{
   build::Schema,
   plugin::By,
   print::{self, Emitted, parts::parts},
-  test_support::{analyze, generate, generate_with, run_with},
+  test_support::{analyze, every_accessor, generate, generate_with, run_with},
 };
 
 /// The options that waive the query root a library has not.
 fn waive_query_root() -> CodegenOptions {
-  CodegenOptions::new().with_waived([schema::MISSING_QUERY_ROOT_OPERATION_TYPE])
+  every_accessor().with_waived([schema::MISSING_QUERY_ROOT_OPERATION_TYPE])
 }
 
 /// The file the base writes for `root`, and its table, every text bound.

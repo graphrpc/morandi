@@ -206,26 +206,9 @@ pub mod app {
         pub const fn limit(&self,) -> ::core::primitive::i32 {
             self.limit
         }
-        /// Returns a mutable reference to `limit`.
-        pub const fn limit_mut(&mut self,) -> &mut ::core::primitive::i32 {
-            &mut self.limit
-        }
-        /// Returns a reference to `limit`.
-        pub const fn limit_ref(&self,) -> & ::core::primitive::i32 {
-            &self.limit
-        }
-        /// Returns a mutable reference to `limit`.
-        pub const fn limit_ref_mut(&mut self,) -> &mut ::core::primitive::i32 {
-            &mut self.limit
-        }
         /// Returns `limit` by value, consuming `self`.
         pub fn into_limit(self,) -> ::core::primitive::i32 {
             self.limit
-        }
-        /// Sets `limit`.
-        pub const fn set_limit(&mut self, __vitrina_value: ::core::primitive::i32) -> &mut Self {
-            self.limit = __vitrina_value;
-            self
         }
         /// Sets `limit` and returns `self`.
         #[must_use]
@@ -233,53 +216,13 @@ pub mod app {
             self.limit = __vitrina_value;
             self
         }
-        /// Clears `limit`.
-        pub fn clear_limit(&mut self,) -> &mut Self {
-            self.limit = ::core::default::Default::default();
-            self
-        }
-        /// Updates `limit` in place with `f`.
-        pub fn update_limit(
-            &mut self,
-            __vitrina_f: impl ::core::ops::FnOnce(&mut ::core::primitive::i32)
-        ) -> &mut Self {
-            __vitrina_f(&mut self.limit);
-            self
-        }
-        /// Clears `limit` and returns `self`.
-        #[must_use]
-        pub fn without_limit(mut self,) -> Self {
-            self.limit = ::core::default::Default::default();
-            self
-        }
-        /// Takes `limit` out, leaving its default value.
-        pub fn take_limit(&mut self,) -> ::core::primitive::i32 {
-            ::core::mem::take(&mut self.limit)
-        }
         /// Returns a copy of `color`.
         pub const fn color(&self,) -> super::app::Color {
             self.color
         }
-        /// Returns a mutable reference to `color`.
-        pub const fn color_mut(&mut self,) -> &mut super::app::Color {
-            &mut self.color
-        }
-        /// Returns a reference to `color`.
-        pub const fn color_ref(&self,) -> &super::app::Color {
-            &self.color
-        }
-        /// Returns a mutable reference to `color`.
-        pub const fn color_ref_mut(&mut self,) -> &mut super::app::Color {
-            &mut self.color
-        }
         /// Returns `color` by value, consuming `self`.
         pub fn into_color(self,) -> super::app::Color {
             self.color
-        }
-        /// Sets `color`.
-        pub const fn set_color(&mut self, __vitrina_value: super::app::Color) -> &mut Self {
-            self.color = __vitrina_value;
-            self
         }
         /// Sets `color` and returns `self`.
         #[must_use]
@@ -287,41 +230,13 @@ pub mod app {
             self.color = __vitrina_value;
             self
         }
-        /// Updates `color` in place with `f`.
-        pub fn update_color(
-            &mut self,
-            __vitrina_f: impl ::core::ops::FnOnce(&mut super::app::Color)
-        ) -> &mut Self {
-            __vitrina_f(&mut self.color);
-            self
-        }
         /// Returns the pinned view of `tags`.
         pub const fn tags(&self,) -> &[::packvec::Utf8Bytes] {
             ::std::vec::Vec::as_slice(&self.tags)
         }
-        /// Returns the pinned mutable view of `tags`.
-        pub const fn tags_mut(&mut self,) -> &mut [::packvec::Utf8Bytes] {
-            ::std::vec::Vec::as_mut_slice(&mut self.tags)
-        }
-        /// Returns a reference to `tags`.
-        pub const fn tags_ref(&self,) -> & ::std::vec::Vec< ::packvec::Utf8Bytes> {
-            &self.tags
-        }
-        /// Returns a mutable reference to `tags`.
-        pub const fn tags_ref_mut(&mut self,) -> &mut ::std::vec::Vec< ::packvec::Utf8Bytes> {
-            &mut self.tags
-        }
         /// Returns `tags` by value, consuming `self`.
         pub fn into_tags(self,) -> ::std::vec::Vec< ::packvec::Utf8Bytes> {
             self.tags
-        }
-        /// Sets `tags`.
-        pub fn set_tags(
-            &mut self,
-            __vitrina_value: ::std::vec::Vec< ::packvec::Utf8Bytes>
-        ) -> &mut Self {
-            self.tags = __vitrina_value;
-            self
         }
         /// Sets `tags` and returns `self`.
         #[must_use]
@@ -332,204 +247,13 @@ pub mod app {
             self.tags = __vitrina_value;
             self
         }
-        /// Clears `tags`.
-        pub fn clear_tags(&mut self,) -> &mut Self {
-            < ::std::vec::Vec< ::packvec::Utf8Bytes> as ::vitrina::Sequence> ::truncate(
-                &mut self.tags,
-                0
-            );
-            self
-        }
-        /// Updates `tags` in place with `f`.
-        pub fn update_tags(
-            &mut self,
-            __vitrina_f: impl ::core::ops::FnOnce(&mut ::std::vec::Vec< ::packvec::Utf8Bytes>)
-        ) -> &mut Self {
-            __vitrina_f(&mut self.tags);
-            self
-        }
-        /// Clears `tags` and returns `self`.
-        #[must_use]
-        pub fn without_tags(mut self,) -> Self {
-            < ::std::vec::Vec< ::packvec::Utf8Bytes> as ::vitrina::Sequence> ::truncate(
-                &mut self.tags,
-                0
-            );
-            self
-        }
-        /// Takes `tags` out, leaving its default value.
-        pub fn take_tags(&mut self,) -> ::std::vec::Vec< ::packvec::Utf8Bytes> {
-            ::core::mem::take(&mut self.tags)
-        }
-        /// Returns the number of items in `tags`.
-        pub fn tags_len(&self,) -> ::core::primitive::usize {
-            <[
-                ::packvec::Utf8Bytes
-            ]> ::len(
-                < ::std::vec::Vec< ::packvec::Utf8Bytes> as ::vitrina::Sequence> ::as_slice(
-                    &self.tags
-                )
-            )
-        }
-        /// Returns whether `tags` is empty.
-        pub fn tags_is_empty(&self,) -> ::core::primitive::bool {
-            <[
-                ::packvec::Utf8Bytes
-            ]> ::is_empty(
-                < ::std::vec::Vec< ::packvec::Utf8Bytes> as ::vitrina::Sequence> ::as_slice(
-                    &self.tags
-                )
-            )
-        }
-        /// Returns the item of `tags` at `index`, if any.
-        pub fn tags_at(
-            &self,
-            __vitrina_index: ::core::primitive::usize
-        ) -> ::core::option::Option< & ::packvec::Utf8Bytes> {
-            <[
-                ::packvec::Utf8Bytes
-            ]> ::get(
-                < ::std::vec::Vec< ::packvec::Utf8Bytes> as ::vitrina::Sequence> ::as_slice(
-                    &self.tags
-                ),
-                __vitrina_index
-            )
-        }
-        /// Returns the item of `tags` at `index`, mutably, if any.
-        pub fn tags_at_mut(
-            &mut self,
-            __vitrina_index: ::core::primitive::usize
-        ) -> ::core::option::Option< &mut ::packvec::Utf8Bytes> {
-            <[
-                ::packvec::Utf8Bytes
-            ]> ::get_mut(
-                < ::std::vec::Vec< ::packvec::Utf8Bytes> as ::vitrina::Sequence> ::as_mut_slice(
-                    &mut self.tags
-                ),
-                __vitrina_index
-            )
-        }
-        /// Returns whether `tags` contains `value`.
-        pub fn tags_contains<__VitrinaI>(
-            &self,
-            __vitrina_value: &__VitrinaI
-        ) -> ::core::primitive::bool
-        where
-            ::std::vec::Vec< ::packvec::Utf8Bytes> : ::vitrina::__private::SequenceContains<__VitrinaI> {
-            < ::std::vec::Vec< ::packvec::Utf8Bytes> as ::vitrina::__private::SequenceContains<__VitrinaI>> ::contains(
-                &self.tags,
-                __vitrina_value,
-            )
-        }
-        /// Returns an iterator over the items of `tags`.
-        pub fn tags_iter(&self,) -> ::core::slice::Iter<'_, ::packvec::Utf8Bytes> {
-            <[
-                ::packvec::Utf8Bytes
-            ]> ::iter(
-                < ::std::vec::Vec< ::packvec::Utf8Bytes> as ::vitrina::Sequence> ::as_slice(
-                    &self.tags
-                )
-            )
-        }
-        /// Returns a mutable iterator over the items of `tags`.
-        pub fn tags_iter_mut(&mut self,) -> ::core::slice::IterMut<'_, ::packvec::Utf8Bytes> {
-            <[
-                ::packvec::Utf8Bytes
-            ]> ::iter_mut(
-                < ::std::vec::Vec< ::packvec::Utf8Bytes> as ::vitrina::Sequence> ::as_mut_slice(
-                    &mut self.tags
-                )
-            )
-        }
-        /// Appends `value` to `tags`.
-        pub fn tags_push(&mut self, __vitrina_value: ::packvec::Utf8Bytes) -> &mut Self {
-            < ::std::vec::Vec< ::packvec::Utf8Bytes> as ::vitrina::Sequence> ::push(
-                &mut self.tags,
-                __vitrina_value
-            );
-            self
-        }
-        /// Appends every item of `iter` to `tags`.
-        pub fn tags_extend(
-            &mut self,
-            __vitrina_iter: impl ::core::iter::IntoIterator<Item = ::packvec::Utf8Bytes>
-        ) -> &mut Self {
-            < ::std::vec::Vec< ::packvec::Utf8Bytes> as ::vitrina::Sequence> ::extend_from(
-                &mut self.tags,
-                __vitrina_iter
-            );
-            self
-        }
-        /// Inserts `value` into `tags` at `index`.
-        pub fn tags_insert(
-            &mut self,
-            __vitrina_index: ::core::primitive::usize,
-            __vitrina_value: ::packvec::Utf8Bytes
-        ) -> &mut Self {
-            < ::std::vec::Vec< ::packvec::Utf8Bytes> as ::vitrina::Sequence> ::insert(
-                &mut self.tags,
-                __vitrina_index,
-                __vitrina_value
-            );
-            self
-        }
-        /// Removes and returns the item of `tags` at `index`.
-        pub fn tags_remove(
-            &mut self,
-            __vitrina_index: ::core::primitive::usize
-        ) -> ::packvec::Utf8Bytes {
-            < ::std::vec::Vec< ::packvec::Utf8Bytes> as ::vitrina::Sequence> ::remove(
-                &mut self.tags,
-                __vitrina_index
-            )
-        }
-        /// Removes and returns the last item of `tags`, if any.
-        pub fn tags_pop(&mut self,) -> ::core::option::Option< ::packvec::Utf8Bytes> {
-            < ::std::vec::Vec< ::packvec::Utf8Bytes> as ::vitrina::Sequence> ::pop(&mut self.tags)
-        }
-        /// Keeps only the items of `tags` for which `f` returns `true`.
-        pub fn tags_retain(
-            &mut self,
-            __vitrina_f: impl ::core::ops::FnMut(& ::packvec::Utf8Bytes) -> ::core::primitive::bool
-        ) -> &mut Self {
-            < ::std::vec::Vec< ::packvec::Utf8Bytes> as ::vitrina::Sequence> ::retain(
-                &mut self.tags,
-                __vitrina_f
-            );
-            self
-        }
-        /// Shortens `tags` to at most `len` items.
-        pub fn tags_truncate(&mut self, __vitrina_len: ::core::primitive::usize) -> &mut Self {
-            < ::std::vec::Vec< ::packvec::Utf8Bytes> as ::vitrina::Sequence> ::truncate(
-                &mut self.tags,
-                __vitrina_len
-            );
-            self
-        }
         /// Returns the pinned view of `s`.
         pub fn s(&self,) -> & ::core::primitive::str {
             < ::packvec::Utf8Bytes> ::as_str(&self.s)
         }
-        /// Returns a mutable reference to `s`.
-        pub const fn s_mut(&mut self,) -> &mut ::packvec::Utf8Bytes {
-            &mut self.s
-        }
-        /// Returns a reference to `s`.
-        pub const fn s_ref(&self,) -> & ::packvec::Utf8Bytes {
-            &self.s
-        }
-        /// Returns a mutable reference to `s`.
-        pub const fn s_ref_mut(&mut self,) -> &mut ::packvec::Utf8Bytes {
-            &mut self.s
-        }
         /// Returns `s` by value, consuming `self`.
         pub fn into_s(self,) -> ::packvec::Utf8Bytes {
             self.s
-        }
-        /// Sets `s`.
-        pub fn set_s(&mut self, __vitrina_value: ::packvec::Utf8Bytes) -> &mut Self {
-            self.s = __vitrina_value;
-            self
         }
         /// Sets `s` and returns `self`.
         #[must_use]
@@ -537,27 +261,6 @@ pub mod app {
             self.s = __vitrina_value;
             self
         }
-        /// Clears `s`.
-        pub fn clear_s(&mut self,) -> &mut Self {
-            self.s = ::core::default::Default::default();
-            self
-        }
-        /// Updates `s` in place with `f`.
-        pub fn update_s(
-            &mut self,
-            __vitrina_f: impl ::core::ops::FnOnce(&mut ::packvec::Utf8Bytes)
-        ) -> &mut Self {
-            __vitrina_f(&mut self.s);
-            self
-        }
-        /// Clears `s` and returns `self`.
-        #[must_use]
-        pub fn without_s(mut self,) -> Self {
-            self.s = ::core::default::Default::default();
-            self
-        }
-        /// Takes `s` out, leaving its default value.
-        pub fn take_s(&mut self,) -> ::packvec::Utf8Bytes { ::core::mem::take(&mut self.s) }
     }
     #[automatically_derived]
     impl ::core::default::Default for Opts {
@@ -626,55 +329,15 @@ pub mod app {
         pub const fn opts(&self,) -> &super::app::Opts {
             &self.opts
         }
-        /// Returns a mutable reference to `opts`.
-        pub const fn opts_mut(&mut self,) -> &mut super::app::Opts {
-            &mut self.opts
-        }
-        /// Returns a reference to `opts`.
-        pub const fn opts_ref(&self,) -> &super::app::Opts {
-            &self.opts
-        }
-        /// Returns a mutable reference to `opts`.
-        pub const fn opts_ref_mut(&mut self,) -> &mut super::app::Opts {
-            &mut self.opts
-        }
         /// Returns `opts` by value, consuming `self`.
         pub fn into_opts(self,) -> super::app::Opts {
             self.opts
-        }
-        /// Sets `opts`.
-        pub fn set_opts(&mut self, __vitrina_value: super::app::Opts) -> &mut Self {
-            self.opts = __vitrina_value;
-            self
         }
         /// Sets `opts` and returns `self`.
         #[must_use]
         pub fn with_opts(mut self, __vitrina_value: super::app::Opts) -> Self {
             self.opts = __vitrina_value;
             self
-        }
-        /// Clears `opts`.
-        pub fn clear_opts(&mut self,) -> &mut Self {
-            self.opts = ::core::default::Default::default();
-            self
-        }
-        /// Updates `opts` in place with `f`.
-        pub fn update_opts(
-            &mut self,
-            __vitrina_f: impl ::core::ops::FnOnce(&mut super::app::Opts)
-        ) -> &mut Self {
-            __vitrina_f(&mut self.opts);
-            self
-        }
-        /// Clears `opts` and returns `self`.
-        #[must_use]
-        pub fn without_opts(mut self,) -> Self {
-            self.opts = ::core::default::Default::default();
-            self
-        }
-        /// Takes `opts` out, leaving its default value.
-        pub fn take_opts(&mut self,) -> super::app::Opts {
-            ::core::mem::take(&mut self.opts)
         }
         /// Returns the pinned view of `after`.
         #[allow(clippy::unnecessary_unwrap)]
@@ -688,32 +351,9 @@ pub mod app {
                 )
             } else { ::core::option::Option::None }
         }
-        /// Returns `after` as an `Option` of a mutable reference.
-        pub const fn after_mut(&mut self,) -> ::core::option::Option< &mut ::packvec::Utf8Bytes> {
-            ::vitrina::__private::__assert_optional:: < ::core::option::Option< ::packvec::Utf8Bytes> >();
-            ::core::option::Option::as_mut(&mut self.after)
-        }
-        /// Returns `after` as an `Option` of a reference.
-        pub const fn after_ref(&self,) -> ::core::option::Option< & ::packvec::Utf8Bytes> {
-            ::vitrina::__private::__assert_optional:: < ::core::option::Option< ::packvec::Utf8Bytes> >();
-            ::core::option::Option::as_ref(&self.after)
-        }
-        /// Returns `after` as an `Option` of a mutable reference.
-        pub const fn after_ref_mut(
-            &mut self,
-        ) -> ::core::option::Option< &mut ::packvec::Utf8Bytes> {
-            ::vitrina::__private::__assert_optional:: < ::core::option::Option< ::packvec::Utf8Bytes> >();
-            ::core::option::Option::as_mut(&mut self.after)
-        }
         /// Returns `after` by value, consuming `self`.
         pub fn into_after(self,) -> ::core::option::Option< ::packvec::Utf8Bytes> {
             self.after
-        }
-        /// Sets `after`.
-        pub fn set_after(&mut self, __vitrina_value: ::packvec::Utf8Bytes) -> &mut Self {
-            ::vitrina::__private::__assert_optional:: < ::core::option::Option< ::packvec::Utf8Bytes> >();
-            self.after = ::core::option::Option::Some(__vitrina_value);
-            self
         }
         /// Sets `after` and returns `self`.
         #[must_use]
@@ -721,52 +361,6 @@ pub mod app {
             ::vitrina::__private::__assert_optional:: < ::core::option::Option< ::packvec::Utf8Bytes> >();
             self.after = ::core::option::Option::Some(__vitrina_value);
             self
-        }
-        /// Clears `after`.
-        pub fn clear_after(&mut self,) -> &mut Self {
-            ::vitrina::__private::__assert_optional:: < ::core::option::Option< ::packvec::Utf8Bytes> >();
-            self.after = ::core::option::Option::None;
-            self
-        }
-        /// Updates `after` in place with `f`.
-        pub fn update_after(
-            &mut self,
-            __vitrina_f: impl ::core::ops::FnOnce(
-                &mut ::core::option::Option< ::packvec::Utf8Bytes>
-            )
-        ) -> &mut Self {
-            __vitrina_f(&mut self.after);
-            self
-        }
-        /// Sets `after` to `value` (or `None` to clear it).
-        pub fn maybe_set_after(
-            &mut self,
-            __vitrina_value: ::core::option::Option< ::packvec::Utf8Bytes>
-        ) -> &mut Self {
-            ::vitrina::__private::__assert_optional:: < ::core::option::Option< ::packvec::Utf8Bytes> >();
-            self.after = __vitrina_value;
-            self
-        }
-        /// Sets `after` to `value` (or `None` to clear it) and returns `self`.
-        #[must_use]
-        pub fn maybe_with_after(
-            mut self,
-            __vitrina_value: ::core::option::Option< ::packvec::Utf8Bytes>
-        ) -> Self {
-            ::vitrina::__private::__assert_optional:: < ::core::option::Option< ::packvec::Utf8Bytes> >();
-            self.after = __vitrina_value;
-            self
-        }
-        /// Clears `after` and returns `self`.
-        #[must_use]
-        pub fn without_after(mut self,) -> Self {
-            ::vitrina::__private::__assert_optional:: < ::core::option::Option< ::packvec::Utf8Bytes> >();
-            self.after = ::core::option::Option::None;
-            self
-        }
-        /// Takes `after` out, leaving its default value.
-        pub fn take_after(&mut self,) -> ::core::option::Option< ::packvec::Utf8Bytes> {
-            ::core::mem::take(&mut self.after)
         }
     }
     #[automatically_derived]

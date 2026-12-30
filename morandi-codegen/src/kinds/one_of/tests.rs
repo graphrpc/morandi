@@ -5,11 +5,11 @@ use tokora::diagnostic::Diagnose;
 
 use crate::{
   CodegenOptions, DiagnosticKind,
-  test_support::{analyze, generate},
+  test_support::{analyze, every_accessor, generate},
 };
 
 fn waive_query_root() -> CodegenOptions {
-  CodegenOptions::new().with_waived([schema::MISSING_QUERY_ROOT_OPERATION_TYPE])
+  every_accessor().with_waived([schema::MISSING_QUERY_ROOT_OPERATION_TYPE])
 }
 
 fn generate_parsed(text: &str) -> syn::File {
