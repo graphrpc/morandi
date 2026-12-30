@@ -65,11 +65,32 @@ impl<K: Kind> Output<K> for Count {
   }
 }
 
+/// A hand-written enum `Output` that can emit either a valid or bogus variant name.
+#[derive(Clone, Copy)]
+struct HandSize(&'static str);
+
+impl<K: Kind> Output<K> for HandSize {
+  fn describe() -> Type {
+    Type::Named("Size")
+  }
+
+  fn view(size: Lent<'_, Self, K>) -> Value<K> {
+    Value::Enum(size.get().0)
+  }
+
+  fn into_value(self) -> Value<K> {
+    Value::Enum(self.0)
+  }
+}
+
 fn program() -> Program<Clerk, K> {
   let schema = schema(
     "type Query {
        id: ID! float: Float! text: String! none: Int matrix: [[Int]!]!
-       sizes: [Size] few: Int many: Int nan: Float when: When
+       sizeOk: Size! sizeBad: Size maybeSize: Size sizes: [Size]
+       sizeMatrix: [[Size]] asyncSize: Size! asyncBadSize: Size
+       handSizeOk: Size! handSizeBad: Size
+       few: Int many: Int nan: Float when: When
        pets: [Pet!]! named: Named stray: Named relay: Query!
      }
      enum Size { S M }
@@ -92,7 +113,28 @@ fn program() -> Program<Clerk, K> {
         "matrix",
         read(|_: &Root| vec![vec![Some(1), None], Vec::new()]),
       ),
+      ("sizeOk", read(|_: &Root| Size::Small)),
+      ("sizeBad", read(|_: &Root| Size::Huge)),
+      ("maybeSize", read(|_: &Root| Some(Size::Small))),
       ("sizes", read(|_: &Root| vec![Size::Small, Size::Huge])),
+      (
+        "sizeMatrix",
+        read(|_: &Root| vec![vec![Some(Size::Small), None], vec![Some(Size::Huge)]]),
+      ),
+      (
+        "asyncSize",
+        level(|_: &Clerk, roots: Level<'_, Root>, _: &(), _| {
+          pin(async move { Ok::<_, Failure>(roots.map(|_| Size::Small)) })
+        }),
+      ),
+      (
+        "asyncBadSize",
+        level(|_: &Clerk, roots: Level<'_, Root>, _: &(), _| {
+          pin(async move { Ok::<_, Failure>(roots.map(|_| Size::Huge)) })
+        }),
+      ),
+      ("handSizeOk", read(|_: &Root| HandSize("M"))),
+      ("handSizeBad", read(|_: &Root| HandSize("BOGUS"))),
       ("few", read(|_: &Root| Count(2_147_483_647))),
       ("many", read(|_: &Root| Count(2_147_483_648))),
       ("nan", read(|_: &Root| f64::NAN)),
@@ -209,5 +251,19 @@ fn a_root_stands_below_a_field_too() {
   assert_eq!(
     told("{ relay { id relay { id } } }"),
     r#"{"data":{"relay":{"id":"7","relay":{"id":"7"}}}}"#
+  );
+}
+
+#[test]
+fn enum_membership_is_checked_across_single_nested_async_and_hand_written_fields() {
+  assert_eq!(
+    told("{ sizeOk maybeSize asyncSize handSizeOk }"),
+    r#"{"data":{"sizeOk":"S","maybeSize":"S","asyncSize":"S","handSizeOk":"M"}}"#
+  );
+  // Synchronous errors (`sizeBad`, `sizeMatrix`, `handSizeBad`) record before the deferred
+  // `asyncBadSize` level completes, while `data` preserves selection order.
+  assert_eq!(
+    told("{ sizeBad sizeMatrix asyncBadSize handSizeBad }"),
+    r#"{"errors":[{"message":"Expected a value of type \"Size\" but received an incompatible value for field \"Query.sizeBad\".","locations":[{"line":1,"column":3}],"path":["sizeBad"]},{"message":"Expected a value of type \"Size\" but received an incompatible value for field \"Query.sizeMatrix\".","locations":[{"line":1,"column":11}],"path":["sizeMatrix",1,0]},{"message":"Expected a value of type \"Size\" but received an incompatible value for field \"Query.handSizeBad\".","locations":[{"line":1,"column":35}],"path":["handSizeBad"]},{"message":"Expected a value of type \"Size\" but received an incompatible value for field \"Query.asyncBadSize\".","locations":[{"line":1,"column":22}],"path":["asyncBadSize"]}],"data":{"sizeBad":null,"sizeMatrix":[["S",null],[null]],"asyncBadSize":null,"handSizeBad":null}}"#
   );
 }

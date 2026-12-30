@@ -2,7 +2,7 @@ use core::error::Error;
 use std::sync::{Arc, Mutex};
 
 use morandi_proto::{
-  FieldRequest, Leaf, Limits, Owned, SourceField,
+  EnumLeaf, FieldRequest, Leaf, Limits, Owned, SourceField,
   coerce::Input as _,
   json::{self, DEFAULT_MAX_DEPTH, Json},
   session::{
@@ -49,6 +49,8 @@ fn a_leaf_is_what_its_type_allows<K: Holds<Vec<i32>> + Holds<Root>>() {
      enum Other { RANDOM }
      scalar Day",
   );
+  let (order_id, _) = schema.type_by_name(b"Order").unwrap();
+  let order = EnumLeaf::new(order_id, "Order");
   let told = |leaf: Leaf<'_>, value: Value<K>| {
     leaf_of(&schema, value, leaf).map(|value| {
       let mut json = Json::new(String::new());
@@ -93,14 +95,14 @@ fn a_leaf_is_what_its_type_allows<K: Holds<Vec<i32>> + Holds<Root>>() {
     ),
     (Leaf::Id, Value::Float(7.0), None),
     (
-      Leaf::Enum("Order"),
+      Leaf::Enum(order),
       Value::Enum("NEWEST"),
       Some(r#""NEWEST""#),
     ),
     // Two that the enum does not have, and one of them is a name of the schema.
-    (Leaf::Enum("Order"), Value::Enum("LOUDEST"), None),
-    (Leaf::Enum("Order"), Value::Enum("RANDOM"), None),
-    (Leaf::Enum("Order"), text("NEWEST"), None),
+    (Leaf::Enum(order), Value::Enum("LOUDEST"), None),
+    (Leaf::Enum(order), Value::Enum("RANDOM"), None),
+    (Leaf::Enum(order), text("NEWEST"), None),
     (Leaf::Scalar("Day"), Value::Bool(false), Some("false")),
     (Leaf::Scalar("Day"), Value::Int(7), Some("7")),
     // As every number beyond an `Int` is written.
@@ -119,7 +121,7 @@ fn a_leaf_is_what_its_type_allows<K: Holds<Vec<i32>> + Holds<Root>>() {
     ),
     (Leaf::Scalar("Day"), list(), None),
     (Leaf::Scalar("Day"), some_object(), None),
-    (Leaf::Enum("Order"), some_object(), None),
+    (Leaf::Enum(order), some_object(), None),
     (Leaf::String, list(), None),
     (Leaf::Boolean, text("true"), None),
     (Leaf::Int, Value::Bool(true), None),

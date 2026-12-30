@@ -2449,3 +2449,386 @@ fn a_second_caller_walks_the_same_table() {
     ]
   );
 }
+
+#[test]
+fn a_row_of_another_type_is_refused_at_the_start() {
+  struct DbProduct;
+  struct ApiProduct {
+    id: Utf8Bytes,
+  }
+  struct AltProduct;
+  object! { DbProduct = "Product", ApiProduct = "Product", AltProduct = "Product" }
+
+  let db = core::any::type_name::<DbProduct>();
+  let api = core::any::type_name::<ApiProduct>();
+  let alt = core::any::type_name::<AltProduct>();
+  let boxed_api = core::any::type_name::<Box<ApiProduct>>();
+
+  // 1. Direct mismatch, independent of schema type declaration order.
+  for sdl in [
+    "root Query { product: Product! }
+     type Product { id: ID! }",
+    "type Product { id: ID! }
+     root Query { product: Product! }",
+  ] {
+    let wrong = [
+      object("Query", [("product", read(|_: &Root| DbProduct))]),
+      object("Product", [("id", read(|p: &ApiProduct| p.id.clone()))]),
+    ]
+    .into_iter()
+    .collect::<Answers<Shop>>()
+    .against(&served(sdl))
+    .unwrap_err();
+    assert_eq!(
+      wrong.to_string(),
+      format!("`Query.product` gives `{db}` for `Product`, whose fields are read off `{api}`")
+    );
+  }
+
+  // 2. Behind Option, Vec, and Vec<Option<Box<...>>>.
+  let wrapped_schema = served(
+    "root Query { opt: Product; list: [Product!]!; nested: [Product]! }
+     type Product { id: ID! }",
+  );
+  let wrong_wrapped = [
+    object(
+      "Query",
+      [
+        ("opt", read(|_: &Root| Some(DbProduct))),
+        ("list", read(|_: &Root| vec![DbProduct])),
+        ("nested", read(|_: &Root| vec![Some(Box::new(DbProduct))])),
+      ],
+    ),
+    object("Product", [("id", read(|p: &ApiProduct| p.id.clone()))]),
+  ]
+  .into_iter()
+  .collect::<Answers<Shop>>()
+  .against(&wrapped_schema)
+  .unwrap_err();
+  assert_eq!(
+    wrong_wrapped.iter().collect::<Vec<_>>(),
+    [
+      format!("`Query.opt` gives `{db}` for `Product`, whose fields are read off `{api}`"),
+      format!("`Query.list` gives `{db}` for `Product`, whose fields are read off `{api}`"),
+      format!("`Query.nested` gives `{db}` for `Product`, whose fields are read off `{api}`"),
+    ]
+  );
+
+  // 3. Union with one wrong variant (direct `DbProduct` or boxed `Box<ApiProduct>`, which `union!`
+  // does not unwrap) is refused at startup, while a union holding `ApiProduct` directly passes.
+  enum BadDirect {
+    Review(Review),
+    Product(DbProduct),
+  }
+  crate::union!(BadDirect = "Found" { Review(Review) = "Review", Product(DbProduct) = "Product" });
+  let _ = BadDirect::Review(Review { stars: 1 });
+
+  enum BoxedVariant {
+    Review(Review),
+    Product(Box<ApiProduct>),
+  }
+  crate::union!(
+    BoxedVariant = "Found" { Review(Review) = "Review", Product(Box<ApiProduct>) = "Product" }
+  );
+  let _ = BoxedVariant::Review(Review { stars: 1 });
+
+  enum GoodDirect {
+    Review(Review),
+    Product(ApiProduct),
+  }
+  crate::union!(
+    GoodDirect = "Found" { Review(Review) = "Review", Product(ApiProduct) = "Product" }
+  );
+  let _ = GoodDirect::Review(Review { stars: 1 });
+
+  let union_schema = served(
+    "root Query { direct: Found!; boxed: Found!; ok: Found! }
+     union Found = Product Review
+     type Product { id: ID! }
+     type Review { stars: Int! }",
+  );
+  let wrong_union = [
+    object(
+      "Query",
+      [
+        ("direct", read(|_: &Root| BadDirect::Product(DbProduct))),
+        (
+          "boxed",
+          read(|_: &Root| {
+            BoxedVariant::Product(Box::new(ApiProduct {
+              id: Utf8Bytes::from("boxed"),
+            }))
+          }),
+        ),
+        (
+          "ok",
+          read(|_: &Root| {
+            GoodDirect::Product(ApiProduct {
+              id: Utf8Bytes::from("tea"),
+            })
+          }),
+        ),
+      ],
+    ),
+    object("Product", [("id", read(|p: &ApiProduct| p.id.clone()))]),
+    object("Review", [("stars", read(|r: &Review| r.stars))]),
+  ]
+  .into_iter()
+  .collect::<Answers<Shop>>()
+  .against(&union_schema)
+  .unwrap_err();
+  assert_eq!(
+    wrong_union.iter().collect::<Vec<_>>(),
+    [
+      format!("`Query.direct` gives `{db}` for `Product`, whose fields are read off `{api}`"),
+      format!("`Query.boxed` gives `{boxed_api}` for `Product`, whose fields are read off `{api}`"),
+    ]
+  );
+
+  // 4. Two answers giving one schema object name by two Rust types: one right + one wrong, and two
+  // wrong.
+  let two_schema = served(
+    "root Query { a: Product!; b: Product! }
+     type Product { id: ID! }",
+  );
+  let one_wrong = [
+    object(
+      "Query",
+      [
+        (
+          "a",
+          read(|_: &Root| ApiProduct {
+            id: Utf8Bytes::from("a"),
+          }),
+        ),
+        ("b", read(|_: &Root| DbProduct)),
+      ],
+    ),
+    object("Product", [("id", read(|p: &ApiProduct| p.id.clone()))]),
+  ]
+  .into_iter()
+  .collect::<Answers<Shop>>()
+  .against(&two_schema)
+  .unwrap_err();
+  assert_eq!(
+    one_wrong.iter().collect::<Vec<_>>(),
+    [format!(
+      "`Query.b` gives `{db}` for `Product`, whose fields are read off `{api}`"
+    )]
+  );
+  let both_wrong = [
+    object(
+      "Query",
+      [
+        ("a", read(|_: &Root| DbProduct)),
+        ("b", read(|_: &Root| AltProduct)),
+      ],
+    ),
+    object("Product", [("id", read(|p: &ApiProduct| p.id.clone()))]),
+  ]
+  .into_iter()
+  .collect::<Answers<Shop>>()
+  .against(&two_schema)
+  .unwrap_err();
+  assert_eq!(
+    both_wrong.iter().collect::<Vec<_>>(),
+    [
+      format!("`Query.a` gives `{db}` for `Product`, whose fields are read off `{api}`"),
+      format!("`Query.b` gives `{alt}` for `Product`, whose fields are read off `{api}`"),
+    ]
+  );
+
+  // 5. Matching types (direct, Option, Vec, Box, union!) and a field of the root's type all pass.
+  struct Again;
+  object!(Again = "Query");
+  let ok_schema = served(
+    "root Query { one: Product!; opt: Product; list: [Product!]!; boxed: Product!; found: Found!; relay: Query! }
+     union Found = Product Review
+     type Product { id: ID! }
+     type Review { stars: Int! }",
+  );
+  let ok_table = [
+    object(
+      "Query",
+      [
+        (
+          "one",
+          read(|_: &Root| ApiProduct {
+            id: Utf8Bytes::from("one"),
+          }),
+        ),
+        (
+          "opt",
+          read(|_: &Root| {
+            Some(ApiProduct {
+              id: Utf8Bytes::from("opt"),
+            })
+          }),
+        ),
+        (
+          "list",
+          read(|_: &Root| {
+            vec![ApiProduct {
+              id: Utf8Bytes::from("list"),
+            }]
+          }),
+        ),
+        (
+          "boxed",
+          read(|_: &Root| {
+            Box::new(ApiProduct {
+              id: Utf8Bytes::from("boxed"),
+            })
+          }),
+        ),
+        (
+          "found",
+          read(|_: &Root| {
+            GoodDirect::Product(ApiProduct {
+              id: Utf8Bytes::from("found"),
+            })
+          }),
+        ),
+        ("relay", read(|_: &Root| Again)),
+      ],
+    ),
+    object("Product", [("id", read(|p: &ApiProduct| p.id.clone()))]),
+    object("Review", [("stars", read(|r: &Review| r.stars))]),
+  ]
+  .into_iter()
+  .collect::<Answers<Shop>>()
+  .against(&ok_schema)
+  .unwrap();
+
+  let shop = Shop::default();
+  let found_val = at_once(
+    &ok_table,
+    number(&ok_schema, "Query", "found"),
+    &shop,
+    &1,
+    &of_root(),
+    wrote([]),
+  )
+  .unwrap();
+  let Value::Object(found_obj) = found_val else {
+    panic!("expected Product object");
+  };
+  let id_val = at_once(
+    &ok_table,
+    number(&ok_schema, "Product", "id"),
+    &shop,
+    &1,
+    &found_obj,
+    wrote([]),
+  )
+  .unwrap();
+  assert_eq!(format!("{id_val:?}"), "Text(\"found\")");
+
+  // 6. A hand-written `Output` that does not override `__rows` is accepted by `against` and fails
+  // at runtime on downcast as before.
+  struct HandProduct;
+  impl<K: Holds<Self>> Output<K> for HandProduct {
+    fn describe() -> Type {
+      Type::Named("Product")
+    }
+
+    fn view(part: crate::Lent<'_, Self, K>) -> Value<K> {
+      Value::Object(Object::named(part.keep(), "Product"))
+    }
+
+    fn into_value(self) -> Value<K> {
+      Value::Object(Object::named(Held::new(self), "Product"))
+    }
+  }
+  let hand_schema = served(
+    "root Query { product: Product! }
+     type Product { id: ID! }",
+  );
+  let hand_table = [
+    object("Query", [("product", read(|_: &Root| HandProduct))]),
+    object("Product", [("id", read(|p: &ApiProduct| p.id.clone()))]),
+  ]
+  .into_iter()
+  .collect::<Answers<Shop>>()
+  .against(&hand_schema)
+  .unwrap();
+  let Value::Object(hand_obj) = at_once(
+    &hand_table,
+    number(&hand_schema, "Query", "product"),
+    &shop,
+    &1,
+    &of_root(),
+    wrote([]),
+  )
+  .unwrap() else {
+    panic!("expected Product object");
+  };
+  let err = at_once(
+    &hand_table,
+    number(&hand_schema, "Product", "id"),
+    &shop,
+    &1,
+    &hand_obj,
+    wrote([]),
+  )
+  .unwrap_err();
+  assert_eq!(err.message(), "internal error");
+}
+
+#[test]
+fn conflicting_object_parents_emit_no_extra_row_mismatch_in_either_field_order() {
+  struct A;
+  struct B;
+  object! { A = "Product", B = "Product" }
+
+  let a = core::any::type_name::<A>();
+  let b = core::any::type_name::<B>();
+
+  let check = |sdl: &str, gives_b: bool| {
+    let product_answer = if gives_b {
+      read(|_: &Root| B)
+    } else {
+      read(|_: &Root| A)
+    };
+    [
+      object("Query", [("product", product_answer)]),
+      object("Product", [("id", read(|_: &A| 1_i32))]),
+      object("Product", [("name", read(|_: &B| 2_i32))]),
+    ]
+    .into_iter()
+    .collect::<Answers<Shop>>()
+    .against(&served(sdl))
+    .unwrap_err()
+    .iter()
+    .map(str::to_owned)
+    .collect::<Vec<_>>()
+  };
+
+  // Both field orders (`id` before `name`, and `name` before `id`) report only the conflicting
+  // parents on `Product` and emit no secondary row-type mismatch on `Query.product`, regardless of
+  // whether `Query.product` gives `A` or `B`.
+  let id_first = "root Query { product: Product! }
+                  type Product { id: Int!; name: Int! }";
+  let name_first = "root Query { product: Product! }
+                    type Product { name: Int!; id: Int! }";
+
+  let id_first_b = check(id_first, true);
+  let id_first_a = check(id_first, false);
+  assert_eq!(
+    id_first_b,
+    [format!(
+      "`Product.name` is read off `{b}`, and `Product.id` off `{a}`"
+    )]
+  );
+  assert_eq!(id_first_a, id_first_b);
+
+  let name_first_b = check(name_first, true);
+  let name_first_a = check(name_first, false);
+  assert_eq!(
+    name_first_b,
+    [format!(
+      "`Product.id` is read off `{a}`, and `Product.name` off `{b}`"
+    )]
+  );
+  assert_eq!(name_first_a, name_first_b);
+}

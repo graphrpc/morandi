@@ -1,5 +1,7 @@
+use core::any::TypeId;
+
 use crate::{
-  Held, Holds, Kind, Lent, Local, Object, Output, Shared, Type, Utf8Bytes, Value, object,
+  Held, Holds, Kind, Lent, Local, Object, Output, Rows, Shared, Type, Utf8Bytes, Value, object,
   testing::in_both_kinds, union,
 };
 
@@ -181,6 +183,49 @@ fn a_box_is_what_stands_in_it<K: Holds<Box<i32>> + Holds<Box<Money>> + Holds<Mon
   let money = as_object(Output::<K>::view(boxed.lend()));
   drop(boxed);
   assert_eq!(money.get::<Money>().map(|money| money.cents), Some(8));
+}
+
+#[test]
+fn rows_are_declared_for_objects_unions_and_wrappers() {
+  enum BoxedFound {
+    One(Box<Money>),
+  }
+  union! {
+    BoxedFound = "Found" {
+      One(Box<Money>) = "Money",
+    }
+  }
+  let _ = BoxedFound::One(Box::new(Money { cents: 1 }));
+
+  fn declared<T: Output<Shared>>() -> Vec<(&'static str, TypeId)> {
+    let mut rows = Rows::default();
+    T::__rows(&mut rows);
+    rows
+      .into_entries()
+      .into_iter()
+      .map(|(name, id, _)| (name, id))
+      .collect()
+  }
+  assert_eq!(declared::<Money>(), [("Money", TypeId::of::<Money>())]);
+  assert_eq!(
+    declared::<Option<Vec<Box<Money>>>>(),
+    [("Money", TypeId::of::<Money>())]
+  );
+  assert_eq!(
+    declared::<Found>(),
+    [
+      ("Product", TypeId::of::<Product>()),
+      ("Review", TypeId::of::<Review>()),
+      ("FoundInt", TypeId::of::<i32>()),
+    ]
+  );
+  // `union!` declares each variant's exact written type without unwrapping `Box<T>`.
+  assert_eq!(
+    declared::<BoxedFound>(),
+    [("Money", TypeId::of::<Box<Money>>())]
+  );
+  assert_eq!(declared::<i32>(), []);
+  assert_eq!(declared::<Object<Shared>>(), []);
 }
 
 #[test]
