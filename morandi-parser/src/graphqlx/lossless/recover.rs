@@ -26,8 +26,6 @@ use tokora::{
   span::Spanned,
 };
 
-crate::lossless::directive_location_predicate!(morandi_lexer::graphqlx::ContextualKeyword);
-
 use super::{
   GraphqlxLosslessContext, GraphqlxLosslessInput, Keyword, LeadingSeparator,
   trivia::{expect, kind_behind, kind_of, peek_keyword, peek_kind},
@@ -863,11 +861,8 @@ fn braces(kind: &Kind) -> Balance<u8> {
 // name, so the member meets it where it stands and reports it first. A head no valid list holds is reported
 // first, as `unexpected` reports it, and decided behind that report by a look-ahead that is given
 // back. So is a directive definition's location spelled like a keyword a root restarts at, which no
-// valid location is: the locations end in front of it only where the definition that keyword begins
-// reads its head, and then its header, with no report by its own production's steps, and main's
-// reading of the token behind the name builds nothing there, or where the head is an operation's
-// with no name at a mixed root or a whole extension's, whose node holds main's. Everywhere else the
-// name is a location, as main reads it.
+// valid location is: the locations end in front of it where the head of the item that keyword begins
+// stands there, which `heads_item` decides.
 //
 // A look-ahead finds its evidence only where every token it crosses on the way passes one step,
 // `cross`: no name a root restarts at with anything but a `:` behind it, no `{` but the owner's
@@ -929,9 +924,7 @@ const CROSS_CAP: usize = 32;
 
 /// The brackets a look-ahead's crossing holds open, innermost last, each as the closer that
 /// answers it: one stack over every pair this dialect has, `()`, `[]` and `<>`, with the opener
-/// of what it crosses at its bottom: a body's own `{`, or a group's own `(` or `<`. Where the
-/// location rule crosses a header's argument list, an object value's `{` is held on it too, and
-/// its `}` answers it.
+/// of what it crosses at its bottom: a body's own `{`, or a group's own `(` or `<`.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Crossing {
   closers: [Kind; CROSS_CAP],
@@ -1180,7 +1173,7 @@ fn ends_at_word<O: Header>(_: O, keyword: Option<Keyword>) -> bool {
 }
 
 /// Where a directive definition stands, as a type: whether the root around it reads the executable
-/// definitions, which decides what main's reading builds behind a location spelled like a keyword.
+/// definitions, which decides whether a location spelled like the keyword of one may begin it.
 ///
 /// A marker has no size, so a call passes nothing for one, and the constant is folded into each
 /// instance of the chain that carries it: `definition.rs`'s `type_system_definition_at`, its
@@ -1223,9 +1216,8 @@ pub(crate) fn executable<I: Items>(_: I) -> bool {
 // with the head's first tokens, which `takes` decides, and, only where it cannot, whether the head
 // of an item stands there, the shape each kind of item's head has, which `heads_item` decides of
 // the keyword and the token behind it. So `type ::` goes on as a path, and `type Name =` starts an
-// item. The location rule asks a stricter question of the same heads, whether the definition a
-// location's keyword begins reads its head and its header clean, since main reads that keyword
-// as a location, and its own reader, `head_ahead`, implies each kind's shape here.
+// item. The location rule asks `heads_item` alone: no production goes on at a location that is
+// spelled like a keyword.
 // ---------------------------------------------------------------------------------------------
 
 /// The items the loop around a recovery reads, which the recovery may leave to it.
@@ -1614,98 +1606,12 @@ const fn is_executable_keyword(keyword: Option<Keyword>) -> bool {
   )
 }
 
-/// Whether `keyword` is an operation's type: `query`, `mutation` or `subscription`.
-#[inline]
-const fn is_operation_keyword(keyword: Option<Keyword>) -> bool {
-  matches!(
-    keyword,
-    Some(Keyword::Query | Keyword::Mutation | Keyword::Subscription)
-  )
-}
-
 /// Whether a root that reads the executable definitions where `executable` says so dispatches at
 /// a name spelled `keyword`: every keyword a root restarts at at a mixed root, and at a type-system
 /// root and in a module's body those [`starts_mod_item`] names.
 #[inline]
 const fn dispatches(keyword: Option<Keyword>, executable: bool) -> bool {
   restarts_a_root(keyword) && (executable || !is_executable_keyword(keyword))
-}
-
-/// Whether a token of `kind` starts a path: a name, or a root's sigil.
-#[inline]
-const fn is_path_head(kind: Option<Kind>) -> bool {
-  matches!(
-    kind,
-    Some(Kind::Identifier | Kind::Tilde | Kind::DotDot | Kind::Caret)
-  )
-}
-
-/// The location rule's reading of main at `b`, the first token that is no trivia behind the
-/// keyword-spelled location, spelled `spelled`: whether main, which reads the name as a location
-/// and goes on at `b`, certainly builds nothing counted there. It reads `b` and, at a keyword the
-/// root dispatches, the token behind it, which `ends` says is a `:` or the end of input. It
-/// succeeds, and so answers `false`, at a `|`, any `}`, a string, a `{` where the root reads a
-/// shorthand operation, and a keyword the root dispatches with a token behind it that is neither;
-/// it fails, and so answers `true`, at everything else: junk, such a keyword with a `:` or the end
-/// of input behind it, and a `{` where the root reads no shorthand. A selection that raises leaves
-/// no shorthand behind, so the success at a `{` is a doubt resolved to main.
-///
-/// A `where` at `b` is the directive definition's own clause to main, and the caller decides it
-/// before this test where the head ends at it: [`where_fails_ahead`] reads the clause. Where the
-/// head reads past a `where`, an operation's or a fragment's name, this test fails, as main's
-/// clause does there.
-#[inline]
-const fn main_builds_nothing(
-  b: Kind,
-  spelled: Option<Keyword>,
-  ends: bool,
-  executable: bool,
-) -> bool {
-  match b {
-    Kind::Pipe | Kind::RBrace | Kind::InlineString | Kind::BlockString => false,
-    Kind::LBrace => !executable,
-    Kind::Identifier if dispatches(spelled, executable) => ends,
-    _ => true,
-  }
-}
-
-/// Whether `word`, the keyword a name behind a definition named `where` spells, is a word the
-/// header of the definition `keyword` begins reads at its first step: `implements` behind any of
-/// the six type kinds, `where` behind a scalar, an object, an interface or an input object, and
-/// `as` behind a `use` item.
-#[inline]
-const fn opens_header(keyword: Option<Keyword>, word: Option<Keyword>) -> bool {
-  match word {
-    Some(Keyword::Implements) => matches!(
-      keyword,
-      Some(
-        Keyword::Scalar
-          | Keyword::Type
-          | Keyword::Interface
-          | Keyword::Union
-          | Keyword::Enum
-          | Keyword::Input
-      )
-    ),
-    Some(Keyword::Where) => matches!(
-      keyword,
-      Some(Keyword::Scalar | Keyword::Type | Keyword::Interface | Keyword::Input)
-    ),
-    Some(Keyword::As) => matches!(keyword, Some(Keyword::Use)),
-    _ => false,
-  }
-}
-
-/// What the first member of a body is, where the location rule asks for its must step behind the
-/// body's `{`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum First {
-  /// A field: its name, then a `(` or a `:`.
-  Field,
-  /// An input value: its name, then a `:`.
-  InputValue,
-  /// Not asked: an enum's first value.
-  Unasked,
 }
 
 /// A token that is no trivia behind a head, as a probe read it.
@@ -1904,13 +1810,7 @@ pub(crate) fn skip_one<'inp, C: GraphqlxLosslessContext<'inp>>(
 // ---------------------------------------------------------------------------------------------
 // What a list on a definition's header reads at its head before it ends there. What is read of the
 // tokens behind a head is for a head a valid list can hold, and makes no report but the stop's own; the
-// other looks are for a head no valid list holds, and are made behind that head's report. A directive
-// definition's location spelled like a definition's keyword is decided by one look-ahead of the
-// same kind, the location rule's: a head reader per keyword, each the unconditional prefix of that
-// definition's production written step by step; the test of main's reading at the token behind the
-// name, main's `where` clause among it; and a header reader per kind, which reads the rest of the
-// header by the production's steps, crossing each group to its closer, and a body's first member's
-// must step.
+// other looks are for a head no valid list holds, and are made behind that head's report.
 //
 // Every token a look-ahead crosses on its way to its evidence passes `cross`. A reader takes no
 // token itself but the structure it reads, the head, an `@`, an `=`, a `|`, a path's sigils and
@@ -2313,40 +2213,36 @@ pub(crate) fn leave_or_skip<'inp, C: GraphqlxLosslessContext<'inp>>(
 
 /// Behind the report of a name where a directive definition reads a location, a name whose
 /// spelling is no location's: whether the locations end in front of it, which leaves it to the
-/// item loop. They end only at a name spelled like a keyword a root restarts at, and only where
-/// one look-ahead, given back, finds [`competing_ahead`]'s answer: the definition that keyword
-/// begins reads its head by its own production with no report and no part left unread, and then
-/// either one of the two clauses of [`competing_ahead`]'s second step holds or main's reading of
-/// the token behind the name builds nothing there and the definition's header reads clean too.
-/// Everywhere else the name is a location, as main reads it: at a name spelled like no such
-/// keyword; at an operation's or a fragment's keyword where `items` reads no executable
-/// definition, without a look-ahead; where no look is made any more; and where the look-ahead
-/// meets a stop or a refused text, or would take more than [`LOOK_AHEAD_CAP`] tokens.
+/// item loop. They end where an item starts there: at a name spelled like a keyword that the loop
+/// `items` names restarts at, with the head of what that keyword begins behind it, which
+/// [`heads_item`] decides of the one token behind the keyword.
 ///
-/// No valid location is spelled like such a keyword, so no valid document makes the look-ahead.
+/// Everywhere else the name is a location. So it is where that token is not read, by
+/// [`read_behind`], and where it is a `where` with the start of a path behind it: that is the
+/// directive definition's own clause, and `where` no name. In `fragment where on T` it is one.
+///
+/// No valid location is spelled like such a keyword, so no valid document makes the look.
 pub(crate) fn location_ends<'inp, C: GraphqlxLosslessContext<'inp>>(
   inp: &mut GraphqlxLosslessInput<'inp, C>,
   keyword: Option<Keyword>,
   items: impl Items,
-  ends: &mut bool,
-) -> PResult<'inp, (), C> {
-  if !restarts_a_root(keyword) {
-    return Ok(());
-  }
+) -> bool {
   // At a type-system root and in a module's body an operation's or a fragment's keyword starts
   // nothing.
-  if is_executable_keyword(keyword) && !executable(items) {
-    return Ok(());
-  }
-  let (_, look_ahead_open) = allowances(inp);
-  *ends = look_ahead_open
-    && look(inp, |inp| {
-      let mut reach = Reach::new(inp);
-      let mut decided = false;
-      let read = competing_ahead(inp, keyword, items, &mut reach, &mut decided).is_ok();
-      read && decided && !reach.spent() && !reach.lexical(inp)
+  dispatches(keyword, executable(items)) && {
+    let (mut heads, mut clause) = (None, false);
+    read_behind(inp, |behind| {
+      if heads.is_none() {
+        heads = Some(heads_item(keyword, behind.kind, behind.spelled, true));
+        return behind.spelled == Some(Keyword::Where);
+      }
+      // A fragment's name is followed by its `on`.
+      let is_name = keyword == Some(Keyword::Fragment) && behind.spelled == Some(Keyword::On);
+      clause = !is_name && PATH_HEADS.contains(&behind.kind);
+      false
     });
-  Ok(())
+    heads == Some(true) && !clause
+  }
 }
 
 /// [`unexpected`] behind its report: [`crate::lossless::recover::skip_unexpected`] with this
@@ -2598,7 +2494,7 @@ pub(crate) fn body_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
         take_ahead(inp, reach)?;
         return behind_ahead(inp, open_at, end_counts, reach, found);
       }
-      Some(_) => cross(inp, owner, &mut crossing, false, false, reach, &mut refused)?,
+      Some(_) => cross(inp, owner, &mut crossing, false, reach, &mut refused)?,
     }
   }
   Ok(())
@@ -2610,15 +2506,13 @@ pub(crate) fn body_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
 /// taken: a directive's arguments, `(` to `)`, or a path's type arguments, `<` to `>`. With
 /// nothing open inside, only `closer` ends it, and any other closer refuses. `words` asks
 /// [`cross`] for the owner's words where nothing but the group's opener is open, which a
-/// directive's arguments do. `objects` admits an object value's `{` inside, held open until its
-/// `}`, as [`cross`] says. `written` says whether the whole group is, with nothing in it
+/// directive's arguments do. `written` says whether the whole group is, with nothing in it
 /// refused.
 pub(crate) fn group_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
   inp: &mut GraphqlxLosslessInput<'inp, C>,
   owner: impl Header,
   closer: Kind,
   words: bool,
-  objects: bool,
   reach: &mut Reach,
   written: &mut bool,
 ) -> PResult<'inp, (), C> {
@@ -2635,15 +2529,7 @@ pub(crate) fn group_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
         *written = true;
         return Ok(());
       }
-      Some(_) => cross(
-        inp,
-        owner,
-        &mut crossing,
-        words,
-        objects,
-        reach,
-        &mut refused,
-      )?,
+      Some(_) => cross(inp, owner, &mut crossing, words, reach, &mut refused)?,
     }
   }
   Ok(())
@@ -2674,12 +2560,7 @@ pub(crate) fn opener<'inp, C: GraphqlxLosslessContext<'inp>>(
 /// own report, rebuild a definition from any token at any depth. That is so at
 ///
 /// - a name [`may_start`] finds the keyword of a definition;
-/// - a `{`, since only the owner's body opens one, and that one its reader takes itself, unless
-///   `objects` admits it: the location rule crosses a header's argument list, where a `{` is an
-///   object value, a typed object's body or a collection's, and holds it open on `crossing`
-///   until the `}` that answers it;
-/// - where `objects` admits a `{`, `const` with a `{` behind it, which opens a block the parse
-///   lexes in the block's own mode;
+/// - a `{`, since only the owner's body opens one, and that one its reader takes itself;
 /// - where `words` asks it, with nothing but the group's own opener open: a word the owner's
 ///   list stops at, by [`ends_at_word`], with a token behind it [`word_goes_on`] accepts, since
 ///   a directive's arguments end there in the reading that would take the evidence;
@@ -2696,22 +2577,19 @@ pub(crate) fn cross<'inp, C: GraphqlxLosslessContext<'inp>>(
   owner: impl Header,
   crossing: &mut Crossing,
   words: bool,
-  objects: bool,
   reach: &mut Reach,
   refused: &mut bool,
 ) -> PResult<'inp, (), C> {
   let mut head = None;
   kind_ahead(inp, reach, &mut head)?;
   match head {
-    Some(Kind::LBrace) if objects => opener(inp, crossing, Kind::RBrace, reach, refused)?,
     None | Some(Kind::LBrace) => *refused = true,
     Some(Kind::Identifier) => {
       let keyword = peek_keyword(inp)?;
       take_ahead(inp, reach)?;
       let word = words && crossing.depth() == 1 && ends_at_word(owner, keyword);
       let collection = matches!(keyword, Some(Keyword::Set | Keyword::Map));
-      let block = objects && matches!(keyword, Some(Keyword::Const));
-      if restarts_a_root(keyword) || word || collection || block {
+      if restarts_a_root(keyword) || word || collection {
         let mut behind = None;
         kind_ahead(inp, reach, &mut behind)?;
         let word_ends = match behind {
@@ -2721,10 +2599,7 @@ pub(crate) fn cross<'inp, C: GraphqlxLosslessContext<'inp>>(
         let frame = collection
           && behind == Some(Kind::Bang)
           && !fits(inp, crossing.depth().saturating_add(1));
-        *refused = may_start(keyword, behind)
-          || word_ends
-          || frame
-          || (block && behind == Some(Kind::LBrace));
+        *refused = may_start(keyword, behind) || word_ends || frame;
       }
     }
     Some(Kind::LParen) => opener(inp, crossing, Kind::RParen, reach, refused)?,
@@ -2795,902 +2670,9 @@ pub(crate) fn starts_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
   Ok(())
 }
 
-/// The location rule's look-ahead, at a location spelled `keyword`, a keyword a root restarts at:
-/// whether the locations end in front of it, in this order.
-///
-/// 1. The keyword `K` taken, and the head of the definition it begins read by [`head_ahead`],
-///    `B` the first token behind `K`. A head that is not clean answers no.
-/// 2. Clause A: an operation's keyword at a mixed root with a `{` at `B` answers yes, since the
-///    operation's selection set is the shorthand main reads there. Clause B: `extend` answers
-///    yes, since [`head_ahead`] reads an extension clean only where its tail is its definition's.
-/// 3. [`main_builds_nothing`]: where main's reading at `B` may build something, no. Where the
-///    head ends at `B` the token behind it is read for the test, across any trivia. Where it ends
-///    at a definition named `where`, that token, `T`, decides which reads it: where `T` heads no
-///    path, main's clause reports there and the header is read from `T`; where `T` is a word the
-///    header reads first, by [`opens_header`], the header decides alone; at any other path head
-///    the header is whole in front of `T`, but for a union's, and main's clause, read by
-///    [`where_fails_ahead`], decides.
-/// 4. Where `K` is a type kind's, `directive`, `use` or `mod`, the header, [`header_ahead`],
-///    answers; every other `K` answers yes.
-pub(crate) fn competing_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
-  inp: &mut GraphqlxLosslessInput<'inp, C>,
-  keyword: Option<Keyword>,
-  items: impl Items,
-  reach: &mut Reach,
-  ends: &mut bool,
-) -> PResult<'inp, (), C> {
-  take_ahead(inp, reach)?;
-  let mut b = None;
-  kind_ahead(inp, reach, &mut b)?;
-  // Step 0: the end of input or a `:` behind the keyword heads nothing.
-  let Some(b) = b.filter(|kind| *kind != Kind::Colon) else {
-    return Ok(());
-  };
-  let spelled = peek_keyword(inp)?;
-  // The head of an item stands there, by the one shape every recovery asks of it, its name by the
-  // declaration's own rule; the location's own steps then read it whole, and main's reading of
-  // the token behind decides a name spelled like a keyword below.
-  if !heads_item(keyword, b, spelled, false) {
-    return Ok(());
-  }
-  let mut past = false;
-  let mut last = None;
-  let mut clean = false;
-  head_ahead(inp, keyword, reach, &mut past, &mut last, &mut clean)?;
-  if !clean {
-    return Ok(());
-  }
-  if is_operation_keyword(keyword) && executable(items) && b == Kind::LBrace {
-    *ends = true;
-    return Ok(());
-  }
-  if keyword == Some(Keyword::Extend) {
-    *ends = true;
-    return Ok(());
-  }
-  if !past {
-    let mut behind = None;
-    kind_ahead(inp, reach, &mut behind)?;
-    if spelled == Some(Keyword::Where) {
-      let word = if behind == Some(Kind::Identifier) {
-        peek_keyword(inp)?
-      } else {
-        None
-      };
-      if is_path_head(behind) && !opens_header(keyword, word) {
-        // The header is whole in front of `T`, but a union's, whose `where` needs its members,
-        // and a module's, whose body's `{` is a must step `T` is not.
-        if keyword == Some(Keyword::Mod)
-          || (keyword == Some(Keyword::Union) && word == Some(Keyword::Where))
-        {
-          return Ok(());
-        }
-        return where_fails_ahead(inp, reach, ends);
-      }
-    } else if !main_builds_nothing(
-      b,
-      spelled,
-      matches!(behind, None | Some(Kind::Colon)),
-      executable(items),
-    ) {
-      return Ok(());
-    }
-  } else if !main_builds_nothing(b, spelled, false, executable(items)) {
-    return Ok(());
-  }
-  match keyword {
-    Some(
-      Keyword::Scalar
-      | Keyword::Type
-      | Keyword::Interface
-      | Keyword::Union
-      | Keyword::Enum
-      | Keyword::Input
-      | Keyword::Directive
-      | Keyword::Use
-      | Keyword::Mod,
-    ) => header_ahead(inp, keyword, last, reach, ends),
-    _ => {
-      *ends = true;
-      Ok(())
-    }
-  }
-}
-
-/// Main's reading of a directive definition's `where` clause at `T`, the path head behind its
-/// `where`: whether it reports or raises at its head, which leaves main no definition counted
-/// there. Its first predicate's path is read as `ty.rs`'s `type_path` reads it, and `fails` says
-/// where a sigil has no `::` or a `::` no name, where the token behind the path is neither a `:`
-/// nor a `<`, and where no path head stands behind the `:`. Type arguments behind the path are a
-/// part this does not read, and it succeeds there.
-pub(crate) fn where_fails_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
-  inp: &mut GraphqlxLosslessInput<'inp, C>,
-  reach: &mut Reach,
-  fails: &mut bool,
-) -> PResult<'inp, (), C> {
-  let mut rooted = false;
-  root_ahead(inp, reach, &mut rooted)?;
-  if !rooted {
-    *fails = true;
-    return Ok(());
-  }
-  let mut head = None;
-  loop {
-    kind_ahead(inp, reach, &mut head)?;
-    if head != Some(Kind::Identifier) {
-      *fails = true;
-      return Ok(());
-    }
-    take_ahead(inp, reach)?;
-    kind_ahead(inp, reach, &mut head)?;
-    if head != Some(Kind::PathSeparator) {
-      break;
-    }
-    take_ahead(inp, reach)?;
-  }
-  match head {
-    Some(Kind::Colon) => {
-      take_ahead(inp, reach)?;
-      kind_ahead(inp, reach, &mut head)?;
-      *fails = !is_path_head(head);
-    }
-    Some(Kind::LAngle) => {}
-    _ => *fails = true,
-  }
-  Ok(())
-}
-
-/// Strict(K): the head of the definition `keyword` begins, ahead, behind the keyword, read as
-/// that definition's production reads it. `clean` says whether every step of it is there, read
-/// with no report and no `Err`, with every name it takes behind its first token passing
-/// [`may_start`] and room by [`fits`] for every opener it reads. `past` says whether it reads
-/// past its first token, `B`, and `last` is the kind of the last token a `use` item's head reads.
-///
-/// - A type kind's head is its name, `B` itself, and a module's its name.
-/// - A constant's is its name, its `:` and its type's first step, by [`type_start_ahead`]: what
-///   the constant reads with no report in front of its value, which no reader here has.
-/// - A directive definition's is its `@` and name.
-/// - A schema's is its directives, each an `@` and a path, then its block's `{` and first
-///   mapping, `Op : P₀`.
-/// - An operation's is its name and an angle list behind it, where they stand, and its selection
-///   set's `{`: a `(`, an `@` or a `where` there is a part the head does not read.
-/// - A fragment's is an angle list, its name, which is not spelled `on`, an angle list, `on`, its
-///   type's path, and its selection set's `{`.
-/// - An extension's is the kind it extends, which `scalar` and `directive` are not, its one plain
-///   name and the first part of its tail as the kind reads it. A schema's extension reads the
-///   schema's head, and its directives alone are a whole tail.
-/// - A `use` item's is its tree's first part: a name, an inline string, or a root and a name, a
-///   `*` or a group's `{`.
-pub(crate) fn head_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
-  inp: &mut GraphqlxLosslessInput<'inp, C>,
-  keyword: Option<Keyword>,
-  reach: &mut Reach,
-  past: &mut bool,
-  last: &mut Option<Kind>,
-  clean: &mut bool,
-) -> PResult<'inp, (), C> {
-  let mut head = None;
-  kind_ahead(inp, reach, &mut head)?;
-  match keyword {
-    Some(
-      Keyword::Scalar
-      | Keyword::Type
-      | Keyword::Interface
-      | Keyword::Union
-      | Keyword::Enum
-      | Keyword::Input
-      | Keyword::Mod,
-    ) => {
-      if head == Some(Kind::Identifier) {
-        take_ahead(inp, reach)?;
-        *clean = true;
-      }
-      Ok(())
-    }
-    Some(Keyword::Directive) => {
-      *past = true;
-      if head == Some(Kind::At) {
-        take_ahead(inp, reach)?;
-        name_crossed(inp, BareHeader, reach, clean)?;
-      }
-      Ok(())
-    }
-    Some(Keyword::Const) => {
-      *past = true;
-      if head == Some(Kind::Identifier) {
-        take_ahead(inp, reach)?;
-        kind_ahead(inp, reach, &mut head)?;
-        if head == Some(Kind::Colon) {
-          take_ahead(inp, reach)?;
-          type_start_ahead(inp, BareHeader, reach, clean)?;
-        }
-      }
-      Ok(())
-    }
-    Some(Keyword::Schema) => {
-      *past = true;
-      schema_head_ahead(inp, false, reach, clean)
-    }
-    Some(Keyword::Query | Keyword::Mutation | Keyword::Subscription) => {
-      *past = true;
-      if head == Some(Kind::Identifier) {
-        take_ahead(inp, reach)?;
-        kind_ahead(inp, reach, &mut head)?;
-        if head == Some(Kind::LAngle) {
-          let mut read = false;
-          angle_head_ahead(inp, reach, &mut read)?;
-          if !read {
-            return Ok(());
-          }
-          kind_ahead(inp, reach, &mut head)?;
-        }
-      }
-      if head == Some(Kind::LBrace) {
-        *clean = fits(inp, 1);
-      }
-      Ok(())
-    }
-    Some(Keyword::Fragment) => {
-      *past = true;
-      fragment_head_ahead(inp, reach, clean)
-    }
-    Some(Keyword::Extend) => {
-      *past = true;
-      extension_head_ahead(inp, reach, clean)
-    }
-    Some(Keyword::Use) => match head {
-      Some(Kind::Identifier | Kind::InlineString) => {
-        take_ahead(inp, reach)?;
-        *last = head;
-        *clean = true;
-        Ok(())
-      }
-      Some(Kind::Tilde | Kind::Caret | Kind::DotDot) => {
-        *past = true;
-        let mut rooted = false;
-        root_ahead(inp, reach, &mut rooted)?;
-        if !rooted {
-          return Ok(());
-        }
-        kind_ahead(inp, reach, &mut head)?;
-        *last = head;
-        match head {
-          Some(Kind::Identifier) => name_crossed(inp, BareHeader, reach, clean)?,
-          Some(Kind::Asterisk) => {
-            take_ahead(inp, reach)?;
-            *clean = true;
-          }
-          Some(Kind::LBrace) => {
-            *clean = fits(inp, 1);
-          }
-          _ => {}
-        }
-        Ok(())
-      }
-      _ => Ok(()),
-    },
-    _ => Ok(()),
-  }
-}
-
-/// An angle list ahead in a head, at its `<`, as `generic.rs`'s `angle_name_list` and
-/// `definition_type_generics` read it: the `<`, with room for its frame, one name or more, each
-/// crossed by [`name_crossed`], and the `>`. Anything else inside, a default among it, is a part
-/// a head does not read. `read` says whether the list is all there.
-pub(crate) fn angle_head_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
-  inp: &mut GraphqlxLosslessInput<'inp, C>,
-  reach: &mut Reach,
-  read: &mut bool,
-) -> PResult<'inp, (), C> {
-  if !fits(inp, 1) {
-    return Ok(());
-  }
-  take_ahead(inp, reach)?;
-  let mut names = false;
-  loop {
-    let mut head = None;
-    kind_ahead(inp, reach, &mut head)?;
-    match head {
-      Some(Kind::Identifier) => {
-        let mut named = false;
-        name_crossed(inp, BareHeader, reach, &mut named)?;
-        if !named {
-          return Ok(());
-        }
-        names = true;
-      }
-      Some(Kind::RAngle) => {
-        take_ahead(inp, reach)?;
-        *read = names;
-        return Ok(());
-      }
-      _ => return Ok(()),
-    }
-  }
-}
-
-/// A schema's head ahead, behind its keyword, or behind `extend schema` where `extension` says
-/// so: its directives, each an `@` and a path, then its block's `{` and first mapping, read by
-/// [`mapping_ahead`]. A `(` or a `<` behind a directive's path is a part the head does not read.
-/// Where no `{` stands behind the directives, the head is clean only behind `extend schema` with
-/// one directive or more, whose directives are a whole tail.
-pub(crate) fn schema_head_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
-  inp: &mut GraphqlxLosslessInput<'inp, C>,
-  extension: bool,
-  reach: &mut Reach,
-  clean: &mut bool,
-) -> PResult<'inp, (), C> {
-  let mut directives = false;
-  loop {
-    let mut head = None;
-    kind_ahead(inp, reach, &mut head)?;
-    match head {
-      Some(Kind::At) => {
-        take_ahead(inp, reach)?;
-        let mut rooted = false;
-        root_ahead(inp, reach, &mut rooted)?;
-        if !rooted {
-          return Ok(());
-        }
-        let mut named = false;
-        path_names_ahead(inp, BodyHeader, reach, &mut named)?;
-        if !named {
-          return Ok(());
-        }
-        directives = true;
-      }
-      Some(Kind::LBrace) => return mapping_ahead(inp, reach, clean),
-      Some(Kind::LParen | Kind::LAngle) => return Ok(()),
-      _ => {
-        *clean = extension && directives;
-        return Ok(());
-      }
-    }
-  }
-}
-
-/// A schema's block ahead, at its `{`, through its first mapping: the `{`, with room for its
-/// frame, an operation's type, a `:` and a path's start, by [`path_start_ahead`].
-pub(crate) fn mapping_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
-  inp: &mut GraphqlxLosslessInput<'inp, C>,
-  reach: &mut Reach,
-  clean: &mut bool,
-) -> PResult<'inp, (), C> {
-  if !fits(inp, 1) {
-    return Ok(());
-  }
-  take_ahead(inp, reach)?;
-  let mut head = None;
-  kind_ahead(inp, reach, &mut head)?;
-  if head != Some(Kind::Identifier) || !is_operation_keyword(peek_keyword(inp)?) {
-    return Ok(());
-  }
-  take_ahead(inp, reach)?;
-  kind_ahead(inp, reach, &mut head)?;
-  if head != Some(Kind::Colon) {
-    return Ok(());
-  }
-  take_ahead(inp, reach)?;
-  path_start_ahead(inp, BodyHeader, reach, clean)
-}
-
-/// A fragment's head ahead, behind its keyword: an angle list where one stands, its name, which
-/// is not spelled `on`, an angle list where one stands, `on`, its type's path, and its selection
-/// set's `{`, with room for its frame. A `<` behind the path, and an `@` or a `where` where the
-/// `{` goes, are parts the head does not read.
-pub(crate) fn fragment_head_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
-  inp: &mut GraphqlxLosslessInput<'inp, C>,
-  reach: &mut Reach,
-  clean: &mut bool,
-) -> PResult<'inp, (), C> {
-  let mut head = None;
-  kind_ahead(inp, reach, &mut head)?;
-  let generic = head == Some(Kind::LAngle);
-  if generic {
-    let mut read = false;
-    angle_head_ahead(inp, reach, &mut read)?;
-    if !read {
-      return Ok(());
-    }
-    kind_ahead(inp, reach, &mut head)?;
-  }
-  if head != Some(Kind::Identifier) || peek_keyword(inp)? == Some(Keyword::On) {
-    return Ok(());
-  }
-  // The name is `B` itself unless an angle list stands in front of it.
-  if generic {
-    let mut named = false;
-    name_crossed(inp, BareHeader, reach, &mut named)?;
-    if !named {
-      return Ok(());
-    }
-  } else {
-    take_ahead(inp, reach)?;
-  }
-  kind_ahead(inp, reach, &mut head)?;
-  if head == Some(Kind::LAngle) {
-    let mut read = false;
-    angle_head_ahead(inp, reach, &mut read)?;
-    if !read {
-      return Ok(());
-    }
-    kind_ahead(inp, reach, &mut head)?;
-  }
-  if head != Some(Kind::Identifier) || peek_keyword(inp)? != Some(Keyword::On) {
-    return Ok(());
-  }
-  take_ahead(inp, reach)?;
-  let mut rooted = false;
-  root_ahead(inp, reach, &mut rooted)?;
-  if !rooted {
-    return Ok(());
-  }
-  let mut named = false;
-  path_names_ahead(inp, BodyHeader, reach, &mut named)?;
-  if !named {
-    return Ok(());
-  }
-  kind_ahead(inp, reach, &mut head)?;
-  if head == Some(Kind::LBrace) {
-    *clean = fits(inp, 1);
-  }
-  Ok(())
-}
-
-/// An extension's head ahead, behind `extend`: the keyword of the kind it extends, which is
-/// neither `scalar` nor `directive`, and then, for a schema, the schema's head, read by
-/// [`schema_head_ahead`]; for every other kind one plain name, with no `::` or `<` behind it, and
-/// the first part of its tail as the kind reads it: `implements`, an `&` or none, and a path's
-/// start, or an `@` and a path's start, for each; a `where`, a path, a `:` and a path's start for
-/// an object, an interface and an input object; an `=`, a `|` or none, and a path's start for a
-/// union; and a body's `{`, with room for its frame, for an object, an interface, an input object
-/// and an enum. Each of these kinds' tail is its definition's, call for call, so the extension
-/// holds main's definition where that builds.
-pub(crate) fn extension_head_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
-  inp: &mut GraphqlxLosslessInput<'inp, C>,
-  reach: &mut Reach,
-  clean: &mut bool,
-) -> PResult<'inp, (), C> {
-  let mut head = None;
-  kind_ahead(inp, reach, &mut head)?;
-  // A keyword is asked for only behind a `Some` that `kind_ahead` read within the reach.
-  if head != Some(Kind::Identifier) {
-    return Ok(());
-  }
-  let kind = peek_keyword(inp)?;
-  if !is_extendable(kind) || matches!(kind, Some(Keyword::Scalar | Keyword::Directive)) {
-    return Ok(());
-  }
-  take_ahead(inp, reach)?;
-  if kind == Some(Keyword::Schema) {
-    return schema_head_ahead(inp, true, reach, clean);
-  }
-  let mut named = false;
-  name_crossed(inp, BodyHeader, reach, &mut named)?;
-  if !named {
-    return Ok(());
-  }
-  kind_ahead(inp, reach, &mut head)?;
-  let word = if head == Some(Kind::Identifier) {
-    peek_keyword(inp)?
-  } else {
-    None
-  };
-  let fields = matches!(
-    kind,
-    Some(Keyword::Type | Keyword::Interface | Keyword::Input)
-  );
-  let body = fields || kind == Some(Keyword::Enum);
-  match head {
-    Some(Kind::At) => {
-      take_ahead(inp, reach)?;
-      path_start_ahead(inp, BodyHeader, reach, clean)
-    }
-    Some(Kind::Identifier) if word == Some(Keyword::Implements) => {
-      take_ahead(inp, reach)?;
-      kind_ahead(inp, reach, &mut head)?;
-      if head == Some(Kind::Ampersand) {
-        take_ahead(inp, reach)?;
-      }
-      path_start_ahead(inp, BodyHeader, reach, clean)
-    }
-    Some(Kind::Identifier) if fields && word == Some(Keyword::Where) => {
-      take_ahead(inp, reach)?;
-      let mut rooted = false;
-      root_ahead(inp, reach, &mut rooted)?;
-      if !rooted {
-        return Ok(());
-      }
-      let mut pathed = false;
-      path_names_ahead(inp, BodyHeader, reach, &mut pathed)?;
-      if !pathed {
-        return Ok(());
-      }
-      kind_ahead(inp, reach, &mut head)?;
-      if head != Some(Kind::Colon) {
-        return Ok(());
-      }
-      take_ahead(inp, reach)?;
-      path_start_ahead(inp, BodyHeader, reach, clean)
-    }
-    Some(Kind::Equal) if kind == Some(Keyword::Union) => {
-      take_ahead(inp, reach)?;
-      kind_ahead(inp, reach, &mut head)?;
-      if head == Some(Kind::Pipe) {
-        take_ahead(inp, reach)?;
-      }
-      type_start_ahead(inp, BodyHeader, reach, clean)
-    }
-    Some(Kind::LBrace) if body => {
-      *clean = fits(inp, 1);
-      Ok(())
-    }
-    _ => Ok(()),
-  }
-}
-
-/// A path's start ahead, as a head reads it: a root, by [`root_ahead`], and one name crossed by
-/// [`name_crossed`]. `read` says whether both are there and the name passes.
-pub(crate) fn path_start_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
-  inp: &mut GraphqlxLosslessInput<'inp, C>,
-  owner: impl Header,
-  reach: &mut Reach,
-  read: &mut bool,
-) -> PResult<'inp, (), C> {
-  let mut rooted = false;
-  root_ahead(inp, reach, &mut rooted)?;
-  if !rooted {
-    return Ok(());
-  }
-  name_crossed(inp, owner, reach, read)
-}
-
-/// The rest of the header of the definition `keyword` begins, ahead, behind its head, read by
-/// that definition's production's steps. `clean` says whether every step is there, read with no
-/// report and no `Err`, every name taken passing [`may_start`] through [`cross`], and every group
-/// crossed to its closer in order and within [`fits`]: a definition's generics and a path's type
-/// arguments by [`group_ahead`] and [`angle_crossed_ahead`], and every directive's arguments, and
-/// a directive definition's own, with an object value's `{` admitted among what they hold. Each
-/// is crossed with the owner marker its production hands its header's lists. `last` is the kind
-/// of the last token a `use` item's head read.
-///
-/// - A scalar's header is its generics, `implements` and its interfaces, its directives and a
-///   `where` clause, each where it stands.
-/// - An object's, an interface's and an input object's is the same, and a body, where one
-///   stands, through its first member's must step; behind a `where` the body must stand.
-/// - An alias's, a `type` whose generics, where they stand, an `=` follows, is that `=` and its
-///   type's first step, by [`type_start_ahead`].
-/// - An enum's is its generics, interfaces and directives and a body, where one stands.
-/// - A union's is its generics, interfaces and directives, and behind an `=` its members and a
-///   `where` clause; a `where` with no members in front of it is not clean.
-/// - A directive definition's is its generics and own arguments, where they stand, its
-///   directives, `repeatable` where it stands, `on`, its locations, each spelled as one, and a
-///   `where` clause.
-/// - A `use` item's is the rest of its tree, by [`use_header_ahead`].
-/// - A module's is its body's `{` and the first item's must step, by [`mod_header_ahead`].
-pub(crate) fn header_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
-  inp: &mut GraphqlxLosslessInput<'inp, C>,
-  keyword: Option<Keyword>,
-  last: Option<Kind>,
-  reach: &mut Reach,
-  clean: &mut bool,
-) -> PResult<'inp, (), C> {
-  let mut read = false;
-  let mut head = None;
-  match keyword {
-    Some(Keyword::Scalar) => {
-      header_prefix_ahead(inp, ScalarHeader, reach, &mut read)?;
-      if !read {
-        return Ok(());
-      }
-      optional_where_ahead(inp, ScalarHeader, reach, clean)
-    }
-    Some(Keyword::Type | Keyword::Interface | Keyword::Input) => {
-      let mut generics = false;
-      generics_ahead(inp, FieldsHeader, reach, &mut generics)?;
-      if !generics {
-        return Ok(());
-      }
-      kind_ahead(inp, reach, &mut head)?;
-      if keyword == Some(Keyword::Type) && head == Some(Kind::Equal) {
-        take_ahead(inp, reach)?;
-        return type_start_ahead(inp, BareHeader, reach, clean);
-      }
-      header_rest_ahead(inp, FieldsHeader, reach, &mut read)?;
-      if !read {
-        return Ok(());
-      }
-      kind_ahead(inp, reach, &mut head)?;
-      if head == Some(Kind::Identifier) && peek_keyword(inp)? == Some(Keyword::Where) {
-        read = false;
-        let mut stop = None;
-        where_header_ahead(inp, FieldsHeader, reach, &mut read, &mut stop)?;
-        // Behind a `where` the body must stand where the production's clause stops, which may be
-        // a token that the reader has taken already.
-        if !read || stop != Some(Kind::LBrace) {
-          return Ok(());
-        }
-      }
-      let first = if keyword == Some(Keyword::Input) {
-        First::InputValue
-      } else {
-        First::Field
-      };
-      body_ahead_first(inp, first, reach, clean)
-    }
-    Some(Keyword::Enum) => {
-      header_prefix_ahead(inp, BodyHeader, reach, &mut read)?;
-      if !read {
-        return Ok(());
-      }
-      body_ahead_first(inp, First::Unasked, reach, clean)
-    }
-    Some(Keyword::Union) => {
-      header_prefix_ahead(inp, UnionHeader, reach, &mut read)?;
-      if !read {
-        return Ok(());
-      }
-      kind_ahead(inp, reach, &mut head)?;
-      if head == Some(Kind::Equal) {
-        take_ahead(inp, reach)?;
-        read = false;
-        separated_types_ahead(inp, UnionHeader, Kind::Pipe, reach, &mut read)?;
-        if !read {
-          return Ok(());
-        }
-        return optional_where_ahead(inp, UnionHeader, reach, clean);
-      }
-      *clean = head != Some(Kind::Identifier) || peek_keyword(inp)? != Some(Keyword::Where);
-      Ok(())
-    }
-    Some(Keyword::Directive) => {
-      kind_ahead(inp, reach, &mut head)?;
-      if head == Some(Kind::LAngle) {
-        angle_crossed_ahead(inp, DirectiveHeader, reach, &mut read)?;
-        if !read {
-          return Ok(());
-        }
-        read = false;
-        kind_ahead(inp, reach, &mut head)?;
-      }
-      if head == Some(Kind::LParen) {
-        group_ahead(
-          inp,
-          DirectiveHeader,
-          Kind::RParen,
-          true,
-          true,
-          reach,
-          &mut read,
-        )?;
-        if !read {
-          return Ok(());
-        }
-        read = false;
-      }
-      header_directives_ahead(inp, DirectiveHeader, reach, &mut read)?;
-      if !read {
-        return Ok(());
-      }
-      read = false;
-      locations_ahead(inp, reach, &mut read)?;
-      if !read {
-        return Ok(());
-      }
-      optional_where_ahead(inp, DirectiveHeader, reach, clean)
-    }
-    Some(Keyword::Use) => use_header_ahead(inp, last, reach, clean),
-    Some(Keyword::Mod) => mod_header_ahead(inp, reach, clean),
-    _ => Ok(()),
-  }
-}
-
-/// A module's header ahead, behind its name: its body's `{`, a must step, taken through
-/// [`opener`] within [`fits`], since `document.rs`'s `mod_body` requests a frame there, and the
-/// body's first item's must step: a `}`, a description's string, or a keyword a module's body
-/// dispatches, by [`starts_mod_item`]. Anything else there the body reports as junk.
-pub(crate) fn mod_header_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
-  inp: &mut GraphqlxLosslessInput<'inp, C>,
-  reach: &mut Reach,
-  clean: &mut bool,
-) -> PResult<'inp, (), C> {
-  let mut head = None;
-  kind_ahead(inp, reach, &mut head)?;
-  if head != Some(Kind::LBrace) {
-    return Ok(());
-  }
-  let mut crossing = Crossing::new();
-  let mut refused = false;
-  opener(inp, &mut crossing, Kind::RBrace, reach, &mut refused)?;
-  if refused {
-    return Ok(());
-  }
-  kind_ahead(inp, reach, &mut head)?;
-  *clean = match head {
-    Some(Kind::RBrace | Kind::InlineString | Kind::BlockString) => true,
-    Some(Kind::Identifier) => starts_mod_item(peek_keyword(inp)?),
-    _ => false,
-  };
-  Ok(())
-}
-
-/// A header's generics, interfaces and directives ahead: an angle list crossed by
-/// [`angle_crossed_ahead`], `implements` and its interfaces, each a path read by [`path_ahead`]
-/// with an `&` or none in front of the first and an `&` between each two, and the directives,
-/// read by [`header_directives_ahead`], each where it stands. `read` says whether all of them
-/// that stand are written, with nothing in them refused.
-pub(crate) fn header_prefix_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
-  inp: &mut GraphqlxLosslessInput<'inp, C>,
-  owner: impl Header,
-  reach: &mut Reach,
-  read: &mut bool,
-) -> PResult<'inp, (), C> {
-  let mut generics = false;
-  generics_ahead(inp, owner, reach, &mut generics)?;
-  if !generics {
-    return Ok(());
-  }
-  header_rest_ahead(inp, owner, reach, read)
-}
-
-/// A definition's generics ahead, where its `<` stands, crossed by [`angle_crossed_ahead`]:
-/// `read` says whether they are all there, or none stands.
-pub(crate) fn generics_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
-  inp: &mut GraphqlxLosslessInput<'inp, C>,
-  owner: impl Header,
-  reach: &mut Reach,
-  read: &mut bool,
-) -> PResult<'inp, (), C> {
-  let mut head = None;
-  kind_ahead(inp, reach, &mut head)?;
-  if head == Some(Kind::LAngle) {
-    return angle_crossed_ahead(inp, owner, reach, read);
-  }
-  *read = true;
-  Ok(())
-}
-
-/// A type's first step ahead, as `ty.rs`'s `type_ref` reads it: a list's `[`, with room for its
-/// frame, or a path's start, by [`path_start_ahead`]. `read` says whether it is there.
-pub(crate) fn type_start_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
-  inp: &mut GraphqlxLosslessInput<'inp, C>,
-  owner: impl Header,
-  reach: &mut Reach,
-  read: &mut bool,
-) -> PResult<'inp, (), C> {
-  let mut head = None;
-  kind_ahead(inp, reach, &mut head)?;
-  if head == Some(Kind::LBracket) {
-    *read = fits(inp, 1);
-    return Ok(());
-  }
-  path_start_ahead(inp, owner, reach, read)
-}
-
-/// A header's `implements` and its interfaces, and its directives, ahead, each where it stands,
-/// behind the definition's generics: the rest of [`header_prefix_ahead`].
-pub(crate) fn header_rest_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
-  inp: &mut GraphqlxLosslessInput<'inp, C>,
-  owner: impl Header,
-  reach: &mut Reach,
-  read: &mut bool,
-) -> PResult<'inp, (), C> {
-  let mut head = None;
-  kind_ahead(inp, reach, &mut head)?;
-  if head == Some(Kind::Identifier) && peek_keyword(inp)? == Some(Keyword::Implements) {
-    take_ahead(inp, reach)?;
-    let mut written = false;
-    separated_paths_ahead(inp, owner, Kind::Ampersand, reach, &mut written)?;
-    if !written {
-      return Ok(());
-    }
-  }
-  header_directives_ahead(inp, owner, reach, read)
-}
-
-/// An angle list on a header ahead, at its `<`: [`group_ahead`]'s crossing to its `>`, with no
-/// object value admitted, which refuses an empty list as well, since the production reports
-/// one. `written` says whether the list is all there, with something in it and nothing refused.
-pub(crate) fn angle_crossed_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
-  inp: &mut GraphqlxLosslessInput<'inp, C>,
-  owner: impl Header,
-  reach: &mut Reach,
-  written: &mut bool,
-) -> PResult<'inp, (), C> {
-  let mut crossing = Crossing::new();
-  let mut refused = false;
-  opener(inp, &mut crossing, Kind::RAngle, reach, &mut refused)?;
-  let mut empty = true;
-  while !refused {
-    let mut head = None;
-    kind_ahead(inp, reach, &mut head)?;
-    match head {
-      None => return Ok(()),
-      Some(Kind::RAngle) if crossing.depth() == 1 => {
-        take_ahead(inp, reach)?;
-        *written = !empty;
-        return Ok(());
-      }
-      Some(_) => {
-        empty = false;
-        cross(inp, owner, &mut crossing, false, false, reach, &mut refused)?;
-      }
-    }
-  }
-  Ok(())
-}
-
-/// A header's directives ahead, each an `@`, a path read by [`path_ahead`], and where a `(`
-/// follows the path, its arguments crossed by [`group_ahead`] with `owner`'s words asked and an
-/// object value admitted, as long as an `@` follows. `read` says whether every one of them is
-/// written, with nothing in them refused.
-pub(crate) fn header_directives_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
-  inp: &mut GraphqlxLosslessInput<'inp, C>,
-  owner: impl Header,
-  reach: &mut Reach,
-  read: &mut bool,
-) -> PResult<'inp, (), C> {
-  loop {
-    let mut head = None;
-    kind_ahead(inp, reach, &mut head)?;
-    if head != Some(Kind::At) {
-      *read = true;
-      return Ok(());
-    }
-    take_ahead(inp, reach)?;
-    let mut written = false;
-    path_ahead(inp, owner, reach, &mut written)?;
-    if !written {
-      return Ok(());
-    }
-    kind_ahead(inp, reach, &mut head)?;
-    if head == Some(Kind::LParen) {
-      written = false;
-      group_ahead(inp, owner, Kind::RParen, true, true, reach, &mut written)?;
-      if !written {
-        return Ok(());
-      }
-    }
-  }
-}
-
-/// A `separator` or none, then paths read by [`path_ahead`] with a `separator` between each two:
-/// `implements &? R (& R)*` behind `implements`, and `= |? R (| R)*` behind the `=`. `read` says
-/// whether every path stands there, with nothing in it refused.
-pub(crate) fn separated_paths_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
-  inp: &mut GraphqlxLosslessInput<'inp, C>,
-  owner: impl Header,
-  separator: Kind,
-  reach: &mut Reach,
-  read: &mut bool,
-) -> PResult<'inp, (), C> {
-  let mut head = None;
-  kind_ahead(inp, reach, &mut head)?;
-  if head == Some(separator) {
-    take_ahead(inp, reach)?;
-  }
-  loop {
-    kind_ahead(inp, reach, &mut head)?;
-    if !is_path_head(head) {
-      return Ok(());
-    }
-    let mut written = false;
-    path_ahead(inp, owner, reach, &mut written)?;
-    if !written {
-      return Ok(());
-    }
-    kind_ahead(inp, reach, &mut head)?;
-    if head != Some(separator) {
-      *read = true;
-      return Ok(());
-    }
-    take_ahead(inp, reach)?;
-  }
-}
-
-/// [`separated_paths_ahead`] for a union's members, which are types: a `separator` or none, then
-/// types read by [`type_ahead`] with a `separator` between each two. `read` says whether every
-/// type stands there whole, with nothing in it refused.
+/// A union's members, which are types: a `separator` or none, then types read by [`type_ahead`]
+/// with a `separator` between each two. `read` says whether every type stands there whole, with
+/// nothing in it refused.
 pub(crate) fn separated_types_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
   inp: &mut GraphqlxLosslessInput<'inp, C>,
   owner: impl Header,
@@ -3768,283 +2750,6 @@ pub(crate) fn type_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
   Ok(())
 }
 
-/// A `where` clause ahead where one stands, read by [`where_header_ahead`]; where none stands,
-/// the header ends clean there.
-pub(crate) fn optional_where_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
-  inp: &mut GraphqlxLosslessInput<'inp, C>,
-  owner: impl Header,
-  reach: &mut Reach,
-  clean: &mut bool,
-) -> PResult<'inp, (), C> {
-  let mut head = None;
-  kind_ahead(inp, reach, &mut head)?;
-  if head == Some(Kind::Identifier) && peek_keyword(inp)? == Some(Keyword::Where) {
-    // The clause ends the header, so where it stops does not matter here.
-    let mut stop = None;
-    return where_header_ahead(inp, owner, reach, clean, &mut stop);
-  }
-  *clean = true;
-  Ok(())
-}
-
-/// A `where` clause on a header ahead, at its `where`, as `generic.rs`'s `where_clause` reads it:
-/// the `where`, a path head behind it, and predicates, each a path, a `:`, and bounds with an `&`
-/// between each two, every path read by [`path_ahead`]; another predicate wherever two tokens say one
-/// follows, as they do for the production: a name with a `:`, a `::` or a `<` behind it, or a
-/// root's sigil with a `::`. The first name of such a predicate is asked as [`cross`] asks one.
-/// `read` says whether every step is there, with nothing in it refused.
-///
-/// `stop` is the kind of the token the production's clause stops in front of. Where the two tokens say
-/// that no predicate follows, that is the first of them, a name or a sigil, which this reader has
-/// taken to read the token behind it, so a caller that reads on behind the clause asks `stop`,
-/// and not the token at hand.
-pub(crate) fn where_header_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
-  inp: &mut GraphqlxLosslessInput<'inp, C>,
-  owner: impl Header,
-  reach: &mut Reach,
-  read: &mut bool,
-  stop: &mut Option<Kind>,
-) -> PResult<'inp, (), C> {
-  take_ahead(inp, reach)?;
-  let mut head = None;
-  kind_ahead(inp, reach, &mut head)?;
-  if !is_path_head(head) {
-    return Ok(());
-  }
-  let mut written = false;
-  path_ahead(inp, owner, reach, &mut written)?;
-  loop {
-    if !written {
-      return Ok(());
-    }
-    kind_ahead(inp, reach, &mut head)?;
-    if head != Some(Kind::Colon) {
-      return Ok(());
-    }
-    take_ahead(inp, reach)?;
-    loop {
-      kind_ahead(inp, reach, &mut head)?;
-      if !is_path_head(head) {
-        return Ok(());
-      }
-      written = false;
-      path_ahead(inp, owner, reach, &mut written)?;
-      if !written {
-        return Ok(());
-      }
-      kind_ahead(inp, reach, &mut head)?;
-      if head != Some(Kind::Ampersand) {
-        break;
-      }
-      take_ahead(inp, reach)?;
-    }
-    written = false;
-    match head {
-      Some(Kind::Identifier) => {
-        let keyword = peek_keyword(inp)?;
-        take_ahead(inp, reach)?;
-        let mut behind = None;
-        kind_ahead(inp, reach, &mut behind)?;
-        if !matches!(
-          behind,
-          Some(Kind::Colon | Kind::PathSeparator | Kind::LAngle)
-        ) {
-          *stop = Some(Kind::Identifier);
-          *read = true;
-          return Ok(());
-        }
-        if may_start(keyword, behind) {
-          return Ok(());
-        }
-        path_tail_ahead(inp, owner, reach, &mut written)?;
-      }
-      Some(sigil @ (Kind::Tilde | Kind::Caret | Kind::DotDot)) => {
-        take_ahead(inp, reach)?;
-        kind_ahead(inp, reach, &mut head)?;
-        if head != Some(Kind::PathSeparator) {
-          *stop = Some(sigil);
-          *read = true;
-          return Ok(());
-        }
-        take_ahead(inp, reach)?;
-        // Behind a first `.. ::` the production reads only more of them before the name; a
-        // `~ ::` or a `^ ::` is a first root alone.
-        let mut rooted = true;
-        if sigil == Kind::DotDot {
-          rooted = false;
-          parents_ahead(inp, reach, &mut rooted)?;
-        }
-        if !rooted {
-          return Ok(());
-        }
-        let mut named = false;
-        path_names_ahead(inp, owner, reach, &mut named)?;
-        if !named {
-          return Ok(());
-        }
-        type_arguments_ahead(inp, owner, reach, &mut written)?;
-      }
-      _ => {
-        *stop = head;
-        *read = true;
-        return Ok(());
-      }
-    }
-  }
-}
-
-/// A directive definition's tail ahead, behind its directives: `repeatable` where it stands,
-/// `on`, a `|` or none, and locations with a `|` between each two, each a name spelled as a
-/// location. `read` says whether all of it is there.
-pub(crate) fn locations_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
-  inp: &mut GraphqlxLosslessInput<'inp, C>,
-  reach: &mut Reach,
-  read: &mut bool,
-) -> PResult<'inp, (), C> {
-  let mut head = None;
-  kind_ahead(inp, reach, &mut head)?;
-  // A word is asked for only behind a name that `kind_ahead` read within the reach.
-  if head != Some(Kind::Identifier) {
-    return Ok(());
-  }
-  let mut word = peek_keyword(inp)?;
-  if word == Some(Keyword::Repeatable) {
-    take_ahead(inp, reach)?;
-    kind_ahead(inp, reach, &mut head)?;
-    if head != Some(Kind::Identifier) {
-      return Ok(());
-    }
-    word = peek_keyword(inp)?;
-  }
-  if word != Some(Keyword::On) {
-    return Ok(());
-  }
-  take_ahead(inp, reach)?;
-  kind_ahead(inp, reach, &mut head)?;
-  if head == Some(Kind::Pipe) {
-    take_ahead(inp, reach)?;
-  }
-  loop {
-    kind_ahead(inp, reach, &mut head)?;
-    if head != Some(Kind::Identifier) || !peek_keyword(inp)?.is_some_and(is_directive_location) {
-      return Ok(());
-    }
-    take_ahead(inp, reach)?;
-    kind_ahead(inp, reach, &mut head)?;
-    if head != Some(Kind::Pipe) {
-      *read = true;
-      return Ok(());
-    }
-    take_ahead(inp, reach)?;
-  }
-}
-
-/// The rest of a `use` item's tree ahead, behind its head's last token, of kind `last`, as
-/// `use_tree.rs` reads it: behind a name, `:: Name` as long as a name follows each `::`, each
-/// crossed by [`name_crossed`], then a `::` into a `*` or a group's `{`, with room for its frame,
-/// or `as` and a name crossed the same, or nothing; behind a `*`, no `as`; behind a group's `{`,
-/// nothing, the group ending the header. An `as` behind a `*` is reported, so it is not clean.
-pub(crate) fn use_header_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
-  inp: &mut GraphqlxLosslessInput<'inp, C>,
-  last: Option<Kind>,
-  reach: &mut Reach,
-  clean: &mut bool,
-) -> PResult<'inp, (), C> {
-  let mut head = None;
-  kind_ahead(inp, reach, &mut head)?;
-  match last {
-    Some(Kind::Asterisk) => {
-      *clean = head != Some(Kind::Identifier) || peek_keyword(inp)? != Some(Keyword::As);
-      return Ok(());
-    }
-    Some(Kind::LBrace) => {
-      *clean = true;
-      return Ok(());
-    }
-    Some(Kind::Identifier) => {}
-    _ => return Ok(()),
-  }
-  loop {
-    match head {
-      Some(Kind::PathSeparator) => {
-        take_ahead(inp, reach)?;
-        kind_ahead(inp, reach, &mut head)?;
-        match head {
-          Some(Kind::Identifier) => {
-            let mut named = false;
-            name_crossed(inp, BareHeader, reach, &mut named)?;
-            if !named {
-              return Ok(());
-            }
-            kind_ahead(inp, reach, &mut head)?;
-          }
-          Some(Kind::Asterisk) => {
-            take_ahead(inp, reach)?;
-            kind_ahead(inp, reach, &mut head)?;
-            *clean = head != Some(Kind::Identifier) || peek_keyword(inp)? != Some(Keyword::As);
-            return Ok(());
-          }
-          Some(Kind::LBrace) => {
-            *clean = fits(inp, 1);
-            return Ok(());
-          }
-          _ => return Ok(()),
-        }
-      }
-      Some(Kind::Identifier) if peek_keyword(inp)? == Some(Keyword::As) => {
-        take_ahead(inp, reach)?;
-        return name_crossed(inp, BareHeader, reach, clean);
-      }
-      _ => {
-        *clean = true;
-        return Ok(());
-      }
-    }
-  }
-}
-
-/// The end of a header ahead, where a body may stand: nothing more where no `{` stands there;
-/// at a `{`, room for the body's frame, and behind it the step `first`'s production requires
-/// next. A description's string may lead the member, and then its name must stand behind it; a
-/// field's name must have a `(` or a `:` behind it, and an input value's a `:`. Any other first
-/// token decides nothing, since the body's own loop reports it, and an enum's first value is not
-/// asked.
-pub(crate) fn body_ahead_first<'inp, C: GraphqlxLosslessContext<'inp>>(
-  inp: &mut GraphqlxLosslessInput<'inp, C>,
-  first: First,
-  reach: &mut Reach,
-  clean: &mut bool,
-) -> PResult<'inp, (), C> {
-  let mut head = None;
-  kind_ahead(inp, reach, &mut head)?;
-  if head != Some(Kind::LBrace) {
-    *clean = true;
-    return Ok(());
-  }
-  if !fits(inp, 1) {
-    return Ok(());
-  }
-  if first == First::Unasked {
-    *clean = true;
-    return Ok(());
-  }
-  take_ahead(inp, reach)?;
-  kind_ahead(inp, reach, &mut head)?;
-  let described = matches!(head, Some(Kind::InlineString | Kind::BlockString));
-  if described {
-    take_ahead(inp, reach)?;
-    kind_ahead(inp, reach, &mut head)?;
-  }
-  if head != Some(Kind::Identifier) {
-    *clean = !described;
-    return Ok(());
-  }
-  take_ahead(inp, reach)?;
-  kind_ahead(inp, reach, &mut head)?;
-  *clean = head == Some(Kind::Colon) || (first == First::Field && head == Some(Kind::LParen));
-  Ok(())
-}
-
 /// The owner's next directive ahead, at its `@`: each `@`, its path, read by [`path_ahead`],
 /// and where a `(` follows the path, its arguments, read by [`group_ahead`] with the owner's
 /// words asked, again while an `@` follows; and behind them what [`next_ahead`] finds. Where a
@@ -4070,7 +2775,7 @@ pub(crate) fn directives_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
       kind_ahead(inp, reach, &mut next)?;
       if next == Some(Kind::LParen) {
         written = false;
-        group_ahead(inp, owner, Kind::RParen, true, false, reach, &mut written)?;
+        group_ahead(inp, owner, Kind::RParen, true, reach, &mut written)?;
       }
     }
     if !written {
@@ -4243,7 +2948,7 @@ pub(crate) fn path_names_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
     if head != Some(Kind::Identifier) {
       return Ok(());
     }
-    cross(inp, owner, &mut crossing, false, false, reach, &mut refused)?;
+    cross(inp, owner, &mut crossing, false, reach, &mut refused)?;
     if refused {
       return Ok(());
     }
@@ -4268,52 +2973,9 @@ pub(crate) fn type_arguments_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
   let mut head = None;
   kind_ahead(inp, reach, &mut head)?;
   if head == Some(Kind::LAngle) {
-    return group_ahead(inp, owner, Kind::RAngle, false, false, reach, written);
+    return group_ahead(inp, owner, Kind::RAngle, false, reach, written);
   }
   *written = true;
-  Ok(())
-}
-
-/// The rest of a path ahead, behind its first name, which its caller has taken: `:: Name` any
-/// number of times, by [`path_names_ahead`], and its type arguments, by
-/// [`type_arguments_ahead`]. `written` says whether the whole of it is, with nothing in it
-/// refused.
-pub(crate) fn path_tail_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
-  inp: &mut GraphqlxLosslessInput<'inp, C>,
-  owner: impl Header,
-  reach: &mut Reach,
-  written: &mut bool,
-) -> PResult<'inp, (), C> {
-  let mut head = None;
-  kind_ahead(inp, reach, &mut head)?;
-  if head == Some(Kind::PathSeparator) {
-    take_ahead(inp, reach)?;
-    let mut named = false;
-    path_names_ahead(inp, owner, reach, &mut named)?;
-    if !named {
-      return Ok(());
-    }
-  }
-  type_arguments_ahead(inp, owner, reach, written)
-}
-
-/// A name ahead, crossed by [`cross`]: `written` says whether one stands there and is not
-/// refused.
-pub(crate) fn name_crossed<'inp, C: GraphqlxLosslessContext<'inp>>(
-  inp: &mut GraphqlxLosslessInput<'inp, C>,
-  owner: impl Header,
-  reach: &mut Reach,
-  written: &mut bool,
-) -> PResult<'inp, (), C> {
-  let mut head = None;
-  kind_ahead(inp, reach, &mut head)?;
-  if head != Some(Kind::Identifier) {
-    return Ok(());
-  }
-  let mut crossing = Crossing::new();
-  let mut refused = false;
-  cross(inp, owner, &mut crossing, false, false, reach, &mut refused)?;
-  *written = !refused;
   Ok(())
 }
 
