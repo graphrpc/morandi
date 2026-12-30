@@ -613,36 +613,87 @@ impl<W: fmt::Write> fmt::Write for Escaping<'_, W> {
   }
 }
 
-/// Writes `value` with JSON's escapes applied and no surrounding quotes.
+/// Writes `value` with JSON's escapes applied and no surrounding quotes. What stands between two
+/// escapes is one write, and a value without any is written whole.
 ///
 /// Byte-wise rather than character-wise, and that is sound rather than a shortcut: every byte this
 /// escapes is ASCII, and no byte of a multi-byte UTF-8 sequence is, so a split at one of these
 /// positions is always at a character boundary.
 fn escape<W: fmt::Write>(out: &mut W, value: &str) -> fmt::Result {
-  let mut flushed = 0;
-  for (at, byte) in value.bytes().enumerate() {
+  let mut rest = value;
+  while let Some(at) = first_escaped(rest.as_bytes()) {
+    out.write_str(&rest[..at])?;
+    let byte = rest.as_bytes()[at];
     let two = match byte {
-      b'"' => '"',
-      b'\\' => '\\',
-      0x08 => 'b',
-      0x0C => 'f',
-      b'\n' => 'n',
-      b'\r' => 'r',
-      b'\t' => 't',
-      0x00..=0x1F => {
-        out.write_str(&value[flushed..at])?;
-        write_control(out, byte)?;
-        flushed = at + 1;
-        continue;
-      }
-      _ => continue,
+      0x08 => Some('b'),
+      0x0C => Some('f'),
+      b'\n' => Some('n'),
+      b'\r' => Some('r'),
+      b'\t' => Some('t'),
+      0x00..=0x1F => None,
+      _ => Some(char::from(byte)),
     };
-    out.write_str(&value[flushed..at])?;
-    out.write_char('\\')?;
-    out.write_char(two)?;
-    flushed = at + 1;
+    match two {
+      Some(two) => {
+        out.write_char('\\')?;
+        out.write_char(two)?;
+      }
+      None => write_control(out, byte)?,
+    }
+    rest = &rest[at + 1..];
   }
-  out.write_str(&value[flushed..])
+  out.write_str(rest)
+}
+
+/// Whether a JSON string holds `byte` only as an escape.
+#[inline]
+const fn is_escaped(byte: u8) -> bool {
+  matches!(byte, 0x00..=0x1F | b'"' | b'\\')
+}
+
+/// Where the first byte of `bytes` stands that [`is_escaped`].
+#[inline]
+fn first_escaped(bytes: &[u8]) -> Option<usize> {
+  let (words, tail) = bytes.as_chunks::<8>();
+  for (at, word) in words.iter().enumerate() {
+    if let Some(within) = first_escaped_in(*word) {
+      return Some(at * 8 + within);
+    }
+  }
+  if tail.is_empty() {
+    return None;
+  }
+  // The last eight bytes are one word more, and those of them that the loop has read are clean.
+  if let Some(word) = bytes.last_chunk() {
+    return first_escaped_in(*word).map(|within| bytes.len() - 8 + within);
+  }
+  tail.iter().position(|byte| is_escaped(*byte))
+}
+
+/// [`first_escaped`] of eight bytes, all of them looked at in one step.
+///
+/// Subtracting `n` from a byte below `n` sets its high bit, which the byte itself has not, so the
+/// high bits of `(word - n) & !word` mark the bytes below `n`, for an `n` up to 128. A borrow may
+/// mark a byte above a marked one as well, but the lowest mark is always a true one, and the lowest
+/// is what is asked for. A byte equals `x` where the byte XOR `x` is below one.
+#[inline]
+const fn first_escaped_in(word: [u8; 8]) -> Option<usize> {
+  const ONES: u64 = u64::from_le_bytes([1; 8]);
+  const HIGH: u64 = ONES << 7;
+
+  const fn below(word: u64, n: u8) -> u64 {
+    word.wrapping_sub(ONES * n as u64) & !word
+  }
+
+  let word = u64::from_le_bytes(word);
+  let quotes = word ^ (ONES * b'"' as u64);
+  let backslashes = word ^ (ONES * b'\\' as u64);
+  let marks = (below(word, 0x20) | below(quotes, 1) | below(backslashes, 1)) & HIGH;
+  if marks == 0 {
+    None
+  } else {
+    Some((marks.trailing_zeros() / 8) as usize)
+  }
 }
 
 /// Writes a control character below U+0020 as `\u00XX`.
