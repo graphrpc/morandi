@@ -68,7 +68,7 @@
 //! `an_undrained_abandonment_narrows_the_ceiling_without_stopping_the_mutation` and
 //! `an_abandonment_can_never_take_the_last_in_flight_slot`.
 
-use core::{fmt, num::NonZeroU32};
+use core::{cmp::Reverse, fmt, num::NonZeroU32};
 
 use derive_more::{IsVariant, TryUnwrap, Unwrap};
 use tokora::{SimpleSpan, span::AsSpan};
@@ -279,6 +279,7 @@ const DEFAULT_REQUEST_ERROR_LOCATIONS: NonZeroU32 = NonZeroU32::new(64).expect("
 /// | outstanding work | requests | [`max_in_flight`](Limits::max_in_flight) | `poll_resolve` withholds, and the slab reuses freed entries | — |
 /// | response positions | positions | [`max_response_slots`](Limits::max_response_slots) | `push_child` for an element of a list; `collect_site` or `admit` for the fields of an object, before `place` makes them | — |
 /// | response metadata | merged selections **and** location spans, counted as one, for every object that has the field; an element of a list counts none of its own | [`max_response_metadata`](Limits::max_response_metadata) | `collect_site` before appending, `admit` for every further object that is made from the same rows, and `fail_at` | a writer appending spans without charging — which `fail_at` did, making the ceiling neither bound it claimed |
+/// | locations that errors list | spans beyond the first of each error | [`max_response_metadata`](Limits::max_response_metadata), counted apart | `record`, which every error passes | an error at every element of a list, each listing every field that merged into the list's: one run in memory, and a driver's length times a document's in the response |
 /// | collection work | selections **examined**, name-table entries **compared**, the fragment index's pass, the directives and arguments a request **writes** at a selection, and the bytes of every name it writes there, as one | [`max_selection_visits`](Limits::max_selection_visits) | `walk` per selection; `Interner::intern` and `Fragments::get` per entry compared, before comparing it; `Fragments::build` per definition and fragment; `included` per directive on a selection it **examines** and `condition_is_true` per argument at a `@skip`/`@include` usage it **compares**, each in front of that one comparison rather than over the list, since both scans short-circuit; `admit` for what collecting a selection again would take, in one piece and before a further object is made from its rows; **`coerce_arguments`** per written argument the scan **examines**, once however many of §6.4.1's `declared` scans reach it, and both readers of a variable **spelling** — `coerce_arguments` and `condition_is_true` — through `metered_variable_key`, a unit at a time as draft §2.1.9's pass examines the bytes; and draft §4's meta walk per schema member a meta list reads and per possible-object word an interface's `possibleTypes` scans, and per pass over the bytes of a `__type` name it decodes and looks up | charging appends instead of visits; charging visits without their lookups, which is a budget on one factor of a product; leaving *any* uncharged way into a name table, which a claim about callers cannot prevent and a signature can; **charging one name where the position reads two**, which is what the argument key's charge did while the variable written for it went to the driver unmeasured; **charging a whole list in front of a scan that short-circuits**, which refuses a valid operation for work the taken branch never performs — a *list* is not the only such scan, and the variable spelling's own admission pass is one, so a charge over its whole length turned an unreadable name into a resource refusal; and §6.4.1's scan, whose *other* factor is the schema's and is bounded at build by [`MAX_FIELD_ARGUMENTS`](morandi_compiler::schema::MAX_FIELD_ARGUMENTS) rather than here; and a meta list that `includeDeprecated` empties, which creates no position for a ceiling to count while reading the schema's whole width — once per alias the client writes |
 /// | collection depth | — | **removed, not bounded** | `walk` runs on an explicit stack | a recursive walk, which a flat fragment chain drove to `SIGABRT` |
 /// | interned text | bytes | [`max_interned_bytes`](Limits::max_interned_bytes) | `Interner::intern` | driver messages, one per failed position, at any length |
@@ -607,8 +608,10 @@ const DEFAULT_REQUEST_ERROR_LOCATIONS: NonZeroU32 = NonZeroU32::new(64).expect("
 /// the ceiling, since how many types there are is the driver's. So the group is counted for every
 /// object that has the field, whether or not it was stored for it.
 ///
-/// An element of a list counts nothing of its own. The group was counted for the list's field, and
-/// an error at any element lists all of it again.
+/// An element of a list counts nothing of its own, since the group was counted for the list's field.
+/// But an error at any element lists all of it again, which is the product once more: not in what is
+/// stored, but in what a reader is given. So what errors list beyond the first location of each is
+/// counted too, apart from the rest and under the same number.
 ///
 /// # Why the second knob is not the first one spelled differently
 ///
@@ -902,7 +905,11 @@ impl Limits {
   ///
   /// An occurrence counts anew for each object that has the field: a list of a thousand objects has
   /// one record of it, and counts it a thousand times. An element of a list counts nothing of its
-  /// own, though an error at one lists the occurrences of the list's field.
+  /// own.
+  ///
+  /// The same number bounds what the errors of a response list, counted apart: all of them together
+  /// list at most as many locations beyond the first of each. An error that would go past it lists
+  /// fewer, and always its first. With the default a million failing elements can list five each.
   ///
   /// Reaching it is the same field error as reaching the position ceiling
   /// ([`Kind::ExecutorBudget`](super::Kind::ExecutorBudget)) and for the same reasons: it is raised
@@ -1365,11 +1372,11 @@ struct Mark {
 /// table kept across a reset that fed slots, metadata or the arena instead was invisible to it,
 /// while the sentence next to it claimed the whole class.
 ///
-/// So the fields are the ceilings, one each, and each is the quantity that ceiling's own check
+/// So the fields are the ceilings, one for each count, and each is the quantity that its check
 /// compares against rather than a second count of it: `slots.len() + detached_slots.len()` is
-/// what `used_slots` answers, `metadata` is what `metadata_room` tests, and the arena's length is
-/// what `Interner::intern` tests. Reading the check's own input is what keeps this from drifting
-/// into a second accounting that agrees with itself.
+/// what `used_slots` answers, `metadata` is what `metadata_room` tests, `listed` is what `record`
+/// tests, and the arena's length is what `Interner::intern` tests. Reading the check's own input is
+/// what keeps this from drifting into a second accounting that agrees with itself.
 ///
 /// [`Limits::max_in_flight`] is absent and that is not an omission: it bounds requests outstanding
 /// at an instant rather than a population that accumulates, so there is no total for two operations
@@ -1387,6 +1394,8 @@ struct Charges {
   slots: usize,
   /// Merged selections and location spans together, against [`Limits::max_response_metadata`].
   metadata: u64,
+  /// What errors list beyond their first location, against the same ceiling.
+  listed: u32,
   /// Arena bytes, against [`Limits::max_interned_bytes`].
   interned: usize,
 }
@@ -3296,6 +3305,7 @@ where
       visits: state.visits.spent(),
       slots: state.slots.len() + state.detached_slots.len(),
       metadata: state.metadata,
+      listed: state.listed,
       interned: state.interner.names().len(),
     }
   }
@@ -4807,7 +4817,17 @@ where
     self.metadata + more <= u64::from(self.limits.max_response_metadata.get())
   }
 
-  fn record(&mut self, slot: u32, raw: Raw, locations: FlatRun, extensions: u32) {
+  /// Records an error at `slot` with its `locations`, or with as many of them as there is room to
+  /// list, and runs draft §6.4.4 from there.
+  ///
+  /// Every error lists its first location. The others stand in memory once for all errors at one
+  /// site, and are listed by each of them. For the elements of a list that is as often as the driver
+  /// has elements, so what is listed is counted for all errors together.
+  fn record(&mut self, slot: u32, raw: Raw, mut locations: FlatRun, extensions: u32) {
+    let room = self.limits.max_response_metadata.get() - self.listed;
+    let more = locations.len.saturating_sub(1).min(room);
+    self.listed += more;
+    locations.len = locations.len.min(1) + more;
     self.errors.push(Row {
       raw,
       path: PathNode::Live(slot),
@@ -5028,6 +5048,7 @@ where
     self.plan.clear();
     self.locations.clear();
     self.metadata = 0;
+    self.listed = 0;
     self.visits = Visits::new(self.limits.max_selection_visits.get());
     self.interner.clear();
     self.interner.set_cap(self.limits.max_interned_bytes.get());
@@ -5400,12 +5421,14 @@ where
       if post_locations.is_empty() {
         self.locations.truncate(mark.locations);
       } else {
-        post_locations.sort_unstable_by_key(|&(start, len, _)| (start, len));
+        // Two runs are apart or start together, and then the shorter one is the beginning of the
+        // other. So the longest comes first, and the others are found in it.
+        post_locations.sort_unstable_by_key(|&(start, len, _)| (start, Reverse(len)));
         let mut write_pos = mark.locations;
-        let mut prev: Option<(u32, u32, u32)> = None;
+        let mut prev: Option<(u32, u32)> = None;
         for (old_start, old_len, row_idx) in post_locations {
           let new_start = match prev {
-            Some((ps, pl, mapped)) if ps == old_start && pl == old_len => mapped,
+            Some((start, mapped)) if start == old_start => mapped,
             _ => {
               let mapped = write_pos as u32;
               let src_start = old_start as usize;
@@ -5415,7 +5438,7 @@ where
                 self.locations.copy_within(src_start..src_end, write_pos);
               }
               write_pos += old_len as usize;
-              prev = Some((old_start, old_len, mapped));
+              prev = Some((old_start, mapped));
               mapped
             }
           };

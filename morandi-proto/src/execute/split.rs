@@ -200,6 +200,12 @@ where
   /// have one run between them for a field, and each is charged for it. An element of a list is
   /// charged nothing, and has its list's site.
   pub(super) metadata: u64,
+  /// How many locations this operation's errors list beyond the first of each, which
+  /// [`Limits::max_response_metadata`] bounds apart from `metadata`.
+  ///
+  /// It counts what a reader is given and not what is stored: errors at one site list one run. A
+  /// rollback leaves it as it is, for it keeps every error.
+  pub(super) listed: u32,
   pub(super) interner: Interner,
   /// Definitions the draft §6.1 operation lookup has read, over the executor's whole life.
   ///
@@ -409,6 +415,7 @@ where
         plan: Plan::new(),
         locations: Vec::new(),
         metadata: 0,
+        listed: 0,
         interner: Interner::new(limits.max_interned_bytes.get()),
         #[cfg(test)]
         operation_definitions_walked: 0,

@@ -699,7 +699,10 @@ impl<'r, V> Error<'r, V> {
   /// and turning one into the other needs the source text, which the executor deliberately does
   /// not hold.
   ///
-  /// Always at least one entry for any error a driver can observe.
+  /// Always at least one entry for any error a driver can observe. All of them, unless the errors
+  /// before it have listed as much as
+  /// [`Limits::max_response_metadata`](super::Limits::max_response_metadata) admits: then as many as
+  /// there is room for, and the first one always.
   #[inline]
   pub fn locations(&self) -> &'r [SimpleSpan] {
     let FlatRun { start, len } = self.row.locations;
