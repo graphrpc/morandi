@@ -2656,3 +2656,42 @@ fn a_row_is_found_by_type_and_name() {
     assert!(schema.field_at(FieldRow::new(past)).is_none());
   }
 }
+
+/// A scalar's column says what its name says, whoever wrote the definition, and no other kind has
+/// one. Each name is the text of the symbol's own bytes, which `Schema::sym` finds again.
+#[test]
+fn the_scalar_column_is_the_name_and_a_name_is_its_bytes() {
+  let schema = Schema::build(&parse(
+    "scalar Int scalar Url scalar Ints scalar id enum Float { Int ID } \
+     type Query { i: Int f(b: Boolean): Float u: Url s: Ints t: id }",
+  ))
+  .expect("an ordinary schema");
+
+  let mut seen = Vec::new();
+  for definition in schema.types() {
+    let name = schema.name(definition.name());
+    let expected = match definition.kind() {
+      TypeKind::Scalar => BuiltInScalar::from_name(name.as_bytes()),
+      _ => None,
+    };
+    assert_eq!(definition.scalar(), expected, "{name}");
+    seen.extend(definition.scalar());
+  }
+  seen.sort_by_key(|scalar| *scalar as u8);
+  assert_eq!(
+    seen,
+    [
+      BuiltInScalar::Int,
+      BuiltInScalar::String,
+      BuiltInScalar::Boolean,
+      BuiltInScalar::Id
+    ]
+  );
+
+  for sym in (0..schema.symbol_count()).map(Sym::new) {
+    let name = schema.name(sym);
+    assert!(is_name(name.as_bytes()), "{name}");
+    assert_eq!(name.as_bytes(), schema.name_bytes(sym));
+    assert_eq!(schema.sym(name.as_bytes()), Some(sym), "{name}");
+  }
+}
