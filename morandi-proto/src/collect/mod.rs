@@ -32,9 +32,16 @@
 //! # `visitedFragments` is per collection, not per operation
 //!
 //! Draft §6.3 threads `visitedFragments` through a single `CollectFields` call so a fragment
-//! reached twice through different spreads is expanded once. It is deliberately *not* carried
-//! across sibling object values: two elements of a list each collect their own fields, and a
-//! fragment must expand in both.
+//! reached twice through different spreads is expanded once. It is deliberately *not* carried from
+//! one collection to the next: two fields that spread one fragment each collect their own, and it
+//! must expand in both.
+//!
+//! # One collection for a selection and an object type
+//!
+//! Nothing here is per object. What a selection collects is written down as rows by the executor,
+//! and every object of the type is made from them, so a list of a thousand products has its
+//! selection walked once. [`Visits::repeatable`] is what makes the other nine hundred and
+//! ninety-nine pay for it all the same.
 
 use tokora::{SimpleSpan, span::AsSpan};
 
@@ -131,15 +138,15 @@ mod table;
 ///
 /// # Why it is two types
 ///
-/// The residual that stood here said the vector could not be hidden, because `expand` iterates it
-/// to commit the groups — so the type would have to permit and forbid the same access. It does
+/// The residual that stood here said the vector could not be hidden, because `collect_site` iterates
+/// it to commit the groups — so the type would have to permit and forbid the same access. It does
 /// iterate it, but not at the same time, and *when* is the whole of the argument:
 ///
 /// - **During the walk**, the only operations are appending a group and reading one back by the
 ///   index that append just returned. No iteration, no length, no search.
 /// - **Before and after the walk**, everything is iteration: `collect_fields` unmarks the previous
-///   collection's keys, assigns each group its contiguous range, and `expand` commits them. See
-///   [`collect_fields`].
+///   collection's keys, assigns each group its contiguous range, and `collect_site` commits them.
+///   See [`collect_fields`].
 ///
 /// Two capabilities in disjoint phases are two types. [`Groups`] is the whole list, and
 /// [`Appending`] is what a walk is handed: it can `push` and it can read a group's `first` span, and
@@ -194,9 +201,9 @@ pub(super) enum Unstored {
 /// kilobytes fit under the default `max_interned_bytes`, and their 130,816 charged comparisons
 /// moved about four gigabytes.
 ///
-/// A single long key needs no collision at all: looked up once per object position, it hashes and
-/// then `memcmp`s its whole length for the one or two units the entry costs, and positions are a
-/// factor the query does not have to pay for twice.
+/// A single long key needs no collision at all: looked up once for every object type its selection is
+/// collected for, it hashes and then `memcmp`s its whole length for the one or two units the entry
+/// costs, and how many types there are is a factor the query does not have to pay for twice.
 ///
 /// So a pass over the bytes is charged in this unit before the pass, and the whole hash is stored
 /// beside each entry so that the pass a bucket collision used to force is not made at all.
@@ -251,9 +258,9 @@ pub(super) struct Fault<'a> {
 ///
 /// # It is per operation, and that is the whole point
 ///
-/// A per-*call* budget would bound one selection set and nothing else, and `collect_fields` runs
-/// once per object position — so the total would be `positions × budget`, with positions coming
-/// from the driver's list lengths. That is the product shape that has already cost this module two
+/// A per-*call* budget would bound one selection set and nothing else, and every object position has
+/// one to collect — so the total would be `positions × budget`, with positions coming from the
+/// driver's list lengths. That is the product shape that has already cost this module two
 /// rounds. Counting down across the whole operation means a driver **cannot** amplify collection
 /// work at all: the query alone decides how much walking there is to do.
 ///
@@ -333,16 +340,16 @@ pub(super) struct Fault<'a> {
 /// A charge cannot guard this one.
 ///
 /// A **type** can, and this residual used to say otherwise — that hiding the vector was impossible
-/// because `expand` iterates it to commit the groups. It does, but not at the same time. The two
+/// because `collect_site` iterates it to commit the groups. It does, but not at the same time. The two
 /// uses are phase-disjoint: [`walk`] only appends and reads one entry back by the index it was just
-/// handed, while every iteration ([`collect_fields`]'s unmark and range-assign, and `expand`'s
+/// handed, while every iteration ([`collect_fields`]'s unmark and range-assign, and `collect_site`'s
 /// commit) happens strictly before the walk begins or after it ends. Different capabilities in
 /// disjoint phases are two types, not one contradictory one — so the walk is handed
 /// [`Appending`], which has no iterator, no length and no path to the vector
 /// behind it, and a scan by key is no longer something a walk can be written to do. See
 /// [`Groups`].
 ///
-/// **`Schema::sym`, which was examined, cleared, and cleared on the wrong axis.** `expand` and
+/// **`Schema::sym`, which was examined, cleared, and cleared on the wrong axis.** `collect_site` and
 /// [`applies`] probe the schema's [`NameIndex`](morandi_compiler::schema::NameIndex) with *document* bytes.
 /// The residual here used to end there: the table is populated from the **schema**, which the
 /// operator wrote, so a client chooses the lookup key and never the run it walks — the same
@@ -408,6 +415,13 @@ pub(super) struct Visits {
   /// new [`Visits`], so the pass is re-armed by the same statement that refills the budget, and
   /// there is no second line for a later phase to forget.
   fragments_charged: bool,
+  /// How much of what is spent collecting the same selections again would not spend: what
+  /// [`Fragments::build`]'s pass took, and what each name's lookup took past the one entry and the
+  /// one pass over its bytes that it takes where it stands first in its bucket. Below zero where the
+  /// names were new, which are compared with nothing the first time.
+  ///
+  /// It is kept for [`repeatable`](Visits::repeatable).
+  once: i64,
   /// Bytes [`scan_key`] has examined under this budget.
   ///
   /// Counted independently of the visit total so tests can verify that a refused key scan stops at
@@ -423,6 +437,7 @@ impl Visits {
       left: limit,
       limit,
       fragments_charged: false,
+      once: 0,
       #[cfg(test)]
       key_bytes_scanned: 0,
     }
@@ -434,10 +449,29 @@ impl Visits {
     !self.fragments_charged
   }
 
-  /// Records that this operation has paid for [`Fragments::build`]'s index pass.
+  /// Records that this operation has paid for [`Fragments::build`]'s index pass, which began when
+  /// `before` units were left.
   #[inline]
-  fn fragment_pass_charged(&mut self) {
+  fn fragment_pass_charged(&mut self, before: u32) {
     self.fragments_charged = true;
+    self.once += i64::from(before - self.left);
+  }
+
+  /// Records that a name of `len` bytes was looked up, which began when `before` units were left.
+  #[inline]
+  fn name_looked_up(&mut self, before: u32, len: usize) {
+    self.once += i64::from(before - self.left) - 1 - i64::from(byte_units(len));
+  }
+
+  /// What this operation has been charged, but for what it is charged once.
+  ///
+  /// The difference between two readings is the price of what was collected in between: what
+  /// collecting it again is charged where every name stands first in its bucket, so never more than
+  /// it is charged. Where a name stands hangs on the names that were interned after it, and so on
+  /// the order that the driver answers in.
+  #[inline]
+  pub(super) fn repeatable(&self) -> i64 {
+    i64::from(self.limit - self.left) - self.once
   }
 
   /// Charges `work` units **before** the work they pay for, answering whether there was room.
@@ -569,8 +603,8 @@ impl Visits {
 
 /// What the response metadata ceiling still has room for when a collection begins.
 ///
-/// Collection is the metadata population's *first* writer — `expand`'s commit and `fail_at`'s spans
-/// are the other two — so it charges the same ceiling the other two do. That is not collection
+/// Collection is the metadata population's *first* writer — `collect_site`'s commit and `fail_at`'s
+/// spans are the other two — so it charges the same ceiling the other two do. That is not collection
 /// borrowing expansion's budget: the budget belongs to the population, and this is the earliest
 /// point at which growth in that population happens, which is where the module puts a charge.
 #[derive(Debug, Clone, Copy)]
@@ -759,6 +793,7 @@ where
     if !visits.owes_fragment_pass() {
       return Ok(());
     }
+    let before = visits.left;
     let definitions_len = H::get(holder.document(TOKEN), TOKEN).definitions().len();
     visits.spend(u32::try_from(definitions_len).unwrap_or(u32::MAX), location)?;
     if self.table.is_indexed() {
@@ -771,7 +806,7 @@ where
         location,
       )?;
       visits.spend(self.table.name_units(), location)?;
-      visits.fragment_pass_charged();
+      visits.fragment_pass_charged(before);
       return Ok(());
     }
     // Select, charge, populate — in that order, and in no other order this crate can be written to
@@ -779,7 +814,7 @@ where
     // the selection, so there is no second walk for `fill` to make.
     let paid = self.table.charge(holder, visits, location)?;
     self.table.fill(paid);
-    visits.fragment_pass_charged();
+    visits.fragment_pass_charged(before);
     Ok(())
   }
 
@@ -838,9 +873,9 @@ where
 /// This was a vector scanned with `contains`, which is linear in the fragments already visited and
 /// runs once per spread — the third of the collection scans. A bitset answers in one word read.
 ///
-/// Clearing is the half that is easy to get wrong: `collect_fields` runs once per object position,
-/// so a `fill(0)` over the whole bitset would be `positions × fragments`, and positions are the
-/// driver's. The ordinals actually set are therefore kept as a list, and clearing costs what the
+/// Clearing is the half that is easy to get wrong: `collect_fields` runs once for every selection and
+/// object type, so a `fill(0)` over the whole bitset would be `collections × fragments`, and which
+/// types come is the driver's. The ordinals actually set are therefore kept as a list, and clearing costs what the
 /// last collection marked — work the visit budget already charged for.
 #[derive(Default)]
 pub(super) struct Visited {
@@ -1123,6 +1158,7 @@ impl Interner {
   /// [`metered_name_key`] (or [`intern`](Self::intern)'s own opening `take_bytes`) just deducted
   /// `byte_units(name.len())` from `visits`.
   fn intern_prepaid(&mut self, name: PaidKey<'_>, visits: &mut Visits) -> Result<u32, Unstored> {
+    let before = visits.left;
     let name = name.0;
     let bytes = name.as_bytes();
     let hash = hash_bytes(bytes);
@@ -1146,7 +1182,10 @@ impl Interner {
           // stops at its first differing byte. issue 198's twenty-third round.
           let stored = &self.names.as_bytes()[start as usize..(start + len) as usize];
           match metered_eq(stored, bytes, visits) {
-            Compared::Equal => return Ok(id),
+            Compared::Equal => {
+              visits.name_looked_up(before, bytes.len());
+              return Ok(id);
+            }
             Compared::Differs => (),
             Compared::Refused => {
               return Err(Unstored::Budget(visits.limit()));
@@ -1179,6 +1218,7 @@ impl Interner {
     if !visits.take_bytes(bytes.len()) {
       return Err(Unstored::Budget(visits.limit()));
     }
+    visits.name_looked_up(before, bytes.len());
     Ok(self.insert(name, hash, fit))
   }
 
@@ -1415,8 +1455,7 @@ impl Interner {
   }
 }
 
-/// Everything one collection reuses from the last, in one struct so that the executor moves it in
-/// and out with a single `take` and a new member cannot be forgotten at one of the two call sites.
+/// Everything one collection reuses from the last.
 ///
 /// Cleared, never shrunk: capacity is what makes a steady-state response allocate nothing.
 pub(super) struct Scratch<'h, S, St: Store<'h>> {
@@ -1555,12 +1594,11 @@ impl<'h, S: 'h, St: Store<'h>> Scratch<'h, S, St> {
 }
 
 impl<'h, S: 'h, St: Store<'h>> Default for Scratch<'h, S, St> {
-  /// Scratch that allocates nothing, which is also the placeholder [`core::mem::take`] leaves
-  /// behind while the real one is being written to.
+  /// Scratch that allocates nothing.
   ///
-  /// One constructor rather than two, because every member grows on demand — [`Visited`] included,
-  /// since the fragment table it indexes is not built until the first spread. There is no size to
-  /// hint at here and therefore no wrong hint to leave behind.
+  /// Every member grows on demand — [`Visited`] included, since the fragment table it indexes is
+  /// not built until the first spread. There is no size to hint at here and therefore no wrong hint
+  /// to leave behind.
   fn default() -> Self {
     Self {
       fields: std::vec::Vec::new(),
@@ -1608,104 +1646,18 @@ fn finalize_groups<'h, S: 'h, St: Store<'h>>(scratch: &mut Scratch<'h, S, St>) {
   }
 }
 
-/// Draft §6.3 `CollectFields`, over a single already-loaded selection set.
-#[inline]
-#[allow(clippy::too_many_arguments)]
-pub(super) fn collect_set<'r, 'h, S, V, H>(
-  holder: &'r H,
-  schema: &'r Schema,
-  fragments: &mut Fragments<'h, S, H::Store>,
-  object_type: TypeId,
-  set: H::Out<'r, SelectionSet<S>>,
-  ctx: &mut V,
-  interner: &mut Interner,
-  scratch: &mut Scratch<'h, S, H::Store>,
-  visits: &mut Visits,
-  metadata: Allowance,
-) -> Result<(), Fault<'r>>
-where
-  S: AsRef<[u8]> + 'h,
-  V: Values,
-  H: Hold<'h, S>,
-  'h: 'r,
-{
-  reset_scratch(scratch);
-  let walked = walk(
-    holder,
-    schema,
-    fragments,
-    object_type,
-    set,
-    ctx,
-    interner,
-    scratch.walking(),
-    visits,
-    metadata,
-  );
-  if let Err(fault) = walked {
-    scratch.stack.clear();
-    return Err(fault);
-  }
-  finalize_groups(scratch);
-  Ok(())
-}
-
-/// Draft §6.3 `CollectFields`, directly over the sub-selection sets of a merged field group.
-#[inline]
-#[allow(clippy::too_many_arguments)]
-pub(super) fn collect_merged<'r, 'h, S, V, H>(
-  holder: &'r H,
-  schema: &'r Schema,
-  fragments: &mut Fragments<'h, S, H::Store>,
-  object_type: TypeId,
-  merged: &[<H::Store as Store<'h>>::Stored<Field<S>>],
-  ctx: &mut V,
-  interner: &mut Interner,
-  scratch: &mut Scratch<'h, S, H::Store>,
-  visits: &mut Visits,
-  metadata: Allowance,
-) -> Result<(), Fault<'r>>
-where
-  S: AsRef<[u8]> + 'h,
-  V: Values,
-  H: Hold<'h, S>,
-  'h: 'r,
-{
-  reset_scratch(scratch);
-  for &field in merged {
-    let field_out = holder.load(field, TOKEN);
-    let Some(set_out) = H::project_opt(field_out, |field| field.selection_set(), TOKEN) else {
-      continue;
-    };
-    let walked = walk(
-      holder,
-      schema,
-      fragments,
-      object_type,
-      set_out,
-      ctx,
-      interner,
-      scratch.walking(),
-      visits,
-      metadata,
-    );
-    if let Err(fault) = walked {
-      scratch.stack.clear();
-      return Err(fault);
-    }
-  }
-  finalize_groups(scratch);
-  Ok(())
-}
-
-/// Draft §6.3 `CollectFields`, over the concatenation of several selection sets.
+/// Draft §6.3 `CollectFields`, over the concatenation of `sets`.
 ///
 /// Several rather than one because draft §6.4's `MergeSelectionSets` hands the sub-selections of
 /// every field that shared a response key to the next round of collection, and running
 /// `CollectFields` once over the concatenation is what that step means.
 ///
-/// The [`Fault`] is a `@skip`/`@include` condition that could not be read. Nothing was collected
-/// when one is returned, so the caller raises it at the object whose selection set this was.
+/// A field that has no selection set stands as its span, and costs one visit for being looked at.
+/// Beside a field that has one it is what draft 5.3.3 refuses, so a validated document pays for none.
+///
+/// The [`Fault`] is a `@skip`/`@include` condition that could not be read, or a ceiling that was
+/// reached. Nothing was collected when one is returned, so the caller raises it at the object whose
+/// selection set this was.
 #[inline]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn collect_fields<'r, 'h, S, V, H>(
@@ -1713,7 +1665,7 @@ pub(super) fn collect_fields<'r, 'h, S, V, H>(
   schema: &'r Schema,
   fragments: &mut Fragments<'h, S, H::Store>,
   object_type: TypeId,
-  sets: &[<H::Store as Store<'h>>::Stored<SelectionSet<S>>],
+  sets: impl Iterator<Item = Result<H::Out<'r, SelectionSet<S>>, SimpleSpan>>,
   ctx: &mut V,
   interner: &mut Interner,
   scratch: &mut Scratch<'h, S, H::Store>,
@@ -1727,14 +1679,20 @@ where
   'h: 'r,
 {
   reset_scratch(scratch);
-  for &set in sets {
-    let set_out = holder.load(set, TOKEN);
+  for set in sets {
+    let set = match set {
+      Ok(set) => set,
+      Err(field) => {
+        visits.spend(1, field)?;
+        continue;
+      }
+    };
     let walked = walk(
       holder,
       schema,
       fragments,
       object_type,
-      set_out,
+      set,
       ctx,
       interner,
       scratch.walking(),
@@ -1927,7 +1885,7 @@ where
         };
         // Charged before the push, against the ceiling this staging buffer is staging *for*.
         //
-        // Every surviving selection here becomes exactly two metadata entries when `expand`
+        // Every surviving selection here becomes exactly two metadata entries when `collect_site`
         // commits it — one merged selection and one location — so `fields` is response metadata in
         // waiting, and the population it belongs to already has a ceiling. Without this the buffer
         // grew under the *visit* budget instead: the loosest ceiling on the path rather than the
@@ -1937,7 +1895,7 @@ where
         //
         // Reading lengths, not a counter: `fields.len()` is the staged half and the caller's
         // allowance is the committed half. That is the module's standing rule, and it is what keeps
-        // this from drifting out of step with the commit-side charge — `expand` charges
+        // this from drifting out of step with the commit-side charge — `collect_site` charges
         // `2 * group.len` per group, which sums to exactly the `2 * fields.len()` measured here.
         // The group's first selection, not this one. A merged response key — `{ x x }` — crosses
         // on its later duplicate while the commit path reports the first, and reading the stored
@@ -2068,10 +2026,10 @@ fn applies(schema: &Schema, condition: &[u8], object_type: TypeId) -> bool {
 /// # The directives are charged, because the two passes are over what the *request* wrote
 ///
 /// A selection costs one unit however many directives it carries, and both passes walk all of them
-/// at every runtime position the selection is collected for. `{ bulk { f @skip(if: false) × 1600 }
-/// }` is one selection in the document and `positions × 1600` comparisons at execution: measured at
-/// 4,096 positions, taking the list from 100 to 1,600 moved the wall clock 2.0 ms to 30.5 ms and
-/// the ledger not at all; charged, it moves 843,780 to 13,131,780.
+/// every time it is collected. `{ bulk { f @skip(if: false) × 1600 } }` is one selection in the
+/// document and 1,600 comparisons a collection, which a ledger of selections does not see: taking the
+/// list from 100 to 1,600 moved it not at all. Charged, 4,096 positions of it move the ledger from
+/// 843,780 to 13,131,780, each of them for what collecting it again would compare.
 ///
 /// One unit per directive, not two, although the list is walked twice: the comparisons are
 /// length-first against an ASCII literal, so what the client chooses here is the **count**, and the
@@ -2615,11 +2573,11 @@ where
     .arguments()
     .map(|arguments| arguments.arguments())
     .unwrap_or(&[]);
-  // The scan for `if` reads the arguments the *request* wrote at this usage, and this runs once
-  // per runtime position the selection is collected for — so `@skip(a0: 1 … a1599: 1, if: false)`
-  // did 1,600 comparisons at every position for the one unit the selection cost. Charged in
-  // entries and not in bytes: a name compared against an ASCII literal is settled by its length
-  // first, so what the client chooses here is the count.
+  // The scan for `if` reads the arguments the *request* wrote at this usage, and this runs every
+  // time the selection is collected — so `@skip(a0: 1 … a1599: 1, if: false)` did 1,600 comparisons
+  // each time for the one unit the selection cost. Charged in entries and not in bytes: a name
+  // compared against an ASCII literal is settled by its length first, so what the client chooses
+  // here is the count.
   //
   // One unit per argument the scan actually compares, spent in front of that comparison. The scan
   // stops at `if`, so a charge over the whole list priced arguments it was never going to read —
@@ -2655,8 +2613,8 @@ where
       // branch that needs it for a message.
       let spelling = spelled.name().source().as_ref();
       // Draft §6.4.1 step 5.f's charge, at draft §6.3's site: `variable_key`'s §2.1.9 pass and the
-      // driver's lookup each read every byte of the spelling, once per runtime position, and a
-      // selection was one unit however long the name it names. `Executor::coerce_arguments` carries
+      // driver's lookup each read every byte of the spelling, once per collection, and a selection
+      // was one unit however long the name it names. `Executor::coerce_arguments` carries
       // the measurement; the two readers of a variable spelling charge alike because they charge
       // through one function.
       //

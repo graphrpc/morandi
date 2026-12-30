@@ -146,7 +146,7 @@ pub(super) enum Raw {
   /// response metadata past it.
   ///
   /// Raised one step earlier than [`SelectionBudget`](Raw::SelectionBudget), at the staging buffer
-  /// rather than at the commit, and `expand` rewrites it into that variant so the message can name
+  /// rather than at the commit, and `fail_collection` rewrites it into that variant so the message can name
   /// the position. The rewrite is an improvement to the message and not a correctness requirement:
   /// if a future path forgets it, this renders a true sentence that is merely less specific, which
   /// is the direction a forgotten step should fail in.

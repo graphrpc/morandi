@@ -339,6 +339,17 @@ pub trait Values {
   /// Draft §6.1's `CoerceVariableValues` is the driver's, not `proto`'s: the values arriving here
   /// are already coerced against their declared types.
   ///
+  /// # A variable has one answer in one execution
+  ///
+  /// Draft §6.1 coerces the variables once, before anything is executed, so within one execution
+  /// every call for a name has to give the same answer. The executor relies on it for draft §6.3's
+  /// directive conditions: what `@include(if: $v)` was answered for one object decides for every
+  /// object that the same selection is made for, and this is not called again for them. Where an
+  /// implementation answers otherwise the second time, it is not specified which of its answers an
+  /// object is made by.
+  ///
+  /// A source event of a subscription is an execution of its own and asks anew.
+  ///
   /// # Called once per use, and the answer is carried
   ///
   /// The two callers — draft §6.4.1's `CoerceArgumentValues` and draft §6.3's directive conditions
@@ -352,12 +363,12 @@ pub trait Values {
   /// offered, so a value moved out of a table here is given back within the operation and not at
   /// the end of it.
   ///
-  /// So this may be called at most once per position, and an implementation that consumes,
-  /// invalidates or recycles on read cannot put a value past a check it did not pass. It may still
-  /// be called more than once for the same *name*: a variable used at two arguments is two
-  /// positions, and one nested inside an
-  /// [`ArgumentSource::Literal`](crate::ArgumentSource::Literal) is read by the driver
-  /// itself.
+  /// So this is called at most once per position, and the value that is used is the one that was
+  /// checked. The same *name* can still be asked for more than once: by two arguments, by one argument
+  /// of two objects, and by the driver itself, which reads the variables inside an
+  /// [`ArgumentSource::Literal`](crate::ArgumentSource::Literal). Each of them has to get the same
+  /// answer. So an implementation that gives a value away on its first read, or recycles it, may do
+  /// that only for a name that an execution reads once.
   fn variable(&mut self, name: &str) -> Option<Self::Value>;
 }
 

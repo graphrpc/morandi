@@ -24,9 +24,9 @@
 //! `expand` must not call back into this walk, or the depth of an introspection query would be the
 //! depth of the native stack. So the walk drives `expand` from a loop: `introspect` answers the
 //! placeholders one object holds, a meta object among the answers is queued, and the loop takes
-//! each queued object, runs draft §6.4.3's `MergeSelectionSets` over it, `expand`s it, and answers
-//! the placeholders that produced. One collection scratch serves every object, as it does for the
-//! rest of the executor.
+//! each queued object, `expand`s it, and answers the placeholders that produced. A selection is
+//! collected once for all the meta objects of one field and type, as it is for any other objects:
+//! what a query asks of each of a schema's types is read once and not once for every type.
 //!
 //! The queue is threaded through [`Slot::next_ready`](crate::response::Slot::next_ready), first in
 //! first out. A meta position is never on the ready chain, so the link is free to borrow, and the
@@ -36,8 +36,8 @@
 //! # What the walk spends
 //!
 //! Every position it creates is a position like any other, charged against
-//! [`max_response_slots`](super::Limits::max_response_slots) by `push_child`, and every meta
-//! object's collection is charged against
+//! [`max_response_slots`](super::Limits::max_response_slots) by `push_child` for an element of a
+//! list and by `expand` for a field, and every meta object's collection is charged against
 //! [`max_response_metadata`](super::Limits::max_response_metadata) and
 //! [`max_selection_visits`](super::Limits::max_selection_visits) by `expand`. Two things are this
 //! walk's own and are charged here against the visit ceiling, both before the work they pay for:
@@ -94,7 +94,7 @@ use crate::{
   error::{ArgumentRef, FieldBudget, FieldCoordinate, Raw},
   hold::{Hold, TOKEN},
   request::field_name_bytes,
-  response::{Entity, FlatRun, Key, MetaKind, MetaLeaf, NONE, State, TypeMember, TypeRef},
+  response::{Entity, Key, MetaKind, MetaLeaf, NONE, State, TypeMember, TypeRef},
 };
 
 use super::{Coercion, ExecState, Mark};
@@ -197,48 +197,21 @@ where
     let mut pending = Pending::EMPTY;
     self.answer_fields(holder, ctx, object, &mut pending);
     while let Some(meta_object) = self.next_pending(&mut pending) {
-      // Discarded after it was queued: a refusal under a sibling reached an ancestor, and nothing
-      // may be created under a discarded position.
-      if self.slots[meta_object as usize].discarded {
+      // One that was discarded after it was queued is a meta object no longer: a refusal under a
+      // sibling reached an ancestor, and nothing may be created under a discarded position.
+      let State::MetaObject(of) = self.slots[meta_object as usize].state else {
         continue;
-      }
-      let FlatRun { start, len } = self.meta[meta_object as usize].merged;
-      if len == 1 {
-        let field = holder.load(self.merged[start as usize], TOKEN);
-        if let Some(set) = H::project_opt(field, |field| field.selection_set(), TOKEN) {
-          let _ = self.expand_set(holder, schema, ctx, meta_object, set);
-        } else {
-          self.settle_pending(meta_object, 0);
-        }
-      } else {
-        self.merge_selection_sets(holder, meta_object);
-        let _ = self.expand(holder, schema, ctx, meta_object);
-      }
+      };
+      // Every meta type is an object, so the field's type is the object's and there is no abstract
+      // type to resolve.
+      let object_type = self.site(meta_object).ty.base_id();
+      self.expand(holder, schema, ctx, meta_object, object_type, of);
       // A refused collection has already failed the object, and restored what it committed.
       if self.slots[meta_object as usize].discarded {
         continue;
       }
       self.slots[meta_object as usize].state = State::Expanded;
       self.answer_fields(holder, ctx, meta_object, &mut pending);
-    }
-  }
-
-  /// Draft §6.4.3's `MergeSelectionSets` over a meta object, into `scratch_sets`, as `complete`
-  /// runs it for any other object.
-  ///
-  /// A list element shares its field's metadata, so an element of `types` collects the
-  /// sub-selections of every `types` selection merged into that response key.
-  fn merge_selection_sets<'r>(&mut self, holder: &'r H, slot: u32)
-  where
-    'h: 'r,
-  {
-    let FlatRun { start, len } = self.meta[slot as usize].merged;
-    self.scratch_sets.clear();
-    for &field in &self.merged[start as usize..(start + len) as usize] {
-      let field = holder.load(field, TOKEN);
-      if let Some(set) = H::project_opt(field, |field| field.selection_set(), TOKEN) {
-        self.scratch_sets.push(H::store(set, TOKEN));
-      }
     }
   }
 
@@ -265,7 +238,7 @@ where
     }
   }
 
-  /// Answers one placeholder: the field of `of` that `slot`'s metadata names.
+  /// Answers one placeholder: the field of `of` that `slot`'s site names.
   ///
   /// Dispatched on the meta-schema's own spelling of the field, which `expand` found in the meta
   /// type's field table — so a field no arm names is one the meta-schema declares and draft §4 does
@@ -278,7 +251,7 @@ where
     'h: 'r,
   {
     let schema = H::get(holder.schema(TOKEN), TOKEN);
-    let field = field_name_bytes(schema, self.meta[slot as usize].field_row);
+    let field = field_name_bytes(schema, self.site(slot).row);
     let answer = match of {
       // `__schema` and `__type` are fields of the query root type, answered as fields of the
       // schema itself; `__Schema` has neither, so the two arms cannot meet a field of its own.
@@ -589,7 +562,7 @@ where
   /// take, rather than a `null` the schema forbids.
   fn settle(&mut self, slot: u32, answer: Answer, pending: &mut Pending) {
     match answer {
-      Answer::Null if self.slots[slot as usize].ty.is_non_null() => {
+      Answer::Null if self.slots[slot as usize].non_null => {
         let (parent, field) = self.owner(slot);
         self.fail(slot, Raw::NullInNonNull(FieldCoordinate { parent, field }));
       }
@@ -623,7 +596,7 @@ where
   ) {
     // Every list field of the meta-schema is declared one, so the item type is there; a meta-schema
     // that said otherwise would be answered with the `null` that invents nothing.
-    let Some(item) = self.slots[slot as usize].ty.nullable().list_item() else {
+    let Some(item) = self.site(slot).ty.nullable().list_item() else {
       return self.settle(slot, Answer::Null, pending);
     };
     if !self.admit_list(slot, len) {
@@ -687,7 +660,7 @@ where
   /// refusal (such as `max_response_slots` on a member in an early word) does not spend visits on
   /// trailing words that are never read.
   fn possible_types_list(&mut self, slot: u32, pending: &mut Pending, schema: &Schema, id: TypeId) {
-    let Some(item) = self.slots[slot as usize].ty.nullable().list_item() else {
+    let Some(item) = self.site(slot).ty.nullable().list_item() else {
       return self.settle(slot, Answer::Null, pending);
     };
     let Some(words) = schema.possible_objects(id) else {
@@ -881,7 +854,7 @@ where
       // crate builds does. Without one there was no value to refuse, so the position is answered
       // as a field with no argument would be — `null`, or step 1's error where null is not allowed
       // — rather than left a placeholder.
-      if self.slots[slot as usize].ty.is_non_null() {
+      if self.slots[slot as usize].non_null {
         let (parent, field) = self.owner(slot);
         return self.fail(slot, Raw::NullInNonNull(FieldCoordinate { parent, field }));
       }
@@ -890,7 +863,7 @@ where
     };
     let arg_name = argument.name();
     let raw = Raw::ArgumentCoercion(ArgumentRef {
-      field: self.meta[slot as usize].field_row,
+      field: self.site(slot).row,
       argument: arg_name,
       ty: argument.ty(),
     });
@@ -921,7 +894,7 @@ where
     'h: 'r,
   {
     let schema = H::get(holder.schema(TOKEN), TOKEN);
-    let definition = schema.field_at(self.meta[slot as usize].field_row)?;
+    let definition = schema.field_at(self.site(slot).row)?;
     schema.inputs(definition.args()).first()
   }
 
