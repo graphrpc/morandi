@@ -31,9 +31,11 @@
 //! `criterion`'s output.
 //!
 //! So the schema and validate families below are the subject and the parse family is the control,
-//! in the sense `ci/perf/compare.py` reads them: `parse_type_system` and `schema_real` prepare the
-//! *same* fixtures and differ only in whether [`Schema::build`] is inside the measured region, so
-//! a delta on both is a parser or lexer change and a delta on one is the builder's.
+//! in the sense `ci/perf/compare.py` reads them: `parse_type_system` and `schema_real` read the
+//! same subgraph corpus (with `schema_real` prepending [`SUBGRAPH_PRELUDE`] and substituting two
+//! schemas whose enums repeat a value so every `Schema::build` accepts) and differ in whether
+//! [`Schema::build`] is inside the measured region, so a delta on both is a parser or lexer change
+//! and a delta on one is the builder's.
 //!
 //! The lex and graphqlx families are subjects with no control. A lex row is one dialect's
 //! syntactic lexer and nothing else. The graphqlx rows are GraphQLx's syntactic parser over the
@@ -327,8 +329,8 @@ const REAL_SCHEMAS: &[(&str, &str)] = &[
   ),
 ];
 
-/// Eight schemas `analyze_graphql` analyzes, each beside [`SUBGRAPH_PRELUDE`], ordered as
-/// [`REAL_SCHEMAS`] is and for its reason.
+/// Eight schemas `schema_real` and `analyze_graphql` build, each beside [`SUBGRAPH_PRELUDE`],
+/// ordered as [`REAL_SCHEMAS`] is and for its reason.
 ///
 /// Six are [`REAL_SCHEMAS`]' own, in their places there. `axelar` and `cbridge` cannot be accepted:
 /// each writes a value of its `enum Network` twice. A schema of the same origin and of about the
@@ -492,15 +494,33 @@ fn schema_transitive(n: usize, region: &mut Region<'_>) {
   });
 }
 
-/// The first `n` of [`REAL_SCHEMAS`], built and **retained**, so the peak is what holding `n`
-/// schemas costs rather than what building the largest one costs.
+/// The first `n` of [`ANALYZE_SCHEMAS`], each beside [`SUBGRAPH_PRELUDE`], built and **retained**,
+/// so the peak is what holding `n` accepted schemas costs rather than what building the largest
+/// one costs.
 ///
 /// Retention is what makes this a law and not a maximum: without it the peak would be the biggest
-/// single build and the ratio would be ~1, which says nothing about `n`.
+/// single build and the ratio would be ~1, which says nothing about `n`. Each schema is built once
+/// outside the measured region so the row exercises the accepting path rather than refusals.
 fn schema_real(n: usize, region: &mut Region<'_>) {
-  let documents: Vec<_> = REAL_SCHEMAS[..n]
+  let sources: Vec<String> = ANALYZE_SCHEMAS[..n]
     .iter()
-    .map(|(_, sdl)| parse_sdl(sdl))
+    .map(|(_, sdl)| {
+      let mut full = String::with_capacity(SUBGRAPH_PRELUDE.len() + sdl.len());
+      full.push_str(SUBGRAPH_PRELUDE);
+      full.push_str(sdl);
+      full
+    })
+    .collect();
+  let documents: Vec<_> = ANALYZE_SCHEMAS[..n]
+    .iter()
+    .zip(&sources)
+    .map(|(&(name, _), sdl)| {
+      let document = parse_sdl(sdl);
+      Schema::build(&document).unwrap_or_else(|errors| {
+        panic!("the perf corpus schema `{name}` does not build: {errors:#?}");
+      });
+      document
+    })
     .collect();
   region(&mut || {
     let mut built = Vec::with_capacity(n);
@@ -600,8 +620,8 @@ fn validate_merge(n: usize, region: &mut Region<'_>) {
 
 /// The first `n` of [`REAL_SCHEMAS`], parsed and retained, and **not** built.
 ///
-/// The deliberate twin of `schema_real`: same fixtures, same `n`, same retention, and the only
-/// difference is whether `Schema::build` is inside the region. The pair is what tells a builder
+/// The control for `schema_real`: same subgraph corpus, same `n`, same retention, without
+/// [`SUBGRAPH_PRELUDE`] or `Schema::build` inside the region. The pair is what tells a builder
 /// regression from a parser one without anybody having to guess.
 fn parse_type_system(n: usize, region: &mut Region<'_>) {
   let sources: Vec<&str> = REAL_SCHEMAS[..n].iter().map(|(_, sdl)| *sdl).collect();
