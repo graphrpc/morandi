@@ -23,6 +23,7 @@ use crate::{
 
 /// Set of already-reported unresolved `(source_id, span)` keys shared across stages and hooks.
 pub(crate) type UnresolvedSet = BTreeSet<(u32, Option<(usize, usize)>)>;
+type DuplicateFieldKey = (u32, Option<(usize, usize)>, MemberId);
 
 /// A refusal that was reported: its place and its text.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -45,7 +46,7 @@ pub(crate) struct Reports {
   /// Duplicate-field refusals already reported, keyed without formatted text by
   /// `(second source, second span, field)` so shared constant references deduplicate before any
   /// diagnostic string is allocated.
-  duplicate_fields: RefCell<BTreeSet<(u32, Option<(usize, usize)>, MemberId)>>,
+  duplicate_fields: RefCell<BTreeSet<DuplicateFieldKey>>,
   /// The first thing an emitted definition needs that is missing: where, and what.
   lost: Cell<Option<(Location, &'static str)>>,
   /// Whether a hook of the layout owner is running.

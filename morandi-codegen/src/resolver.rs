@@ -467,7 +467,6 @@ impl Plugin for Resolvers {
 
 /// A build of the schema in the directory `dir`, in files of GraphQL or GraphQLx, where a schema writes
 /// `@resolve` and `@rust` by these names.
-#[must_use]
 pub fn graphql(dir: impl Into<PathBuf>) -> Build {
   Build {
     dir: dir.into(),

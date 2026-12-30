@@ -52,7 +52,7 @@ impl<'l, P> Level<'l, P> {
     self.0.iter().copied()
   }
 
-  fn from_addr(self) -> NonZeroUsize {
+  fn base(self) -> NonZeroUsize {
     // Every `Level<'l, P>` borrows `&'l [&'l P]`, whose elements are non-zero-sized references
     // `&'l P` even when `P` is a zero-sized type. While a call keeps its non-empty `parents`
     // buffer alive, no other live slice can share this base address.
@@ -63,7 +63,7 @@ impl<'l, P> Level<'l, P> {
   pub fn map<T>(self, mut answer: impl FnMut(&'l P) -> T) -> Each<T> {
     Each {
       answers: self.iter().map(|parent| Ok(answer(parent))).collect(),
-      from: Some(self.from_addr()),
+      from: Some(self.base()),
     }
   }
 
@@ -75,7 +75,7 @@ impl<'l, P> Level<'l, P> {
     let answer = |parent| answer(parent).map_err(Into::into);
     Each {
       answers: self.iter().map(answer).collect(),
-      from: Some(self.from_addr()),
+      from: Some(self.base()),
     }
   }
 }

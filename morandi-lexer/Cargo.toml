@@ -67,7 +67,7 @@ packvec_0_3 = ["dep:packvec_0_3", "tokora/packvec_0_3"]
 
 [dependencies]
 derive_more.workspace = true
-paste = "1"
+paste.workspace = true
 thiserror.workspace = true
 tokora.workspace = true
 

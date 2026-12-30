@@ -141,7 +141,7 @@ test-support = []
 # takes its `AsciiChar`, and GraphQLx reads a number's sign through that trait.
 ascii = { version = "1", default-features = false }
 derive_more.workspace = true
-paste = "1"
+paste.workspace = true
 tokora.workspace = true
 
 morandi-lexer.workspace = true

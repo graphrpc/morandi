@@ -104,7 +104,7 @@ pub(super) struct Work {
 #[derive(Clone, Copy)]
 enum Applied<'a> {
   /// The directive is not applied.
-  NotApplied,
+  Absent,
   /// The directive is applied without the argument.
   Omitted,
   /// The argument's value is a string.
@@ -323,7 +323,7 @@ impl<'l, 'a> Writer<'l, 'a> {
   ) -> Applied<'a> {
     let model = self.lowered.model;
     let Some(one) = self.application(applications, directive) else {
-      return Applied::NotApplied;
+      return Applied::Absent;
     };
     let Some(given) = one
       .arguments()
@@ -361,7 +361,7 @@ impl<'l, 'a> Writer<'l, 'a> {
     let model = self.lowered.model;
     let url = match self.applied(of.applications(), model.builtins().specified_by(), "url") {
       Applied::String(url) => Some(url),
-      Applied::NotApplied | Applied::Omitted | Applied::Other(_) => None,
+      Applied::Absent | Applied::Omitted | Applied::Other(_) => None,
     };
     self.specified_by.insert(def, url);
     url
@@ -961,7 +961,7 @@ impl<'l, 'a> Writer<'l, 'a> {
         model.builtins().deprecated(),
         "reason",
       ) {
-        Applied::NotApplied => Deprecation::None,
+        Applied::Absent => Deprecation::None,
         Applied::Omitted => Deprecation::Default,
         Applied::String(reason) => Deprecation::Reason(reason),
         Applied::Other(at) => {
