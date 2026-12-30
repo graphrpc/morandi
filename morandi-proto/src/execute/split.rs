@@ -9,22 +9,27 @@
 use std::vec::Vec;
 
 use morandi_compiler::schema::{RootOperation, Sym, TypeId, builtin};
-use morandi_parser::graphql::ast::{Field, SelectionSet};
 use tokora::SimpleSpan;
 
 use crate::{
   Argument, Extensions, Limits, Values,
   collect::{Fragments, Interner, Scratch, Visits},
   error::Row,
-  hold::{Borrowed, Hold, Store, TOKEN},
+  hold::{Borrowed, Hold, TOKEN},
   response::{DetachedSlot, NONE, Slot},
 };
 
-use super::{Entry, Meta, Phase};
+use super::{Entry, Phase, plan::Plan};
 
 /// Draft §6's executor, for a query, a mutation or a subscription.
 ///
 /// See [the crate root](crate) for the shape, why it has that shape, and a worked example.
+///
+/// # The document's bytes do not change
+///
+/// The executor asks the source `S` for the bytes of a name where it needs them, and what it has read
+/// for one object it does not read again for the next. Where the bytes change while an executor over
+/// them lives, its answer is not specified. It is never undefined behaviour.
 ///
 /// # What every public `&mut self` method owes, on two axes
 ///
@@ -136,7 +141,7 @@ where
   /// `collect::Fragments::build` for the retry this keeps out.
   pub(super) fragments: Fragments<'h, S, H::Store>,
   pub(super) limits: Limits,
-  /// `__typename`'s symbol in this schema, resolved once so that `expand` recognises the
+  /// `__typename`'s symbol in this schema, resolved once so that `collect_site` recognises the
   /// meta-field with an integer comparison rather than a name lookup per collected group.
   ///
   /// `None` means the schema never interned the name, which
@@ -147,8 +152,8 @@ where
   /// `__schema`'s and `__type`'s symbols, resolved once for the reason `typename` is, and `None`
   /// under the same terms.
   ///
-  /// `expand` compares a group against these before it asks whether the object is the query root
-  /// type, so two integer comparisons are all an ordinary field pays for them.
+  /// `collect_site` compares a group against these before it asks whether the object is the query
+  /// root type, so two integer comparisons are all an ordinary field pays for them.
   pub(super) schema_field: Option<Sym>,
   pub(super) type_field: Option<Sym>,
   /// The schema's query root type, resolved once so `introspect` and `answers_at_root` test an
@@ -161,8 +166,8 @@ where
   /// The greatest [`Slot::depth`] any position in `slots` carries.
   ///
   /// A high-water mark and not a scan, for the reason [`Slot::depth`] is a field and not a walk:
-  /// the only two places a position is created both know its depth as they write it, so keeping the
-  /// maximum costs one comparison and reading it costs nothing. It is what
+  /// every place that creates a position knows its depth as it writes it, so keeping the maximum
+  /// costs one comparison and reading it costs nothing. It is what
   /// [`Response::depth`](super::Response::depth) answers, and what lets a serialiser size a
   /// per-level structure — one frame per open container — before it descends.
   ///
@@ -174,16 +179,27 @@ where
   /// turn by [`Limits::max_response_slots`] like the slab it is a fact about. `Response::depth`
   /// says the same thing to a caller.
   pub(super) max_depth: u32,
-  /// Positions this operation has truncated away through [`restore`](Self::restore).
+  /// Positions this operation has truncated away through [`restore`](Self::restore), and fields that
+  /// were collected for positions which a refusal kept from being made.
   ///
   /// Never lowered while an operation runs and cleared by [`reset`](Self::reset). Once this passes
   /// [`Limits::max_response_slots`], further list completions and object expansions are refused on
   /// entry with `ResponseSlots`, keeping total positions built within about three times the
   /// ceiling.
   pub(super) given_back: u64,
-  pub(super) meta: Vec<Meta<'h, S, H::Store>>,
-  pub(super) merged: Vec<<H::Store as Store<'h>>::Stored<Field<S>>>,
+  /// What this execution has collected, which each object of a site and type is made from.
+  pub(super) plan: Plan<'h, S, H::Store>,
+  /// Draft §7.1.2's `locations`, as runs: one for the merged fields of each site, and one for each
+  /// error that points at something narrower.
   pub(super) locations: Vec<SimpleSpan>,
+  /// What is spent of [`Limits::max_response_metadata`]: for each field of each object two entries
+  /// for every field of the document that merged into it, which are that field and its span, and one
+  /// for each span that an error has of its own.
+  ///
+  /// Counted, where the other ceilings read the length of a table: the objects of one site and type
+  /// have one run between them for a field, and each is charged for it. An element of a list is
+  /// charged nothing, and has its list's site.
+  pub(super) metadata: u64,
   pub(super) interner: Interner,
   /// Definitions the draft §6.1 operation lookup has read, over the executor's whole life.
   ///
@@ -318,7 +334,6 @@ where
 
   /// Everything one draft §6.3 collection reuses from the last. See `collect::Scratch`.
   pub(super) scratch: Scratch<'h, S, H::Store>,
-  pub(super) scratch_sets: Vec<<H::Store as Store<'h>>::Stored<SelectionSet<S>>>,
   /// What is left of [`Limits::max_selection_visits`] for this operation.
   pub(super) visits: Visits,
   /// Draft §6.4.1's surviving arguments, for the one request `poll_resolve` is offering.
@@ -391,9 +406,9 @@ where
         detached_slots: Vec::new(),
         max_depth: 0,
         given_back: 0,
-        meta: Vec::new(),
-        merged: Vec::new(),
+        plan: Plan::new(),
         locations: Vec::new(),
+        metadata: 0,
         interner: Interner::new(limits.max_interned_bytes.get()),
         #[cfg(test)]
         operation_definitions_walked: 0,
@@ -415,7 +430,6 @@ where
         started: false,
         delivered: false,
         scratch: Scratch::default(),
-        scratch_sets: Vec::new(),
         visits: Visits::new(limits.max_selection_visits.get()),
         scratch_args: Vec::new(),
         arg_prefix: Vec::new(),

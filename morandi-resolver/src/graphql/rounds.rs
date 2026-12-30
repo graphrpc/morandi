@@ -23,6 +23,9 @@ use crate::{
   table::{Asked, Done, Opened, Read, report},
 };
 
+#[cfg(test)]
+mod tests;
+
 /// What a driver holds for one operation beside its session: it answers what can be answered at
 /// once, gathers the rest by level, and knows who waits for each call.
 ///
@@ -407,14 +410,21 @@ struct Positions<K: Kind> {
   /// Which levels may still be joined: those of this number. A round that is sent ends it, and so
   /// does a root field of a mutation that is lent.
   round: u64,
-  /// The key of the field that was lent last, for its room: its row in the schema, and where in the
-  /// document each field stands that merged into it. Fields of one key are of one level, and have
-  /// the same arguments.
-  key: Vec<usize>,
-  /// Where in `known` the position of each key is.
-  index: HashMap<Box<[usize]>, usize>,
+  /// The execution that gave the numbers of `by_site`. Each event of a subscription is another one.
+  epoch: u64,
+  /// Where in `known` the position of a field is, by the field's number in this execution, or
+  /// [`NOT_LENT`]. The parents that a list has of one type have one number for a field, and each of
+  /// them costs one look here.
+  by_site: Vec<u32>,
+  /// Where in `known` the position of a field is, by its key: its row in the schema, and where in
+  /// the document each field stands that merged into it. Fields of one key are of one level, and
+  /// have the same arguments, though they can have several numbers.
+  index: HashMap<Box<[usize]>, u32>,
   known: Vec<Position<K>>,
 }
+
+/// Where the position of a field is that was not lent yet: nowhere.
+const NOT_LENT: u32 = u32::MAX;
 
 struct Position<K: Kind> {
   /// What was written for its arguments, or why that cannot be read.
@@ -445,7 +455,8 @@ impl<K: Kind> Default for Positions<K> {
   fn default() -> Self {
     Self {
       round: 0,
-      key: Vec::new(),
+      epoch: 0,
+      by_site: Vec::new(),
       index: HashMap::new(),
       known: Vec::new(),
     }
@@ -464,30 +475,56 @@ impl<K: Kind> Positions<K> {
     S: AsRef<[u8]> + 'static,
     R: Resolver,
   {
-    self.key.clear();
-    // Both are only compared. A field of the document stands where it is as long as its operation.
-    self.key.push(field.row().get() as usize);
-    let merged = field.merged();
-    let places = merged.iter().map(|field| ptr::from_ref(&*field).addr());
-    self.key.extend(places);
-    let at = match self.index.get(&*self.key) {
-      Some(&at) => at,
-      None => {
-        let written = match field.arguments() {
-          written if written.is_empty() => Ok(program.none.clone()),
-          written => arguments(&program.table.schema, written, variables),
-        };
-        let at = self.known.len();
-        self.index.insert(self.key.as_slice().into(), at);
-        self.known.push(Position {
-          written,
-          read: Kept(Read::Not),
-          level: None,
-        });
-        at
+    let epoch = field.id().epoch();
+    if self.epoch != epoch {
+      self.epoch = epoch;
+      self.by_site.clear();
+    }
+    let site = field.site().get() as usize;
+    let mut at = self.by_site.get(site).copied().unwrap_or(NOT_LENT);
+    if at == NOT_LENT {
+      at = self.join(program, variables, field);
+      if site >= self.by_site.len() {
+        self.by_site.resize(site.saturating_add(1), NOT_LENT);
       }
+      if let Some(place) = self.by_site.get_mut(site) {
+        *place = at;
+      }
+    }
+    self.known.get_mut(at as usize).ok_or_else(Failure::unknown)
+  }
+
+  /// Where in `known` the position of `field` is, by its key. It is made where the key is new.
+  fn join<S, R>(
+    &mut self,
+    program: &Parts<R, K>,
+    variables: &Coerced<Datum<K>>,
+    field: &FieldRequest<'_, 'static, S, Datum<K>, Owned<S>>,
+  ) -> u32
+  where
+    S: AsRef<[u8]> + 'static,
+    R: Resolver,
+  {
+    let merged = field.merged();
+    let mut key = Vec::with_capacity(merged.len().saturating_add(1));
+    // Both are only compared. A field of the document stands where it is as long as its operation.
+    key.push(field.row().get() as usize);
+    key.extend(merged.iter().map(|field| ptr::from_ref(&*field).addr()));
+    if let Some(&at) = self.index.get(&*key) {
+      return at;
+    }
+    let written = match field.arguments() {
+      written if written.is_empty() => Ok(program.none.clone()),
+      written => arguments(&program.table.schema, written, variables),
     };
-    self.known.get_mut(at).ok_or_else(Failure::unknown)
+    let at = u32::try_from(self.known.len()).unwrap_or(NOT_LENT);
+    self.index.insert(key.into_boxed_slice(), at);
+    self.known.push(Position {
+      written,
+      read: Kept(Read::Not),
+      level: None,
+    });
+    at
   }
 }
 

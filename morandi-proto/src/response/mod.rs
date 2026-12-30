@@ -26,8 +26,8 @@
 //!
 //! # Shape is `proto`'s, leaves are the driver's
 //!
-//! A slot is a position: a parent, a key, the [`PackedType`] that position has in the schema, and
-//! a state. Only [`State::Leaf`] and [`State::Object`] hold a `V`, and in both cases the `V` is the
+//! A slot is a position: a parent, a key, the number of the field it was made from, and a state.
+//! Only [`State::Leaf`] and [`State::Object`] hold a `V`, and in both cases the `V` is the
 //! driver's own value, moved in and never inspected except through
 //! [`Values`](super::Values). Nothing in this module knows what an `Int` is.
 //!
@@ -42,13 +42,15 @@
 //! symbol, a text handle, a kind — and it reaches a reader as [`Node::Str`], [`Node::Bool`] or
 //! [`Node::Enum`] for the same reason.
 //!
-//! # Why the type is on the slot
+//! # Why the slot says whether it may be null
 //!
-//! [`Slot::ty`] is the type of the *position*, not of the field — for a list element it is the
-//! element type, for the field itself it is the field's type. Null propagation is then a parent
+//! [`Slot::non_null`] is a fact of the *position*, not of the field — for a list element it is the
+//! element type's, for the field itself it is the field's type's. Null propagation is then a parent
 //! walk that stops at the first position whose type is nullable, which is draft §6.4.4 read
-//! literally, including its list clause: `[String!]` puts `String!` on every element slot, so one
+//! literally, including its list clause: `[String!]` makes every element slot non-null, so one
 //! null element propagates to the list, and `[String]` does not.
+//!
+//! The rest of the type is the field's, which [`Slot::site`] finds.
 //!
 //! # Every link points up, and draft §7.1.2 reads down
 //!
@@ -59,12 +61,14 @@
 //! module does about that, why the answer is three entries on it rather than one, and why its two
 //! formatters are none of the three.
 
-use core::fmt;
+use core::{fmt, ops::Range};
 
 use std::collections::TryReserveError;
 
 use derive_more::{IsVariant, TryUnwrap, Unwrap};
 use morandi_compiler::schema::{DirectiveLocation, PackedType, Schema, Sym, Text, TypeId, TypeKind};
+
+use super::FieldSite;
 
 #[cfg(all(test, feature = "std"))]
 mod tests;
@@ -73,7 +77,8 @@ mod tests;
 pub(super) const NONE: u32 = u32::MAX;
 
 /// A run of `len` entries of one of the executor's flat tables, starting at `start`: a name's bytes
-/// in the interner's arena, or one response key's group in the `merged` and `locations` vectors.
+/// in the interner's arena, one site's group in the plan's `merged`, spans in `locations`, or the
+/// sites of one collected selection.
 ///
 /// A start and a length, never an end, so the run is `table[start..start + len]`.
 #[derive(Debug, Clone, Copy)]
@@ -82,6 +87,14 @@ pub(super) struct FlatRun {
   pub(super) start: u32,
   /// How many entries it holds.
   pub(super) len: u32,
+}
+
+impl FlatRun {
+  /// Returns what the run is of its table, to index it with.
+  #[inline]
+  pub(super) const fn range(self) -> Range<usize> {
+    self.start as usize..(self.start + self.len) as usize
+  }
 }
 
 /// Minimal path metadata retained when a rolled-back subtree had already raised field errors.
@@ -122,9 +135,17 @@ pub(super) struct Slot<V> {
   pub(super) first_child: u32,
   pub(super) last_child: u32,
   pub(super) key: Key,
-  /// The type of this position, which is what draft §6.4.4's walk reads.
-  pub(super) ty: PackedType,
+  /// The field that this position was made from, and for an element of a list the one that the list
+  /// was: draft §6.4.3's list clause completes an element with its list's field.
+  ///
+  /// It is all that a position keeps of the document and of the schema. What an error at it says of
+  /// its field, and what a request for it lends, is read from the executor's plan by this number.
+  pub(super) site: FieldSite,
   pub(super) state: State<V>,
+  /// Whether the type of this position is non-null, which is what draft §6.4.4's walk reads.
+  ///
+  /// An element's is its own and not its list's, so it cannot be read by `site`.
+  pub(super) non_null: bool,
   /// Set when draft §6.4.4 nulled this slot or an ancestor: the position is no longer part of the
   /// response, any request outstanding under it is abandoned, and it holds no driver value.
   ///
@@ -146,7 +167,8 @@ impl<V> Slot<V> {
     parent: u32,
     depth: u32,
     key: Key,
-    ty: PackedType,
+    site: FieldSite,
+    non_null: bool,
     state: State<V>,
   ) -> Self {
     Self {
@@ -156,8 +178,9 @@ impl<V> Slot<V> {
       first_child: NONE,
       last_child: NONE,
       key,
-      ty,
+      site,
       state,
+      non_null,
       discarded: false,
       next_ready: NONE,
     }
@@ -199,9 +222,25 @@ pub(super) enum State<V> {
   /// transition is the release: there is no separate call to forget.
   Expanded,
   /// An object whose value is still readable, because a child of it has yet to be offered.
-  Object(PendingObject<V>),
+  Object {
+    /// The value the driver resolved, handed back as the parent value of every child request.
+    value: V,
+    /// How many future reads of `value` remain: children that `place` put on the ready chain and
+    /// that have not yet departed from Ready.
+    ///
+    /// The count is *inside* the variant on purpose. A slot holding no object pays nothing for it,
+    /// and — the property that matters more — a stale count is unrepresentable, because `discard`
+    /// and `reset` overwrite the whole state and the number dies with the value it was counting
+    /// reads of. A parallel table would have to be kept in step with two paths that already forget
+    /// things for a living.
+    ///
+    /// Its *meaning* is "outstanding future reads", and that is what a later phase extends. Phase 6
+    /// making list completion resumable adds registered-but-uncreated readers to the meaning; it
+    /// does not redefine it. Carry the meaning, not the formula.
+    pending: u32,
+  },
   /// A field under one of draft §4's meta-fields, collected and not yet answered: the field of
-  /// `entity` the slot's metadata names — or, for `__schema` and `__type` on the query root type,
+  /// `entity` the slot's site names — or, for `__schema` and `__type` on the query root type,
   /// the field of the schema itself.
   ///
   /// Never on the ready chain, and never seen by `poll_resolve` or `poll_response`: the walk
@@ -218,34 +257,12 @@ pub(super) enum State<V> {
   MetaLeaf(MetaLeaf),
 }
 
-/// [`State::Object`]'s payload: an object's value, and how many reads of it are still to come.
-#[derive(Debug)]
-pub(super) struct PendingObject<V> {
-  /// The value the driver resolved, handed back as the parent value of every child request.
-  pub(super) value: V,
-  /// How many future reads of `value` remain: children enqueued by `expand` and not yet departed
-  /// from Ready.
-  ///
-  /// The count is *inside* the variant's payload on purpose. A slot holding no object pays nothing
-  /// for it, and — the property that matters more — a stale count is unrepresentable, because
-  /// `discard` and `reset` overwrite the whole state and the number dies with the value it was
-  /// counting reads of. A parallel table would have to be kept in step with two paths that already
-  /// forget things for a living.
-  ///
-  /// Its *meaning* is "outstanding future reads", and that is what a later phase extends. Phase 6
-  /// making list completion resumable adds registered-but-uncreated readers to the meaning; it
-  /// does not redefine it. Carry the meaning, not the formula.
-  pub(super) pending: u32,
-  /// The concrete object type, after `ResolveAbstractType` where the position was abstract.
-  pub(super) ty: TypeId,
-}
-
 /// The entity of the schema a draft §4 meta object stands for.
 ///
 /// Indices rather than borrows, for the reason [`Slot`] holds no lifetime: a field is its owner and
 /// its position in that owner's group, an input value and a directive are rows of the schema's own
-/// tables, and an enum value is its owner and its position. Twelve bytes with the discriminant,
-/// which is the [`Object`](State::Object) variant's own payload — see the size assertions below.
+/// tables, and an enum value is its owner and its position. Twelve bytes with the discriminant —
+/// see the size assertions below.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Entity {
   /// `__Schema`.
@@ -348,58 +365,33 @@ pub(super) enum MetaLeaf {
   Location(DirectiveLocation),
 }
 
-/// What the read counter costs, measured rather than derived.
+/// What a position costs, read off the compiler rather than derived.
 ///
-/// The design this implements predicted that `pending` would pack beside the type id for an
-/// eight-aligned driver value and cost nothing, growing the state only in the four-aligned case.
-/// **Half of that is wrong, and measuring is how it was caught.** On this target and toolchain:
-///
-/// | `V` | `State<V>` before | after | `Slot<V>` before | after |
-/// |---|---|---|---|---|
-/// | `u64` (align 8) | 16 | **24** | 64 | **72** |
-/// | `u32` (align 4) | 12 | **16** | 56 | **60** |
-///
-/// The four-aligned prediction held; the eight-aligned one did not, because the spare four bytes
-/// the counter was expected to occupy were already carrying the discriminant. So the real cost is
-/// eight bytes per slot for an eight-aligned value, not zero — about a ninth of a `Slot`, against a
-/// defect that pinned one driver handle per object for the whole response. Worth it, but worth it
-/// on the measured number rather than the hoped one.
+/// | `V` | `State<V>` | `Slot<V>` |
+/// |---|---|---|
+/// | `u64` (align 8) | 16 | 56 |
+/// | `u32` (align 4) | 16 | 56 |
 ///
 /// Bounds rather than equalities, deliberately. `repr(Rust)` layout is unspecified, so a future
 /// compiler is entitled to pack this better and a `==` would fail a green tree for an improvement.
-/// A `<=` still fails the thing worth failing: a field added here that grows the slot again.
+/// A `<=` still fails the thing worth failing: a field added here that grows the slot, of which the
+/// default ceiling admits 2²⁰.
 ///
-/// # And what [`Slot::depth`] cost, measured the same way and the other way round
+/// # What keeps the state small
 ///
-/// The `pending` row above is the eight-aligned case paying and the four-aligned case being
-/// cheap. `depth` is the inverse, and again the measurement is the only thing that says so:
-///
-/// | `V` | `Slot<V>` without `depth` | with |
-/// |---|---|---|
-/// | `u64` (align 8) | 72 | **72** |
-/// | `u32` (align 4) | 60 | **64** |
-///
-/// Free for an eight-aligned driver value, because `State<u64>`'s alignment already rounds the
-/// slot up and left seven spare bytes at the end that nothing was using; four bytes per slot for a
-/// four-aligned one, where there was no such tail. So at the default 2²⁰-slot ceiling the field
-/// costs between nothing and 4 MiB, depending on the driver's value — against a scratch buffer
-/// that reached 16 MiB and briefly held two of them, which is what the field is here to make
-/// unnecessary. Neither number was predicted; both were read off the compiler.
-///
-/// # And what draft §4's three variants cost, which is designed to be nothing
-///
-/// [`State::MetaField`] and [`State::MetaObject`] carry an [`Entity`] and [`State::MetaLeaf`] a
-/// [`MetaLeaf`], twelve four-aligned bytes each — the [`Object`](State::Object) variant's payload
-/// for a four-aligned `V`, and less than it for an eight-aligned one. That is why a type reference
-/// is a [`TypeRef`] rather than a [`PackedType`], and why a `__TypeKind` or a `__DirectiveLocation`
-/// is held as its one-byte discriminant and spelled at [`node`] time rather than stored as a
-/// `&'static str`: either would have grown every slot of every response, introspection or not. The
-/// four bounds below are unchanged, and they are the gate on it.
+/// - An [`Object`](State::Object) holds its value and one counter, and holds them itself: a struct
+///   around the two would keep its padding from the tag, and an eight-aligned value would cost eight
+///   bytes more. Its type is not there, because nothing asks for it once its fields are made.
+/// - [`State::MetaField`] and [`State::MetaObject`] carry an [`Entity`] and [`State::MetaLeaf`] a
+///   [`MetaLeaf`], twelve four-aligned bytes each. That is why a type reference is a [`TypeRef`]
+///   rather than a [`PackedType`], and why a `__TypeKind` or a `__DirectiveLocation` is held as its
+///   one-byte discriminant and spelled at [`node`] time rather than stored as a `&'static str`:
+///   either would have grown every slot of every response, introspection or not.
 const _: () = {
-  assert!(core::mem::size_of::<State<u64>>() <= 24);
-  assert!(core::mem::size_of::<Slot<u64>>() <= 72);
+  assert!(core::mem::size_of::<State<u64>>() <= 16);
+  assert!(core::mem::size_of::<Slot<u64>>() <= 56);
   assert!(core::mem::size_of::<State<u32>>() <= 16);
-  assert!(core::mem::size_of::<Slot<u32>>() <= 64);
+  assert!(core::mem::size_of::<Slot<u32>>() <= 56);
 };
 
 /// A slot's key in its parent.
@@ -1287,7 +1279,7 @@ pub(super) fn node<'r, V>(
     // Every object state renders the same way, because rendering never read the value or the
     // resolved type — only `first_child`. `Expanded` is that fact made into a state, and a meta
     // object is in it by the time any call returns.
-    State::Object(_) | State::Expanded | State::MetaObject(_) => Node::Object(Children {
+    State::Object { .. } | State::Expanded | State::MetaObject(_) => Node::Object(Children {
       schema,
       slots,
       names,

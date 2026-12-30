@@ -61,6 +61,7 @@ use morandi_parser::graphql::ast::{Field, InputValue, SelectionSet};
 #[cfg(target_has_atomic = "ptr")]
 use super::hold::{Owned, OwnedRef, Ptr, Raw, StoredPtr, TOKEN};
 use super::{
+  FieldSite,
   hold::{Borrowed, Hold, Ref, Store, Token},
   response::{FlatRun, Path, PathNode, Slot},
 };
@@ -744,6 +745,7 @@ where
   names: &'r str,
   name_spans: &'r [FlatRun],
   slot: u32,
+  site: FieldSite,
   merged: &'r [<H::Store as Store<'h>>::Stored<Field<S>>],
   row: FieldRow,
   parent_type: TypeId,
@@ -768,6 +770,7 @@ where
     names: &'r str,
     name_spans: &'r [FlatRun],
     slot: u32,
+    site: FieldSite,
     merged: &'r [<H::Store as Store<'h>>::Stored<Field<S>>],
     row: FieldRow,
     parent_type: TypeId,
@@ -784,6 +787,7 @@ where
       names,
       name_spans,
       slot,
+      site,
       merged,
       row,
       parent_type,
@@ -816,6 +820,15 @@ where
   #[inline]
   pub const fn row(&self) -> FieldRow {
     self.row
+  }
+
+  /// Returns the number of the field that this asks for.
+  ///
+  /// It is not the position's: the objects that a list has of one type are asked for a field under
+  /// one number. See [`FieldSite`] for what a number says, and for how long.
+  #[inline]
+  pub const fn site(&self) -> FieldSite {
+    self.site
   }
 
   /// Returns the object type the field was selected on.
