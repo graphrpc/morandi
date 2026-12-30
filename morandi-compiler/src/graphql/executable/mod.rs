@@ -461,7 +461,7 @@ use super::{
   Budget, Diagnostic, Rule, RuleSet, Scratch, Sink,
   diagnostic::Context,
   schema::{
-    DirectiveLocation, MAX_WRAPPERS, PackedType, Range32, RootOperation, Schema, Sym, TypeId,
+    DirectiveLocation, MAX_WRAPPERS, PackedType, Range32, RootOperation, Schema, TypeId,
     is_reserved,
   },
   scratch::{
@@ -717,7 +717,6 @@ where
     sink,
     rules,
     budget: *budget,
-    scalars: Scalars::resolve(schema),
     checks_directives: checks_directives(rules),
     checks_arguments: checks_arguments(rules),
     checks_values: checks_values(rules),
@@ -1234,33 +1233,6 @@ const fn collects_usages(rules: RuleSet) -> bool {
     || rules.contains(Rule::AllVariableUsagesAreAllowed)
 }
 
-/// The five built-in scalar names, resolved against this schema once per run.
-///
-/// Coercion is decided by *name*, not by the built-in flag: a document may spell `scalar String`
-/// out — a printed schema does — and it is still the specification's `String`. Everything else is
-/// a custom scalar, and a custom scalar accepts any literal because only the service knows how to
-/// read it.
-#[derive(Debug, Clone, Copy)]
-struct Scalars {
-  int: Option<Sym>,
-  float: Option<Sym>,
-  string: Option<Sym>,
-  boolean: Option<Sym>,
-  id: Option<Sym>,
-}
-
-impl Scalars {
-  fn resolve(schema: &Schema) -> Self {
-    Self {
-      int: schema.sym(b"Int"),
-      float: schema.sym(b"Float"),
-      string: schema.sym(b"String"),
-      boolean: schema.sym(b"Boolean"),
-      id: schema.sym(b"ID"),
-    }
-  }
-}
-
 /// One validation run.
 struct Validator<'a, 'd, S, K> {
   schema: &'a Schema,
@@ -1269,7 +1241,6 @@ struct Validator<'a, 'd, S, K> {
   sink: &'a mut K,
   rules: RuleSet,
   budget: Budget,
-  scalars: Scalars,
   /// [`checks_directives`] for this run's [`RuleSet`], resolved once.
   checks_directives: bool,
   /// [`checks_arguments`] for this run's [`RuleSet`], resolved once.

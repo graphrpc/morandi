@@ -45,7 +45,7 @@ pub use table::{
   DirectiveDef, FieldDef, FieldRow, InputValueDef, MAX_DIRECTIVE_ARGUMENTS, MAX_FIELD_ARGUMENTS,
   RootOperation, TypeDef, TypeFlags, TypeRef,
 };
-pub use ty::{DefaultKind, MAX_WRAPPERS, PackedType, TypeId, TypeKind};
+pub use ty::{BuiltInScalar, DefaultKind, MAX_WRAPPERS, PackedType, TypeId, TypeKind};
 
 use std::boxed::Box;
 
@@ -76,8 +76,8 @@ pub(crate) const NO_DEFAULT: u32 = u32::MAX;
 /// possible-object bitsets, directive locations as a `u32` mask.
 #[derive(Debug)]
 pub struct Schema {
-  /// Every interned name's bytes, concatenated.
-  pub(crate) strings: Box<[u8]>,
+  /// Every interned name, concatenated.
+  pub(crate) strings: Box<str>,
   /// `Sym` to the range of its bytes in [`Schema::strings`].
   pub(crate) spans: Box<[Range32]>,
   /// Name bytes to `Sym`.
@@ -189,7 +189,7 @@ impl Schema {
   #[inline]
   pub fn name_bytes(&self, sym: Sym) -> &[u8] {
     let range = self.spans[sym.get() as usize];
-    &self.strings[range.start() as usize..range.end() as usize]
+    &self.strings.as_bytes()[range.start() as usize..range.end() as usize]
   }
 
   /// Returns an interned name.
@@ -199,9 +199,8 @@ impl Schema {
   /// As [`Schema::name_bytes`].
   #[inline]
   pub fn name(&self, sym: Sym) -> &str {
-    // The arena is ASCII by construction: the builder rejects anything outside
-    // `/[_A-Za-z][_0-9A-Za-z]*/` before it is interned, so the fallback is unreachable.
-    core::str::from_utf8(self.name_bytes(sym)).unwrap_or("")
+    let range = self.spans[sym.get() as usize];
+    &self.strings[range.start() as usize..range.end() as usize]
   }
 
   /// Resolves source bytes to their symbol, or `None` when the schema never interned that name.
@@ -210,7 +209,7 @@ impl Schema {
   /// type — and it costs one hash and one probe.
   #[inline]
   pub fn sym(&self, bytes: &[u8]) -> Option<Sym> {
-    let strings = &self.strings;
+    let strings = self.strings.as_bytes();
     let spans = &self.spans;
     self.index.get(bytes, |s| {
       let range = spans[s as usize];

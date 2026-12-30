@@ -8,7 +8,7 @@
 use super::{
   location::DirectiveLocations,
   name::{Range32, Sym},
-  ty::{DefaultKind, PackedType, TypeId, TypeKind},
+  ty::{BuiltInScalar, DefaultKind, PackedType, TypeId, TypeKind},
 };
 
 /// Per-type flags that do not deserve a field of their own.
@@ -58,6 +58,7 @@ impl TypeFlags {
 pub struct TypeDef {
   name: Sym,
   kind: TypeKind,
+  scalar: Option<BuiltInScalar>,
   flags: TypeFlags,
   fields: Range32,
   interfaces: Range32,
@@ -77,6 +78,7 @@ impl TypeDef {
   pub const fn new(
     name: Sym,
     kind: TypeKind,
+    scalar: Option<BuiltInScalar>,
     flags: TypeFlags,
     fields: Range32,
     interfaces: Range32,
@@ -88,6 +90,7 @@ impl TypeDef {
     Self {
       name,
       kind,
+      scalar,
       flags,
       fields,
       interfaces,
@@ -108,6 +111,13 @@ impl TypeDef {
   #[inline]
   pub const fn kind(&self) -> TypeKind {
     self.kind
+  }
+
+  /// Returns which of the specification's scalars the type is, or `None` for a custom scalar and
+  /// for every other kind.
+  #[inline]
+  pub const fn scalar(&self) -> Option<BuiltInScalar> {
+    self.scalar
   }
 
   /// Returns the type's flags.

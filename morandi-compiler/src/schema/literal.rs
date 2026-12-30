@@ -41,6 +41,8 @@
 
 use morandi_parser::lexer::{DecimalFloat, NORMALIZED_FLOAT_LEN, normalize_decimal_float};
 
+use super::repr::BuiltInScalar;
+
 /// The eight shapes a GraphQL input literal takes, with the variable arm left out.
 ///
 /// A variable is not a shape a coercion table can rule on — whether it fits is draft 5.8.5's
@@ -99,35 +101,7 @@ pub(crate) struct FloatShape {
   pub(crate) is_finite: bool,
 }
 
-/// One of the five scalars the specification provides.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum BuiltInScalar {
-  /// `Int`.
-  Int,
-  /// `Float`.
-  Float,
-  /// `String`.
-  String,
-  /// `Boolean`.
-  Boolean,
-  /// `ID`.
-  ID,
-}
-
 impl BuiltInScalar {
-  /// Resolves a scalar name, or `None` for a custom scalar.
-  #[inline]
-  pub(crate) fn from_name(name: &[u8]) -> Option<Self> {
-    Some(match name {
-      b"Int" => Self::Int,
-      b"Float" => Self::Float,
-      b"String" => Self::String,
-      b"Boolean" => Self::Boolean,
-      b"ID" => Self::ID,
-      _ => return None,
-    })
-  }
-
   /// Returns whether this scalar accepts a literal of `shape`.
   ///
   /// The two range questions are read off [`LiteralShape`] rather than re-decided from a spelling
@@ -147,7 +121,7 @@ impl BuiltInScalar {
       Self::Boolean => shape == LiteralShape::Boolean,
       // Draft §3.5.5: `ID` accepts any string or integer literal without `Int`'s 32-bit range
       // bound, and refuses floats (including integer-valued spellings such as `4.0` or `1e2`).
-      Self::ID => matches!(shape, LiteralShape::String | LiteralShape::Int(_)),
+      Self::Id => matches!(shape, LiteralShape::String | LiteralShape::Int(_)),
     }
   }
 }
@@ -205,7 +179,7 @@ mod tests {
       (b"Float", Some(BuiltInScalar::Float)),
       (b"String", Some(BuiltInScalar::String)),
       (b"Boolean", Some(BuiltInScalar::Boolean)),
-      (b"ID", Some(BuiltInScalar::ID)),
+      (b"ID", Some(BuiltInScalar::Id)),
       (b"URL", None),
       (b"int", None),
       (b"", None),
@@ -218,8 +192,8 @@ mod tests {
   fn coercion_follows_the_specification() {
     // The two widenings the specification grants, and nothing else.
     assert!(BuiltInScalar::Float.accepts(int(b"1")));
-    assert!(BuiltInScalar::ID.accepts(int(b"4")));
-    assert!(BuiltInScalar::ID.accepts(LiteralShape::String));
+    assert!(BuiltInScalar::Id.accepts(int(b"4")));
+    assert!(BuiltInScalar::Id.accepts(LiteralShape::String));
     assert!(!BuiltInScalar::Int.accepts(float(b"1.0")));
     assert!(!BuiltInScalar::String.accepts(int(b"4")));
     assert!(!BuiltInScalar::Boolean.accepts(int(b"1")));
@@ -231,7 +205,7 @@ mod tests {
       BuiltInScalar::Float,
       BuiltInScalar::String,
       BuiltInScalar::Boolean,
-      BuiltInScalar::ID,
+      BuiltInScalar::Id,
     ] {
       for shape in [LiteralShape::List, LiteralShape::Object, LiteralShape::Enum] {
         assert!(!scalar.accepts(shape), "{scalar:?} took {shape:?}");
@@ -255,18 +229,18 @@ mod tests {
 
     // Draft §3.5.5: `ID` accepts any integer literal without `Int`'s 32-bit bound, as well as any
     // string literal, and refuses floats (including integer-valued ones like `4.0` and `1e2`).
-    assert!(BuiltInScalar::ID.accepts(int(b"0")));
-    assert!(BuiltInScalar::ID.accepts(int(b"-0")));
-    assert!(BuiltInScalar::ID.accepts(int(b"2147483647")));
-    assert!(BuiltInScalar::ID.accepts(int(b"-2147483648")));
-    assert!(BuiltInScalar::ID.accepts(int(b"2147483648")));
-    assert!(BuiltInScalar::ID.accepts(int(b"-2147483649")));
-    assert!(BuiltInScalar::ID.accepts(int(b"3000000000")));
-    assert!(BuiltInScalar::ID.accepts(int(b"99999999999999")));
-    assert!(!BuiltInScalar::ID.accepts(float(b"4.0")));
-    assert!(!BuiltInScalar::ID.accepts(float(b"1e2")));
-    assert!(!BuiltInScalar::ID.accepts(float(b"1.5")));
-    assert!(BuiltInScalar::ID.accepts(LiteralShape::String));
+    assert!(BuiltInScalar::Id.accepts(int(b"0")));
+    assert!(BuiltInScalar::Id.accepts(int(b"-0")));
+    assert!(BuiltInScalar::Id.accepts(int(b"2147483647")));
+    assert!(BuiltInScalar::Id.accepts(int(b"-2147483648")));
+    assert!(BuiltInScalar::Id.accepts(int(b"2147483648")));
+    assert!(BuiltInScalar::Id.accepts(int(b"-2147483649")));
+    assert!(BuiltInScalar::Id.accepts(int(b"3000000000")));
+    assert!(BuiltInScalar::Id.accepts(int(b"99999999999999")));
+    assert!(!BuiltInScalar::Id.accepts(float(b"4.0")));
+    assert!(!BuiltInScalar::Id.accepts(float(b"1e2")));
+    assert!(!BuiltInScalar::Id.accepts(float(b"1.5")));
+    assert!(BuiltInScalar::Id.accepts(LiteralShape::String));
 
     assert!(is_finite(b"1.0"));
     assert!(is_finite(b"-1.5e3"));
@@ -341,7 +315,7 @@ mod tests {
           "{written}"
         );
         assert!(
-          BuiltInScalar::ID.accepts(int(written.as_bytes())),
+          BuiltInScalar::Id.accepts(int(written.as_bytes())),
           "{written}"
         );
       }

@@ -21,7 +21,7 @@ use super::{
 };
 use crate::graphql::{
   diagnostic::{Context, MemberContext, UsageContext},
-  schema::{DirectiveLocation, PackedType, Range32, Sym, TypeKind},
+  schema::{BuiltInScalar, DirectiveLocation, PackedType, Range32, Sym, TypeKind},
   scratch::{
     BYTES_PER_UNIT, Compared, NONE, ValueFrame, ValueLevel, count_units, probe_cmp, scan_eq,
     set_bit,
@@ -740,7 +740,7 @@ where
         ControlFlow::Continue(self.untyped_descent(value))
       }
       TypeKind::Scalar => {
-        if coerces && !self.scalar_accepts(value, definition.name(), value.value_span())? {
+        if coerces && !self.scalar_accepts(value, definition.scalar(), value.value_span())? {
           self.report_value(value, Context::Expected(expected))?;
         }
         ControlFlow::Continue(self.untyped_descent(value))
@@ -939,70 +939,71 @@ where
   /// # The other copy
   ///
   /// `validator::schema::literal` answers the same question for `Schema::build`, over the
-  /// builder's owned reduction rather than the syntactic AST and against scalar *names* rather
-  /// than the interned `Sym`s compared here — which is why the two exist separately, this being
-  /// the per-request path. They must never disagree, and nothing in the type system makes that so:
-  /// `the_two_coercion_tables_agree` in `tests/validator_rules.rs` asserts it literal by literal,
-  /// because an audit that forced the *other* copy's `ID` range arm open found every gate in the
-  /// repository still green. An arm added here needs the matching arm there.
-  fn scalar_accepts<V>(&mut self, value: &V, name: Sym, blame: SimpleSpan) -> ControlFlow<(), bool>
+  /// builder's owned reduction rather than the syntactic AST, which is why the two exist
+  /// separately, this being the per-request path. They must never disagree, and nothing in the type
+  /// system makes that so: `the_two_coercion_tables_agree` in `tests/validator_rules.rs` asserts it
+  /// literal by literal, because an audit that forced the *other* copy's `ID` range arm open found
+  /// every gate in the repository still green. An arm added here needs the matching arm there.
+  fn scalar_accepts<V>(
+    &mut self,
+    value: &V,
+    scalar: Option<BuiltInScalar>,
+    blame: SimpleSpan,
+  ) -> ControlFlow<(), bool>
   where
     V: ValueLike<S>,
   {
-    let name = Some(name);
-    if name == self.scalars.int {
-      // `fits_i32` reads the digits, so this arm pays for them. The `None` arm has already
-      // decided on the variant.
-      return match value.as_int() {
-        Some(int) => match self.spelling(int.source().as_ref(), blame)? {
-          Some(digits) => ControlFlow::Continue(fits_i32(digits)),
+    match scalar {
+      Some(BuiltInScalar::Int) => {
+        // `fits_i32` reads the digits, so this arm pays for them. The `None` arm has already
+        // decided on the variant.
+        match value.as_int() {
+          Some(int) => match self.spelling(int.source().as_ref(), blame)? {
+            Some(digits) => ControlFlow::Continue(fits_i32(digits)),
+            None => ControlFlow::Continue(false),
+          },
           None => ControlFlow::Continue(false),
-        },
-        None => ControlFlow::Continue(false),
-      };
-    }
-    if name == self.scalars.float {
-      // The coercion rules let an Int literal stand for a Float, and Float's input coercion
-      // refuses a value no finite double represents, written as an integer or not (§3.5.2). So
-      // both arms read their digits with `is_finite`, and both pay for them.
-      return match (value.as_float(), value.as_int()) {
-        (Some(float), _) => match self.spelling(float.source().as_ref(), blame)? {
-          Some(digits) => ControlFlow::Continue(is_finite(digits)),
-          None => ControlFlow::Continue(false),
-        },
-        (None, Some(int)) => match self.spelling(int.source().as_ref(), blame)? {
-          Some(digits) => ControlFlow::Continue(is_finite(digits)),
-          None => ControlFlow::Continue(false),
-        },
-        (None, None) => ControlFlow::Continue(false),
-      };
-    }
-    if name == self.scalars.string {
-      return ControlFlow::Continue(value.as_string().is_some());
-    }
-    if name == self.scalars.boolean {
-      return ControlFlow::Continue(value.as_boolean().is_some());
-    }
-    if name == self.scalars.id {
-      // ID accepts both spellings an identifier is written with, and the `||` short-circuits: a
-      // string answers without the integer arm being reached, so the digits are read — and paid
-      // for — only when they are the thing being tested.
-      if value.as_string().is_some() {
-        return ControlFlow::Continue(true);
+        }
       }
-      return match value.as_int() {
-        Some(int) => match self.spelling(int.source().as_ref(), blame)? {
-          Some(digits) => ControlFlow::Continue(fits_id(digits)),
+      Some(BuiltInScalar::Float) => {
+        // The coercion rules let an Int literal stand for a Float, and Float's input coercion
+        // refuses a value no finite double represents, written as an integer or not (§3.5.2). So
+        // both arms read their digits with `is_finite`, and both pay for them.
+        match (value.as_float(), value.as_int()) {
+          (Some(float), _) => match self.spelling(float.source().as_ref(), blame)? {
+            Some(digits) => ControlFlow::Continue(is_finite(digits)),
+            None => ControlFlow::Continue(false),
+          },
+          (None, Some(int)) => match self.spelling(int.source().as_ref(), blame)? {
+            Some(digits) => ControlFlow::Continue(is_finite(digits)),
+            None => ControlFlow::Continue(false),
+          },
+          (None, None) => ControlFlow::Continue(false),
+        }
+      }
+      Some(BuiltInScalar::String) => ControlFlow::Continue(value.as_string().is_some()),
+      Some(BuiltInScalar::Boolean) => ControlFlow::Continue(value.as_boolean().is_some()),
+      Some(BuiltInScalar::Id) => {
+        // ID accepts both spellings an identifier is written with, and the `||` short-circuits: a
+        // string answers without the integer arm being reached, so the digits are read — and paid
+        // for — only when they are the thing being tested.
+        if value.as_string().is_some() {
+          return ControlFlow::Continue(true);
+        }
+        match value.as_int() {
+          Some(int) => match self.spelling(int.source().as_ref(), blame)? {
+            Some(digits) => ControlFlow::Continue(fits_id(digits)),
+            None => ControlFlow::Continue(false),
+          },
           None => ControlFlow::Continue(false),
-        },
-        None => ControlFlow::Continue(false),
-      };
+        }
+      }
+      // A custom scalar accepts everything **without inspecting anything**: only the service knows
+      // how to read one. There is no spelling read on this path and there is no charge for one, which
+      // is the whole of issue 198's tenth-round shape — the branch a document actually takes is
+      // the branch that decides what it owes.
+      None => ControlFlow::Continue(true),
     }
-    // A custom scalar accepts everything **without inspecting anything**: only the service knows
-    // how to read one. There is no spelling read on this path and there is no charge for one, which
-    // is the whole of issue 198's tenth-round shape — the branch a document actually takes is
-    // the branch that decides what it owes.
-    ControlFlow::Continue(true)
   }
 
   /// A numeric literal's spelling as text, charging a unit in front of each run of bytes it reads.

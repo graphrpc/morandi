@@ -96,6 +96,39 @@ impl core::fmt::Display for TypeKind {
   }
 }
 
+/// One of the five scalars that the specification provides (draft §3.5).
+///
+/// It is decided by the scalar's *name*: a document may spell `scalar String` out, as a printed
+/// schema does, and that is still the specification's `String`. Every other scalar is a custom one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BuiltInScalar {
+  /// `Int`.
+  Int,
+  /// `Float`.
+  Float,
+  /// `String`.
+  String,
+  /// `Boolean`.
+  Boolean,
+  /// `ID`.
+  Id,
+}
+
+impl BuiltInScalar {
+  /// Resolves a scalar's name, or `None` for a custom scalar's.
+  #[inline]
+  pub const fn from_name(name: &[u8]) -> Option<Self> {
+    Some(match name {
+      b"Int" => Self::Int,
+      b"Float" => Self::Float,
+      b"String" => Self::String,
+      b"Boolean" => Self::Boolean,
+      b"ID" => Self::Id,
+      _ => return None,
+    })
+  }
+}
+
 /// The presence and null-ness of a schema-side default value.
 ///
 /// Executable-document validation never needs a default's *content* — only whether one exists and

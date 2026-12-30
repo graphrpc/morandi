@@ -53,13 +53,13 @@ use super::{
   error::{
     DocumentSpan, SchemaError, SchemaErrorKind, SchemaErrors, directive_coordinate, owner_path,
   },
-  literal::{BuiltInScalar, FloatShape, IntShape, LiteralShape, fits_i32, is_finite},
+  literal::{FloatShape, IntShape, LiteralShape, fits_i32, is_finite},
   repr::{
-    ConstKind, DefaultKind, Deprecation, DirectiveDef, DirectiveLocation, DirectiveLocations,
-    DirectiveMeta, EnumValueMeta, FieldDef, FieldMeta, InputValueDef, InputValueMeta,
-    MAX_DIRECTIVE_ARGUMENTS, MAX_FIELD_ARGUMENTS, MAX_SYMBOLS, MAX_WRAPPERS, NO_DEFAULT, NameIndex,
-    PackedType, Range32, RootOperation, Schema, Sym, Text, TypeDef, TypeFlags, TypeId, TypeKind,
-    TypeMeta, default::Node, is_name, is_reserved,
+    BuiltInScalar, ConstKind, DefaultKind, Deprecation, DirectiveDef, DirectiveLocation,
+    DirectiveLocations, DirectiveMeta, EnumValueMeta, FieldDef, FieldMeta, InputValueDef,
+    InputValueMeta, MAX_DIRECTIVE_ARGUMENTS, MAX_FIELD_ARGUMENTS, MAX_SYMBOLS, MAX_WRAPPERS,
+    NO_DEFAULT, NameIndex, PackedType, Range32, RootOperation, Schema, Sym, Text, TypeDef,
+    TypeFlags, TypeId, TypeKind, TypeMeta, default::Node, is_name, is_reserved,
   },
 };
 
@@ -8514,14 +8514,15 @@ impl SchemaBuilder {
         _ => TypeDef::NONE,
       };
 
+      let scalar = match raw.kind {
+        TypeKind::Scalar => BuiltInScalar::from_name(interner.bytes(raw.name.sym)),
+        _ => None,
+      };
       let mut flags = TypeFlags::EMPTY;
       if raw.built_in {
         flags = flags.union(TypeFlags::BUILT_IN);
       }
-      if raw.kind == TypeKind::Scalar
-        && !raw.referenced
-        && BuiltInScalar::from_name(interner.text(raw.name.sym).as_bytes()).is_some()
-      {
+      if scalar.is_some() && !raw.referenced {
         flags = flags.union(TypeFlags::UNREFERENCED);
       }
       if raw
@@ -8535,6 +8536,7 @@ impl SchemaBuilder {
       types.push(TypeDef::new(
         raw.name.sym,
         raw.kind,
+        scalar,
         flags,
         fields_range,
         interfaces_range,
@@ -8787,7 +8789,11 @@ impl SchemaBuilder {
       retired,
     } = interner.into_parts();
     _retired = Some(retired);
-    let strings = strings.into_boxed_slice();
+    // The builder interns a name only where `is_name` holds, so the arena is ASCII and each span
+    // falls on a character boundary.
+    let strings = String::from_utf8(strings)
+      .unwrap_or_default()
+      .into_boxed_str();
     // Mapped in place: a `ByteRange` and a `Range32` are both two `u32`s, so collecting from the
     // interner's `Vec` reuses its buffer, and the build allocates no more than a plain hand-over.
     let spans = spans
@@ -8797,7 +8803,7 @@ impl SchemaBuilder {
       .into_boxed_slice();
     let index = {
       let spans_ref = &spans;
-      let strings_ref = &strings;
+      let strings_ref = strings.as_bytes();
       NameIndex::build(symbol_count, |sym| {
         let range = spans_ref[sym as usize];
         &strings_ref[range.start() as usize..range.end() as usize]

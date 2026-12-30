@@ -25,7 +25,9 @@ use std::{
 };
 
 use derive_more::IsVariant;
-use morandi_compiler::schema::{MAX_WRAPPERS, PackedType, Schema, Sym, TypeId, TypeKind};
+use morandi_compiler::schema::{
+  BuiltInScalar, MAX_WRAPPERS, PackedType, Schema, Sym, TypeDef, TypeId, TypeKind,
+};
 use morandi_lexer::{DecimalFloat, NORMALIZED_FLOAT_LEN, Sign, normalize_decimal_float};
 use morandi_parser::graphql::ast::{Name, OperationDefinition, Type};
 use tokora::SimpleSpan;
@@ -1287,7 +1289,7 @@ fn coerce_input_value<I: Input, B: Build>(
   let type_sym = type_def.name();
 
   match type_def.kind() {
-    TypeKind::Scalar => coerce_input_scalar(schema, type_sym, input, state, depth),
+    TypeKind::Scalar => coerce_input_scalar(schema, type_def, input, state, depth),
     TypeKind::Enum => {
       if input.kind() != InputKind::String {
         return Err(format!(
@@ -1335,13 +1337,13 @@ fn coerce_input_value<I: Input, B: Build>(
 /// Coerces a scalar from a request [`Input`].
 fn coerce_input_scalar<I: Input, B: Build>(
   schema: &Schema,
-  type_sym: Sym,
+  type_def: &TypeDef,
   input: &I,
   state: &mut CoerceState<'_, B>,
   depth: usize,
 ) -> Result<(B::Value, Option<i32>), String> {
-  match schema.name_bytes(type_sym) {
-    b"Int" => {
+  match type_def.scalar() {
+    Some(BuiltInScalar::Int) => {
       if input.kind() != InputKind::Number {
         return Err("Int cannot represent non-integer value.".to_string());
       }
@@ -1360,7 +1362,7 @@ fn coerce_input_scalar<I: Input, B: Build>(
       };
       Ok((state.build.int(n), Some(n)))
     }
-    b"Float" => {
+    Some(BuiltInScalar::Float) => {
       if input.kind() != InputKind::Number {
         return Err("Float cannot represent non-numeric value.".to_string());
       }
@@ -1379,7 +1381,7 @@ fn coerce_input_scalar<I: Input, B: Build>(
       };
       Ok((state.build.float(v), None))
     }
-    b"String" => {
+    Some(BuiltInScalar::String) => {
       if input.kind() != InputKind::String {
         return Err("String cannot represent a non-string value.".to_string());
       }
@@ -1389,7 +1391,7 @@ fn coerce_input_scalar<I: Input, B: Build>(
       state.budget.charge_bytes(s.len()).map_err(str::to_string)?;
       Ok((state.build.string(s), None))
     }
-    b"Boolean" => {
+    Some(BuiltInScalar::Boolean) => {
       if input.kind() != InputKind::Bool {
         return Err("Boolean cannot represent a non-boolean value.".to_string());
       }
@@ -1398,7 +1400,7 @@ fn coerce_input_scalar<I: Input, B: Build>(
       };
       Ok((state.build.boolean(b), None))
     }
-    b"ID" => match input.kind() {
+    Some(BuiltInScalar::Id) => match input.kind() {
       InputKind::String => {
         let Some(s) = input.as_str() else {
           return Err("ID cannot represent a non-string value.".to_string());
@@ -1426,20 +1428,20 @@ fn coerce_input_scalar<I: Input, B: Build>(
       }
       _ => Err("ID cannot represent value; expected string or integer.".to_string()),
     },
-    _ => {
+    None => {
+      let custom = schema.name(type_def.name());
       // An `Opaque` nested inside a list or object handed to a custom scalar is refused before
       // calling `Build::custom_scalar`; an `Opaque` as the whole value reaches `custom_scalar`.
       if scan_custom_scalar_input(input, &mut state.budget, depth).map_err(str::to_string)? {
         return Err(format!(
           "Opaque value is not allowed inside custom scalar \"{}\".",
-          TruncatedSym(schema, type_sym)
+          TruncatedSym(schema, type_def.name())
         ));
       }
       state
         .budget
-        .charge_bytes(schema.name_bytes(type_sym).len())
+        .charge_bytes(custom.len())
         .map_err(str::to_string)?;
-      let custom = schema.name(type_sym);
       let val = state
         .build
         .custom_scalar(custom, input)
@@ -1919,7 +1921,7 @@ where
 
   match type_def.kind() {
     TypeKind::Scalar => {
-      let (val, int) = coerce_literal_scalar(schema, type_sym, literal, vars, state, depth)?;
+      let (val, int) = coerce_literal_scalar(schema, type_def, literal, vars, state, depth)?;
       Ok((val, int, false))
     }
     TypeKind::Enum => {
@@ -1970,14 +1972,14 @@ where
 /// Coerces a scalar from a GraphQL [`Literal`].
 fn coerce_literal_scalar<L: Literal, B: Build, P: CustomScalarVarPolicy>(
   schema: &Schema,
-  type_sym: Sym,
+  type_def: &TypeDef,
   literal: &L,
   vars: &P,
   state: &mut CoerceState<'_, B>,
   depth: usize,
 ) -> Result<(B::Value, Option<i32>), LiteralError> {
-  match schema.name_bytes(type_sym) {
-    b"Int" => {
+  match type_def.scalar() {
+    Some(BuiltInScalar::Int) => {
       if literal.kind() != LiteralKind::Int {
         return Err(LiteralError::new(
           "Int cannot represent non-integer literal.",
@@ -2001,7 +2003,7 @@ fn coerce_literal_scalar<L: Literal, B: Build, P: CustomScalarVarPolicy>(
       };
       Ok((state.build.int(n), Some(n)))
     }
-    b"Float" => {
+    Some(BuiltInScalar::Float) => {
       if !matches!(literal.kind(), LiteralKind::Float | LiteralKind::Int) {
         return Err(LiteralError::new(
           "Float cannot represent non-numeric literal.",
@@ -2030,7 +2032,7 @@ fn coerce_literal_scalar<L: Literal, B: Build, P: CustomScalarVarPolicy>(
       };
       Ok((state.build.float(v), None))
     }
-    b"String" => {
+    Some(BuiltInScalar::String) => {
       if literal.kind() != LiteralKind::String {
         return Err(LiteralError::new(
           "String cannot represent non-string literal.",
@@ -2049,7 +2051,7 @@ fn coerce_literal_scalar<L: Literal, B: Build, P: CustomScalarVarPolicy>(
       };
       Ok((state.build.string(&cooked), None))
     }
-    b"Boolean" => {
+    Some(BuiltInScalar::Boolean) => {
       if literal.kind() != LiteralKind::Boolean {
         return Err(LiteralError::new(
           "Boolean cannot represent non-boolean literal.",
@@ -2062,7 +2064,7 @@ fn coerce_literal_scalar<L: Literal, B: Build, P: CustomScalarVarPolicy>(
       };
       Ok((state.build.boolean(b), None))
     }
-    b"ID" => match literal.kind() {
+    Some(BuiltInScalar::Id) => match literal.kind() {
       LiteralKind::String => {
         let raw_charged =
           charge_raw_source(literal, &mut state.budget).map_err(LiteralError::new)?;
@@ -2107,13 +2109,13 @@ fn coerce_literal_scalar<L: Literal, B: Build, P: CustomScalarVarPolicy>(
         "ID cannot represent value; expected string or integer literal.",
       )),
     },
-    _ => {
+    None => {
+      let custom = schema.name(type_def.name());
       account_custom_scalar_literal(literal, vars, &mut state.budget, depth)?;
       state
         .budget
-        .charge_bytes(schema.name_bytes(type_sym).len())
+        .charge_bytes(custom.len())
         .map_err(LiteralError::new)?;
-      let custom = schema.name(type_sym);
       let val = state
         .build
         .custom_scalar_literal(custom, literal)

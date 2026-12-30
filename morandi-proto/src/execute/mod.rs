@@ -74,7 +74,7 @@ use derive_more::{IsVariant, TryUnwrap, Unwrap};
 use tokora::{SimpleSpan, span::AsSpan};
 
 use morandi_compiler::schema::{
-  FieldRow, PackedType, Range32, RootOperation, Schema, TypeId, TypeKind,
+  BuiltInScalar, FieldRow, PackedType, Range32, RootOperation, Schema, TypeDef, TypeId, TypeKind,
 };
 use morandi_parser::graphql::ast::{
   ExecutableDocument, Field, InputValue, OperationDefinition, OperationType, SelectionSet,
@@ -3806,9 +3806,10 @@ where
     // Steps 4 and 5.
     let schema = H::get(holder.schema(TOKEN), TOKEN);
     let base = ty.base_id();
-    let kind = schema.type_def(base).kind();
+    let definition = schema.type_def(base);
+    let kind = definition.kind();
     if kind.is_leaf() {
-      let leaf = Self::leaf(schema, base, kind);
+      let leaf = Self::leaf(schema, base, definition);
       // Declining and answering null are one outcome. Draft §6.4.3 step 4 raises a field error
       // when `CoerceResult` "raises an exception or returns a value other than a legal GraphQL
       // value", and null is not a legal serialised leaf — so a serialiser reports the same failure
@@ -6143,18 +6144,20 @@ where
   }
 
   #[inline]
-  fn leaf<'r>(schema: &'r Schema, base: TypeId, kind: TypeKind) -> Leaf<'r> {
-    let name = schema.name(schema.type_def(base).name());
-    if kind == TypeKind::Enum {
-      return Leaf::Enum(EnumLeaf::new(base, name));
-    }
-    match name {
-      "Int" => Leaf::Int,
-      "Float" => Leaf::Float,
-      "String" => Leaf::String,
-      "Boolean" => Leaf::Boolean,
-      "ID" => Leaf::Id,
-      other => Leaf::Scalar(other),
+  fn leaf<'r>(schema: &'r Schema, base: TypeId, definition: &TypeDef) -> Leaf<'r> {
+    match definition.scalar() {
+      Some(BuiltInScalar::Int) => Leaf::Int,
+      Some(BuiltInScalar::Float) => Leaf::Float,
+      Some(BuiltInScalar::String) => Leaf::String,
+      Some(BuiltInScalar::Boolean) => Leaf::Boolean,
+      Some(BuiltInScalar::Id) => Leaf::Id,
+      None => {
+        let name = schema.name(definition.name());
+        match definition.kind() {
+          TypeKind::Enum => Leaf::Enum(EnumLeaf::new(base, name)),
+          _ => Leaf::Scalar(name),
+        }
+      }
     }
   }
 }
