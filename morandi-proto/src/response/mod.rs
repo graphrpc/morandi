@@ -77,8 +77,8 @@ mod tests;
 pub(super) const NONE: u32 = u32::MAX;
 
 /// A run of `len` entries of one of the executor's flat tables, starting at `start`: a name's bytes
-/// in the interner's arena, one site's group in the plan's `merged`, spans in `locations`, or the
-/// sites of one collected selection.
+/// in the interner's arena, one site's group in the plan's `merged`, spans in `locations`, the
+/// sites of one collected selection, or JSON in the executor's text.
 ///
 /// A start and a length, never an end, so the run is `table[start..start + len]`.
 #[derive(Debug, Clone, Copy)]
@@ -206,6 +206,14 @@ pub(super) enum State<V> {
   /// bytes for the reason [`Key::Field`] is one — the name repeats on every element of a list, and
   /// the table already holds it once.
   TypeName(u32),
+  /// The whole value of the position as JSON: a run of the executor's text.
+  Written(FlatRun),
+  /// Several children of the object or the list above that follow one another, as JSON: a run of
+  /// the executor's text. The slot stands for all of them and has the first one's key and site.
+  Siblings(FlatRun),
+  /// An element of a list that is done ahead of its turn, with its value. Something is wrong with
+  /// that, so it is completed when the list has its turn, and its error is raised then.
+  Late(V),
   /// A list. The children are its elements, keyed by index.
   List,
   /// An object whose value and resolved type are both dead.
@@ -1095,6 +1103,11 @@ pub(crate) fn allow_allocations() {
 /// `TypeName`, a `Str` and an `Enum` as a JSON string, the same way it writes a [`Segment::Field`]
 /// key, and a `Bool` as a JSON boolean.
 ///
+/// [`Node::Written`] and [`Node::Siblings`] are JSON already, so a serialiser that writes JSON
+/// copies them. A response has them only where its driver reads fields off their parents, which
+/// [`Values::reads`](super::Values::reads) says. A driver that wants the whole tree is lent them
+/// all.
+///
 /// **Not `#[non_exhaustive]`**, for the rule [`ResponseStream`](crate::ResponseStream) records: a
 /// serialiser has to write something for every kind of value, so a new kind must break its `match`
 /// rather than fall into a catch-all that writes a response the executor did not produce. The three
@@ -1119,6 +1132,14 @@ pub enum Node<'r, V> {
   Bool(bool),
   /// An enum value draft §4 introspection answers: a `__TypeKind` or a `__DirectiveLocation`.
   Enum(&'r str),
+  /// The whole value as JSON, as it goes to the client: `{"id":"1","name":"tea"}`.
+  Written(&'r str),
+  /// Several children of an object or a list that follow one another, as JSON with the commas
+  /// between them: `"id":"1","name":"tea"`, each member with its key, or `1,2`.
+  ///
+  /// It stands among [`Children`] alone, for all of these at once, and the key beside it is the
+  /// first one's.
+  Siblings(&'r str),
   /// A list, in order.
   List(Children<'r, V>),
   /// An object, in the order draft §6.3 collected its fields.
@@ -1155,6 +1176,9 @@ impl<V> fmt::Debug for Node<'_, V> {
       Self::Bool(flag) => write!(f, "{flag}"),
       // An enum value is a name, and a name needs no quotes to be read as one.
       Self::Enum(value) => f.write_str(value),
+      // The values are the driver's here as well, and in no text that this would show.
+      Self::Written(_) => f.write_str("<written>"),
+      Self::Siblings(_) => f.write_str("<siblings>"),
       // `Children`'s own `Debug` is the keys, so the two arms differ by the name in front of them —
       // which is the one thing the keys alone do not say.
       Self::List(children) => f.debug_tuple("List").field(children).finish(),
@@ -1170,6 +1194,7 @@ pub struct Children<'r, V> {
   slots: &'r [Slot<V>],
   names: &'r str,
   name_spans: &'r [FlatRun],
+  text: &'r str,
   next: u32,
 }
 
@@ -1181,13 +1206,15 @@ impl<V> Clone for Children<'_, V> {
       slots: self.slots,
       names: self.names,
       name_spans: self.name_spans,
+      text: self.text,
       next: self.next,
     }
   }
 }
 
 impl<'r, V> Iterator for Children<'r, V> {
-  /// The child's key and value. The key is [`Segment::Index`] for a list element.
+  /// The child's key and value. The key is [`Segment::Index`] for a list element. A
+  /// [`Node::Siblings`] is several children, and its key is the first one's.
   type Item = (Segment<'r>, Node<'r, V>);
 
   fn next(&mut self) -> Option<Self::Item> {
@@ -1202,10 +1229,15 @@ impl<'r, V> Iterator for Children<'r, V> {
       Key::Index(i) => Segment::Index(i),
       Key::Field(name) => Segment::Field(interned(self.names, self.name_spans, name)),
     };
-    Some((
-      key,
-      node(self.schema, self.slots, self.names, self.name_spans, index),
-    ))
+    let Self {
+      schema,
+      slots,
+      names,
+      name_spans,
+      text,
+      ..
+    } = *self;
+    Some((key, node(schema, slots, names, name_spans, text, index)))
   }
 }
 
@@ -1242,6 +1274,7 @@ pub(super) fn node<'r, V>(
   slots: &'r [Slot<V>],
   names: &'r str,
   name_spans: &'r [FlatRun],
+  text: &'r str,
   index: u32,
 ) -> Node<'r, V> {
   let slot = &slots[index as usize];
@@ -1258,9 +1291,13 @@ pub(super) fn node<'r, V>(
     // once nothing is outstanding. Rendering them as null keeps the function total for the
     // `Debug` impls, which may run mid-flight. `MetaField` is unreachable more strongly still — no
     // call returns with one in the tree — and it renders the same way for the same reason.
-    State::Ready | State::InFlight | State::Null | State::MetaField(_) => Node::Null,
+    State::Ready | State::InFlight | State::Null | State::Late(_) | State::MetaField(_) => {
+      Node::Null
+    }
     State::Leaf(value) => Node::Leaf(value),
     State::TypeName(name) => Node::TypeName(interned(names, name_spans, *name)),
+    State::Written(run) => Node::Written(&text[run.range()]),
+    State::Siblings(run) => Node::Siblings(&text[run.range()]),
     State::MetaLeaf(leaf) => match *leaf {
       MetaLeaf::Name(sym) => Node::Str(schema.name(sym)),
       MetaLeaf::Text(text) => schema.text(text).map_or(Node::Null, Node::Str),
@@ -1274,6 +1311,7 @@ pub(super) fn node<'r, V>(
       slots,
       names,
       name_spans,
+      text,
       next: slot.first_child,
     }),
     // Every object state renders the same way, because rendering never read the value or the
@@ -1284,6 +1322,7 @@ pub(super) fn node<'r, V>(
       slots,
       names,
       name_spans,
+      text,
       next: slot.first_child,
     }),
   }

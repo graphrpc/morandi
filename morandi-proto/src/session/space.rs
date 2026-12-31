@@ -1,24 +1,27 @@
 //! A session operation's value space: the application's [`Space`] paired with its coerced
 //! variables in [`OpSpace`].
 //!
-//! [`Values`] asks eight questions about an operation's values: seven about the driver's
-//! representation and one ([`Values::variable`]) about the operation's draft §6.1 coerced variable
-//! map. Inside a [`Session`](super::Session), variable coercion runs once at
+//! All that [`Values`] asks about an operation's values is about the driver's representation, but
+//! for one question: [`Values::variable`] is about the operation's draft §6.1 coerced variable map.
+//! Inside a [`Session`](super::Session), variable coercion runs once at
 //! [`Session::open`](super::Session::open) into a [`Coerced`] map, so [`Space`] carries only the
-//! seven representation methods plus [`Build`] for constructing coerced values, and [`OpSpace`]
+//! methods of the representation plus [`Build`] for constructing coerced values, and [`OpSpace`]
 //! pairs an application's `Space` with its coerced map to implement [`Values`].
 
 use core::fmt;
 
+use morandi_compiler::schema::FieldRow;
+
 use crate::{
   Leaf, Values,
   coerce::{Build, Coerced},
+  json::{self, Json},
 };
 
 /// The driver's value representation for an operation run inside a [`Session`](super::Session).
 ///
-/// Extends [`Build`] (which builds values during draft §6.1 variable coercion) with the seven
-/// structural methods of [`Values`] that describe values during draft §6 execution. Variable
+/// Extends [`Build`] (which builds values during draft §6.1 variable coercion) with the methods of
+/// [`Values`] that describe values during draft §6 execution. Variable
 /// lookup is deliberately omitted: [`OpSpace`] answers [`Values::variable`] from the operation's
 /// [`Coerced`] map so that §6.1's coerced results and §6.4.1's reads are the same values.
 pub trait Space: Build {
@@ -56,13 +59,46 @@ pub trait Space: Build {
   ///
   /// See [`Values::coerce_leaf`] for the full contract.
   fn coerce_leaf(&mut self, value: Self::Value, leaf: Leaf<'_>) -> Option<Self::Value>;
+
+  /// Returns whether the value of `field` is read off its parent, and off nothing else.
+  ///
+  /// See [`Values::reads`] for the full contract.
+  #[inline]
+  fn reads(&self, field: FieldRow) -> bool {
+    let _ = field;
+    false
+  }
+
+  /// Returns the value of `field` on `parent`, or `None` where that fails and the field is lent.
+  ///
+  /// See [`Values::read`] for the full contract.
+  #[inline]
+  fn read(&mut self, field: FieldRow, parent: &Self::Value) -> Option<Self::Value> {
+    let _ = (field, parent);
+    None
+  }
+
+  /// Writes a leaf, or a value of an `extensions` map, as exactly one JSON value.
+  ///
+  /// Whoever writes a response of the session does it with this. A leaf that [`read`](Self::read)
+  /// answered is written while the operation runs, and once more with the response where that
+  /// failed.
+  ///
+  /// # Errors
+  ///
+  /// Whatever `json` reports: the sink refused the write, or a floating-point value is not finite.
+  fn write_leaf<W: fmt::Write>(
+    &self,
+    value: &Self::Value,
+    json: &mut Json<W>,
+  ) -> Result<(), json::Error>;
 }
 
 /// An operation's [`Values`] adapter: the application's [`Space`] paired with the operation's
 /// coerced variable map.
 ///
-/// The seven structural methods delegate to the inner [`Space`], and [`Values::variable`] clones
-/// from the [`Coerced`] table produced during draft §6.1 coercion.
+/// Every method delegates to the inner [`Space`] but [`Values::variable`], which clones from the
+/// [`Coerced`] table produced during draft §6.1 coercion.
 pub struct OpSpace<Sp: Space> {
   app: Sp,
   variables: Coerced<Sp::Value>,
@@ -165,5 +201,20 @@ where
   #[inline]
   fn variable(&mut self, name: &str) -> Option<Self::Value> {
     self.variables.get(name).cloned()
+  }
+
+  #[inline]
+  fn reads(&self, field: FieldRow) -> bool {
+    self.app.reads(field)
+  }
+
+  #[inline]
+  fn read(&mut self, field: FieldRow, parent: &Self::Value) -> Option<Self::Value> {
+    self.app.read(field, parent)
+  }
+
+  #[inline]
+  fn write_leaf<W: fmt::Write>(&self, value: &Self::Value, json: &mut Json<W>) -> bool {
+    self.app.write_leaf(value, json).is_ok()
   }
 }

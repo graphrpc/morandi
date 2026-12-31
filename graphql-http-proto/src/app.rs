@@ -10,10 +10,7 @@ use ::fulmar::proto::http_semantics::grammar::validate_field_value;
 #[cfg(all(any(feature = "std", feature = "alloc"), target_has_atomic = "ptr"))]
 use bytes_1::Bytes;
 #[cfg(all(any(feature = "std", feature = "alloc"), target_has_atomic = "ptr"))]
-use morandi_proto::{
-  json::{Error as JsonError, Json},
-  session::{Resolve, Space},
-};
+use morandi_proto::session::{Resolve, Space};
 
 #[cfg(all(any(feature = "std", feature = "alloc"), target_has_atomic = "ptr"))]
 use crate::RequestContext;
@@ -31,22 +28,6 @@ pub trait Principal {
   fn share_key(&self) -> &[u8];
 }
 
-/// Serialises an application's leaf values into a GraphQL JSON response sink.
-#[cfg(all(any(feature = "std", feature = "alloc"), target_has_atomic = "ptr"))]
-pub trait WriteLeaf: Space {
-  /// Writes one leaf `value` into `json`.
-  ///
-  /// # Errors
-  ///
-  /// Returns any [`JsonError`] reported by `json` (for example, when the sink refuses the write or
-  /// when a floating-point value is not finite).
-  fn write_leaf<W: fmt::Write>(
-    &self,
-    value: &Self::Value,
-    json: &mut Json<W>,
-  ) -> Result<(), JsonError>;
-}
-
 /// Type-level bundle of an application's GraphQL value, space, principal, and peer types.
 ///
 /// None of them has to be `Send`. The machine does all its work inside the calls to it, so they
@@ -58,7 +39,7 @@ pub trait App: 'static {
   type Value: Clone;
   /// Per-operation value space returned by the handler for variable coercion, execution, and leaf
   /// serialisation.
-  type Space: Space<Value = Self::Value> + WriteLeaf;
+  type Space: Space<Value = Self::Value>;
   /// The authenticated principal bound to each HTTP exchange or WebSocket connection.
   type Principal: Principal + Clone;
   /// Transport-level peer identity attached by the driver beside authentication inputs.

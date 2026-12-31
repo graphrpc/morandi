@@ -654,6 +654,10 @@ where
   /// and any discarded sibling requests are drained into [`SessionAction::Abandon`]. Returns the
   /// total number of resolver calls (`field` plus `source`) made in this turn.
   ///
+  /// A field that the value space reads off its parent is no call, and neither number bounds how many
+  /// are read: see [`Space::reads`] and
+  /// [`Limits::max_response_slots`](crate::Limits::max_response_slots).
+  ///
   /// When a panic comes out of `poll_resolve` and the caller catches it, [`cancel`](Self::cancel)
   /// the operation; nothing else is promised.
   pub fn poll_resolve(

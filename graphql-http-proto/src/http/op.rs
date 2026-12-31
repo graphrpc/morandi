@@ -7,12 +7,12 @@ use bytes_1::Bytes;
 use morandi_proto::{
   RequestErrorResult,
   json::{write_request_error_result_with, write_response_with},
-  session::{Flow, OpId, OpenRefusal, OperationKind, Output, SessionAction},
+  session::{Flow, OpId, OpenRefusal, OperationKind, Output, SessionAction, Space},
 };
 
 use crate::{
   Action, App, Connection, Denial, DropReason, EndReason, Event, Handler, LimitKind,
-  RequestContext, StaleKind, WriteLeaf,
+  RequestContext, StaleKind,
   binding::{OpenRefused, PrepareRefused, Transport},
   connection::waits::Bound,
   http::{

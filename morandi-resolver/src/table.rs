@@ -153,6 +153,8 @@ impl<K: Kind> Read<K> {
 }
 
 pub(crate) enum Way<R: Resolver, K: Kind> {
+  /// It needs nothing but the parent, so whoever holds one can read the field.
+  Off(Box<K::OffParent>),
   AtOnce {
     answer: Box<K::AtOnce<R>>,
     /// Whether it reads arguments, which are kept from one parent to the next.
@@ -199,6 +201,14 @@ pub trait Keeps<F: 'static>: Kind {
     + 'static,
     _: Token,
   ) -> Box<Self::AtOnce<R>>;
+
+  /// The same for an `answer` that needs nothing but the parent.
+  #[doc(hidden)]
+  fn off_parent(
+    answer: F,
+    way: impl for<'c> Fn(&'c F, &'c Object<Self>) -> Now<Self> + Send + Sync + 'static,
+    _: Token,
+  ) -> Box<Self::OffParent>;
 }
 
 macro_rules! keeps {
@@ -223,12 +233,34 @@ macro_rules! keeps {
           way(&answer, resolver, parent, written, read, cx)
         })
       }
+
+      fn off_parent(
+        answer: F,
+        way: impl for<'c> Fn(&'c F, &'c Object<Self>) -> Now<Self> + Send + Sync + 'static,
+        _: Token,
+      ) -> Box<Self::OffParent> {
+        Box::new(move |parent| way(&answer, parent))
+      }
     }
   };
 }
 
 keeps!(Shared, Send, Sync);
 keeps!(Local);
+
+fn off_parent<R: Resolver, P: 'static, T: Output<K>, K: Keeps<F>, F: 'static>(
+  answer: F,
+  way: impl for<'c> Fn(&'c F, &'c Object<K>) -> Now<K> + Send + Sync + 'static,
+) -> Answer<R, P, K> {
+  Answer {
+    way: Way::Off(K::off_parent(answer, way, TOKEN)),
+    gives: T::describe(),
+    gives_kind: T::__kind(),
+    gives_rows: rows_of::<T, K>(),
+    takes: Vec::new(),
+    parent: PhantomData,
+  }
+}
 
 fn at_once<R: Resolver, P: 'static, T: Output<K>, K: Keeps<F>, F: 'static>(
   takes: Vec<Member<K>>,
@@ -271,6 +303,12 @@ fn foreign<P: 'static, K: Kind>(object: &Object<K>) -> Failure {
 }
 
 /// Makes the field's value of its parent: `read(|product: &Product| product.id.clone())`.
+///
+/// A field that is read like this, or in one of the four ways behind it, needs nothing but its
+/// parent. So it is read as soon as that is there. The closure may be called again for one parent, as
+/// often as this crate likes, and has to come to the same each time: one that takes its value out of
+/// a cell does not, and what a client reads then is not specified. One that panics is heard by the
+/// panic hook each time.
 pub fn read<R, P, T, K, F>(read: F) -> Answer<R, P, K>
 where
   R: Resolver,
@@ -279,10 +317,7 @@ where
   K: Keeps<F>,
   F: Fn(&P) -> T + 'static,
 {
-  at_once::<R, P, T, K, F>(Vec::new(), false, read, |read, _, object, written, _, _| {
-    written.only(&[])?;
-    Ok(read(parent(object)?).into_value())
-  })
+  off_parent::<R, P, T, K, F>(read, |read, object| Ok(read(parent(object)?).into_value()))
 }
 
 /// The same for a row that may not decode.
@@ -295,8 +330,7 @@ where
   K: Keeps<F>,
   F: Fn(&P) -> Result<T, E> + 'static,
 {
-  at_once::<R, P, T, K, F>(Vec::new(), false, read, |read, _, object, written, _, _| {
-    written.only(&[])?;
+  off_parent::<R, P, T, K, F>(read, |read, object| {
     read(parent(object)?).map(T::into_value).map_err(Into::into)
   })
 }
@@ -311,8 +345,7 @@ where
   K: Keeps<F>,
   F: for<'x> Fn(&'x P) -> &'x T + 'static,
 {
-  at_once::<R, P, T, K, F>(Vec::new(), false, part, |part, _, object, written, _, _| {
-    written.only(&[])?;
+  off_parent::<R, P, T, K, F>(part, |part, object| {
     let lent = object.lend().try_part(|any| {
       K::plain(any)
         .downcast_ref::<P>()
@@ -333,8 +366,7 @@ where
   K: Keeps<F>,
   F: for<'x> Fn(&'x P) -> Option<&'x T> + 'static,
 {
-  at_once::<R, P, Option<T>, K, F>(Vec::new(), false, part, |part, _, object, written, _, _| {
-    written.only(&[])?;
+  off_parent::<R, P, Option<T>, K, F>(part, |part, object| {
     let lent = object
       .lend()
       .try_part(|any| part(K::plain(any).downcast_ref().or_else(no_value)?));
@@ -355,8 +387,7 @@ where
   K: Keeps<F>,
   F: for<'x> Fn(&'x P) -> Result<&'x T, E> + 'static,
 {
-  at_once::<R, P, T, K, F>(Vec::new(), false, part, |part, _, object, written, _, _| {
-    written.only(&[])?;
+  off_parent::<R, P, T, K, F>(part, |part, object| {
     let mut failure = None;
     let lent = object.lend().try_part(|any| {
       let part = part(K::plain(any).downcast_ref::<P>().or_else(no_value)?);
@@ -1092,6 +1123,7 @@ impl<R: Resolver, K: Kind> Table<R, K> {
   /// How the field of this number is asked, or `None` where nothing answers it.
   pub(crate) fn asked(&self, number: u32) -> Option<Asked> {
     self.field(number).map(|(_, field)| match field.way {
+      Way::Off(_) => Asked::AtOnce,
       Way::AtOnce {
         has_args: false, ..
       } => Asked::AtOnce,
@@ -1112,23 +1144,35 @@ impl<R: Resolver, K: Kind> Table<R, K> {
     read: &mut Read<K>,
     cx: Cx<'_, R>,
   ) -> Result<Value<K>, Failure> {
-    let Some((
-      name,
-      Field {
-        way: Way::AtOnce { answer, .. },
-        ..
-      },
-    )) = self.field(number)
-    else {
-      return Err(Failure::internal(format!(
-        "nothing answers the field {number} at once"
-      )));
+    let nobody = || Failure::internal(format!("nothing answers the field {number} at once"));
+    let (name, field) = self.field(number).ok_or_else(nobody)?;
+    let answer = match &field.way {
+      Way::Off(answer) => written.only(&[]).and_then(|()| answer(parent)),
+      Way::AtOnce { answer, .. } => answer(resolver, parent, written, read, cx),
+      Way::Later(_) | Way::Blocks(_) | Way::Events { .. } => return Err(nobody()),
     };
-    let answer = answer(resolver, parent, written, read, cx);
     if let Some(cause) = answer.as_ref().err().and_then(Failure::cause) {
       report(resolver, cx.context(), *name, cause);
     }
     answer
+  }
+
+  /// Whether the field of this number needs nothing but its parent.
+  #[cfg(feature = "graphql")]
+  pub(crate) fn is_off_parent(&self, number: u32) -> bool {
+    matches!(self.field(number), Some((_, field)) if matches!(field.way, Way::Off(_)))
+  }
+
+  /// Reads such a field off `parent`. `None` where it is no such field, or fails:
+  /// [`read`](Self::read) has the failure, and reports it.
+  #[cfg(feature = "graphql")]
+  #[inline]
+  pub(crate) fn off_parent(&self, number: u32, parent: &Object<K>) -> Option<Value<K>> {
+    let (_, field) = self.field(number)?;
+    match &field.way {
+      Way::Off(answer) => answer(parent).ok(),
+      _ => None,
+    }
   }
 
   /// Asks for a whole level.

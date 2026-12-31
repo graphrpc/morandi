@@ -15,7 +15,7 @@ pub(crate) struct Scratch {
   /// Where in `octets` the result begins. What stands before it does not count against `most`.
   start: usize,
   most: usize,
-  /// The last write would have passed `most`.
+  /// A write would have passed `most`, and is not there.
   over: bool,
 }
 
@@ -63,6 +63,11 @@ impl Scratch {
     self.start = self.octets.len();
     self.over = false;
     match write(self) {
+      // Whoever wrote may not have looked. A shorter piece can stand behind the one that is missing.
+      _ if self.over => {
+        self.discard();
+        Written::TooLarge
+      }
       Ok(()) => {
         match message {
           Some(Message::Error(_)) => {
@@ -73,10 +78,6 @@ impl Scratch {
           None => {}
         }
         Written::Whole
-      }
-      Err(_) if self.over => {
-        self.discard();
-        Written::TooLarge
       }
       Err(_) => {
         self.discard();

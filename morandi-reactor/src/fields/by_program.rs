@@ -6,24 +6,22 @@ use core::{
   panic::AssertUnwindSafe,
   task::{Context, Poll},
 };
-use std::{collections::HashMap, fmt, net::SocketAddr, panic::catch_unwind, sync::Arc, vec::Vec};
+use std::{collections::HashMap, net::SocketAddr, panic::catch_unwind, sync::Arc, vec::Vec};
 
 use agnostic_lite::RuntimeLite;
 use bytes_1::Bytes;
 use futures_channel::{mpsc, oneshot};
 use futures_util::{FutureExt as _, StreamExt as _};
-use graphql_http_proto::{App, Principal, RequestContext, SchemaClass, WriteLeaf};
+use graphql_http_proto::{App, Principal, RequestContext, SchemaClass};
 use morandi_proto::{
-  FieldRequest, Leaf, Owned, SourceField,
-  coerce::{Build, Input, Literal, Refusal},
-  json::{Error as JsonError, Json},
-  session::{self, FieldCx, OpId, Resolution, Resolve, ResolveToken, SourceCx, SourceEnd},
+  FieldRequest, Owned, SourceField,
+  session::{FieldCx, OpId, Resolution, Resolve, ResolveToken, SourceCx, SourceEnd},
 };
 use morandi_resolver::{
   Failure, Held, Resolver, Shared, Value,
   graphql::{
     Program,
-    drive::{self, CallId, Datum, Opened, Opening, Rounds, Sent},
+    drive::{self, CallId, Datum, Opened, Opening, Rounds, Sent, Space},
   },
 };
 
@@ -43,7 +41,7 @@ where
   R: Resolver<Context: Send + Sync> + Send + Sync,
 {
   type Value = Datum<Shared>;
-  type Space = Space<R>;
+  type Space = Space<R, Shared>;
   type Principal = Caller<R::Context>;
   type Peer = SocketAddr;
 }
@@ -72,97 +70,6 @@ impl<C> Principal for Caller<C> {
 
   fn share_key(&self) -> &[u8] {
     &self.share
-  }
-}
-
-/// Where the values of an operation live: the program's own space, whose leaves this writes.
-pub(crate) struct Space<R: Resolver>(drive::Space<R, Shared>);
-
-impl<R: Resolver> Build for Space<R> {
-  type Value = Datum<Shared>;
-
-  fn null(&mut self) -> Self::Value {
-    self.0.null()
-  }
-
-  fn int(&mut self, value: i32) -> Self::Value {
-    self.0.int(value)
-  }
-
-  fn float(&mut self, value: f64) -> Self::Value {
-    self.0.float(value)
-  }
-
-  fn string(&mut self, value: &str) -> Self::Value {
-    self.0.string(value)
-  }
-
-  fn boolean(&mut self, value: bool) -> Self::Value {
-    self.0.boolean(value)
-  }
-
-  fn enum_value(&mut self, name: &str) -> Self::Value {
-    self.0.enum_value(name)
-  }
-
-  fn list(&mut self, items: Vec<Self::Value>) -> Self::Value {
-    self.0.list(items)
-  }
-
-  fn object(&mut self, fields: Vec<(&str, Self::Value)>) -> Self::Value {
-    self.0.object(fields)
-  }
-
-  fn custom_scalar(&mut self, name: &str, input: &impl Input) -> Result<Self::Value, Refusal> {
-    self.0.custom_scalar(name, input)
-  }
-
-  fn custom_scalar_literal(
-    &mut self,
-    name: &str,
-    literal: &impl Literal,
-  ) -> Result<Self::Value, Refusal> {
-    self.0.custom_scalar_literal(name, literal)
-  }
-}
-
-impl<R: Resolver> session::Space for Space<R> {
-  fn is_null(&self, value: &Self::Value) -> bool {
-    self.0.is_null(value)
-  }
-
-  fn as_bool(&self, value: &Self::Value) -> Option<bool> {
-    self.0.as_bool(value)
-  }
-
-  fn as_str<'a>(&'a self, value: &'a Self::Value) -> Option<&'a str> {
-    self.0.as_str(value)
-  }
-
-  fn list_len(&self, value: &Self::Value) -> Option<usize> {
-    self.0.list_len(value)
-  }
-
-  fn list_item(&mut self, value: &Self::Value, index: usize) -> Self::Value {
-    self.0.list_item(value, index)
-  }
-
-  fn type_name<'a>(&'a self, value: &'a Self::Value) -> Option<&'a str> {
-    self.0.type_name(value)
-  }
-
-  fn coerce_leaf(&mut self, value: Self::Value, leaf: Leaf<'_>) -> Option<Self::Value> {
-    self.0.coerce_leaf(value, leaf)
-  }
-}
-
-impl<R: Resolver> WriteLeaf for Space<R> {
-  fn write_leaf<W: fmt::Write>(
-    &self,
-    value: &Self::Value,
-    json: &mut Json<W>,
-  ) -> Result<(), JsonError> {
-    drive::write_leaf(value, json)
   }
 }
 
@@ -396,10 +303,10 @@ async fn pull(
   }
 }
 
-type Cx<'c, R> = FieldCx<'c, Bytes, Space<R>, RequestContext<Served<R>>>;
-type SourceContext<'c, R> = SourceCx<'c, Bytes, Space<R>, RequestContext<Served<R>>>;
+type Cx<'c, R> = FieldCx<'c, Bytes, Space<R, Shared>, RequestContext<Served<R>>>;
+type SourceContext<'c, R> = SourceCx<'c, Bytes, Space<R, Shared>, RequestContext<Served<R>>>;
 
-impl<R, T> Resolve<'static, Bytes, Space<R>, RequestContext<Served<R>>, Owned<Bytes>>
+impl<R, T> Resolve<'static, Bytes, Space<R, Shared>, RequestContext<Served<R>>, Owned<Bytes>>
   for ByProgram<R, T>
 where
   R: Resolver<Context: Send + Sync> + Send + Sync,
@@ -451,9 +358,13 @@ where
   R: Resolver<Context: Send + Sync> + Send + Sync,
   T: RuntimeLite,
 {
-  fn begin(&mut self, cx: &RequestContext<Served<R>>, _: &Uploads) -> (Space<R>, Datum<Shared>) {
+  fn begin(
+    &mut self,
+    cx: &RequestContext<Served<R>>,
+    _: &Uploads,
+  ) -> (Space<R, Shared>, Datum<Shared>) {
     let context = cx.principal().context.clone();
-    (Space(drive::Space::of(&self.program, context)), Datum::Root)
+    (Space::of(&self.program, context), Datum::Root)
   }
 
   fn abandon(&mut self, token: ResolveToken) {

@@ -55,6 +55,10 @@ pub trait Kind: sealed::Sealed + Copy + fmt::Debug + 'static {
   #[doc(hidden)]
   type Stream<'s, T>: Stream<Item = T> + Unpin;
 
+  /// What reads a value off one parent.
+  #[doc(hidden)]
+  type OffParent: ?Sized + for<'c> Fn(&'c Object<Self>) -> Result<Value<Self>, Failure>;
+
   /// What answers one parent at once.
   #[doc(hidden)]
   type AtOnce<R: Resolver>: ?Sized
@@ -91,6 +95,7 @@ impl Kind for Shared {
   type Any = dyn Any + Send + Sync;
   type Dyn<'f, T> = Pin<Box<dyn Future<Output = T> + Send + 'f>>;
   type Stream<'s, T> = Pin<Box<dyn Stream<Item = T> + Send + 's>>;
+  type OffParent = dyn for<'c> Fn(&'c Object<Self>) -> Result<Value<Self>, Failure> + Send + Sync;
   type AtOnce<R: Resolver> = dyn for<'c> Fn(
       &'c R,
       &'c Object<Self>,
@@ -113,6 +118,7 @@ impl Kind for Local {
   type Any = dyn Any;
   type Dyn<'f, T> = Pin<Box<dyn Future<Output = T> + 'f>>;
   type Stream<'s, T> = Pin<Box<dyn Stream<Item = T> + 's>>;
+  type OffParent = dyn for<'c> Fn(&'c Object<Self>) -> Result<Value<Self>, Failure>;
   type AtOnce<R: Resolver> = dyn for<'c> Fn(
     &'c R,
     &'c Object<Self>,

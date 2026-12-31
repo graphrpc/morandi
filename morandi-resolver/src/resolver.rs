@@ -60,9 +60,9 @@ pub trait Resolver: 'static {
   /// source, before that call, and once for each event. For a mutation it is
   /// called for the resolver of each root field, and again for what is selected below that field,
   /// which so sees what the resolver has written. It is called when the first field of a view is
-  /// asked for, and never for a view of which nothing is asked. A call of an older view that was
-  /// given up may still hold its context when this is called. So `begin` must not wait for one to
-  /// be let go, such as the only connection of a pool.
+  /// asked for, which one that is read off its parent is not, and never for a view of which nothing
+  /// is asked. A call of an older view that was given up may still hold its context when this is
+  /// called. So `begin` must not wait for one to be let go, such as the only connection of a pool.
   fn begin(&self, context: &Self::Context) -> Self::Context {
     context.clone()
   }

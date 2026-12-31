@@ -13,7 +13,7 @@ use morandi_compiler::graphql::Budget;
 use super::{CostPolicy, Limits, Program};
 pub use super::{
   rounds::{CallId, Opening, Rounds, Sent},
-  value::{Datum, Space, write_leaf},
+  value::{Datum, Space},
 };
 pub use crate::table::{Done, Events, Opened};
 use crate::{Kind, Resolver};

@@ -39,8 +39,8 @@ const TURN: NonZeroU32 = NonZeroU32::MIN.saturating_add(4_095);
 /// It has one response. A subscription has many, which [`responses`](Self::responses) gives.
 ///
 /// It holds what it needs, so any runtime can take it as a task. Dropping it ends it, with each call
-/// that is out. One poll of it lends 4,096 fields at most, and others of its thread run between two.
-/// What its calls have answered by then goes in whole.
+/// that is out. One poll of it asks for 4,096 fields at most, and others of its thread run between
+/// two. What its calls have answered by then goes in whole, with all that is read off it.
 #[must_use = "an operation runs when it is awaited"]
 pub struct Operation<R: Resolver, K: Kind = Shared> {
   document: Document<R, K>,
@@ -475,14 +475,19 @@ impl<R: Resolver, K: Holds<R::Context>> Running<R, K> {
     self.session.poll_output(&mut |_, output| {
       next = Some(match output {
         Output::Next(next) => {
+          let answer = next.response();
+          // Most of it is written already, and what stands around that is short.
           let mut json = String::new();
-          let written = write_response_with(&mut json, next.response(), text, write_leaf);
-          match written {
-            Ok(()) => Next::More(Response {
+          let has_room = json
+            .try_reserve(answer.written_len().saturating_add(64))
+            .is_ok();
+          if has_room && write_response_with(&mut json, answer, text, write_leaf).is_ok() {
+            Next::More(Response {
               json,
-              has_errors: next.response().error_count() > 0,
-            }),
-            Err(_) => Next::Last(Response::broken()),
+              has_errors: answer.error_count() > 0,
+            })
+          } else {
+            Next::Last(Response::broken())
           }
         }
         Output::Failed(failed) => Next::Last(Response::refused::<K>(failed.errors(), text)),

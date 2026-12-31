@@ -90,7 +90,7 @@ pub use app::Principal;
   docsrs,
   doc(cfg(all(any(feature = "std", feature = "alloc"), target_has_atomic = "ptr")))
 )]
-pub use app::{App, Challenge, Denial, Handler, InvalidChallenge, WriteLeaf};
+pub use app::{App, Challenge, Denial, Handler, InvalidChallenge};
 #[cfg(all(feature = "std", target_has_atomic = "ptr"))]
 #[cfg_attr(docsrs, doc(cfg(all(feature = "std", target_has_atomic = "ptr"))))]
 pub use binding::LateHeaders;

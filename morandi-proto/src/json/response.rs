@@ -505,7 +505,8 @@ where
     if !first {
       json.punct(',')?;
     }
-    if object {
+    // Members that were written together have their keys in their text.
+    if object && !child.is_siblings() {
       match key {
         Segment::Field(name) => json.string(name)?,
         // Unreachable: an object's children are keyed by response key, and only a list's are
@@ -570,6 +571,10 @@ where
     }
     Node::Bool(flag) => {
       json.bool(flag)?;
+      None
+    }
+    Node::Written(text) | Node::Siblings(text) => {
+      json.written(text)?;
       None
     }
     Node::List(children) => {

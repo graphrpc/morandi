@@ -9,13 +9,13 @@ use morandi_proto::{
   json::{self, Json},
   session,
 };
-use morandi_compiler::schema::Schema;
+use morandi_compiler::schema::{FieldRow, Schema};
 
 use super::{
   Program, Table,
   written::{self, writes},
 };
-use crate::{Fields, Held, Items, Kind, Resolver, Utf8Bytes, Value, Written};
+use crate::{Fields, Held, Items, Kind, Resolver, Utf8Bytes, Value, Written, caught::caught};
 
 /// One value of an operation.
 #[derive(Clone, Debug)]
@@ -155,6 +155,28 @@ impl<R: Resolver, K: Kind> session::Space for Space<R, K> {
       Datum::Root | Datum::Event(_) | Datum::Written(_) => None,
     }
   }
+
+  fn reads(&self, field: FieldRow) -> bool {
+    self.table.rows.is_off_parent(field.get())
+  }
+
+  fn read(&mut self, field: FieldRow, parent: &Datum<K>) -> Option<Datum<K>> {
+    let Datum::Answered(Value::Object(parent)) = parent else {
+      return None;
+    };
+    // A panic of the application's code is no value. The field is asked for once more then, and its
+    // panic there is the field's error.
+    let value = caught(|| self.table.rows.off_parent(field.get(), parent))??;
+    Some(Datum::Answered(value))
+  }
+
+  fn write_leaf<W: fmt::Write>(
+    &self,
+    value: &Datum<K>,
+    json: &mut Json<W>,
+  ) -> Result<(), json::Error> {
+    write_leaf(value, json)
+  }
 }
 
 /// `value` as the response has it where the schema says `leaf`, or `None` where it may not stand
@@ -190,7 +212,7 @@ fn is_value_of(schema: &Schema, of: EnumLeaf<'_>, name: &str) -> bool {
 }
 
 /// Writes a leaf that [`Space`] let stand, or a part of an error's `extensions`.
-pub fn write_leaf<K: Kind, W: fmt::Write>(
+pub(super) fn write_leaf<K: Kind, W: fmt::Write>(
   value: &Datum<K>,
   json: &mut Json<W>,
 ) -> Result<(), json::Error> {
