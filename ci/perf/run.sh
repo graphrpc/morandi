@@ -551,17 +551,6 @@ materialise() {
   # "do not extract the modification time".
   git archive "$head_sha" | tar -x -m -C "$PERF_WORK/head"
   git archive "$base_sha" | tar -x -m -C "$PERF_WORK/base"
-  # A pre-0.14 merge-base declared `tokora` on its moving `main` branch, which now holds 0.14;
-  # pin the extracted base manifest to the last pre-0.14 tokora commit so the base side builds.
-  python3 - "$PERF_WORK/base/Cargo.toml" <<'PY'
-import pathlib, sys
-p = pathlib.Path(sys.argv[1])
-old = 'git = "https://crates.io/crates/tokora", branch = "main"'
-new = 'git = "https://crates.io/crates/tokora", rev = "fb7a9090d89d2c00efb7655a82e85c0ac7243461"'
-text = p.read_text(encoding="utf-8")
-if old in text:
-    p.write_text(text.replace(old, new, 1), encoding="utf-8")
-PY
 
   # What each side's manifests declare, as cargo reads them. `--no-deps` resolves nothing.
   for side in head base; do

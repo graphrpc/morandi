@@ -249,7 +249,7 @@ fn a_build_of_ones_own() {
   let file: String = resolvers(file).split_whitespace().collect();
   for wanted in [
     "fntheirs(&self,parent:&A,",
-    "lend(|__morandi_row:&Self|&__morandi_row.mine)",
+    "lend(|__morandi_row:&Self|{&__morandi_row.mine}",
   ] {
     assert!(file.contains(wanted), "{file}");
   }

@@ -13,7 +13,7 @@
    "typeDepth": 9
   },
   "sdl": "morandi/tests/fixtures/schemas/introspection_defaults.graphql",
-  "sdlSha256": "f30d2c11bb454c1f68429e22e2f2abe8c6aac2d2d68b0f77840fd62989ac2d17",
+  "sdlSha256": "fc6bb3e91d0215faf1bbb9fdf8b923006b328aef5c35281a486e80e8a699435a",
   "query": "morandi/tests/fixtures/executables/introspection_query.graphql",
   "querySha256": "961143d934d6b10de7bfc594b678ac9a31b5873a922585297cea81d9bf6979ae"
  },
