@@ -118,14 +118,14 @@ fn ws_discarded_and_silent_outputs_do_not_retain_oversized_scratch() {
   use std::string::String;
 
   use bytes_1::Bytes;
+  use morandi_compiler::schema::Schema;
+  use morandi_parser::graphql::Syntactic;
   use morandi_proto::{
     FieldRequest, Leaf, Owned, SourceField,
     coerce::{Build, Input, Literal, Refusal},
     json::{Error as JsonError, Json},
     session::{FieldCx, Resolution, Resolve, ResolveToken, SourceCx, Space},
   };
-  use morandi_compiler::schema::Schema;
-  use morandi_parser::graphql::Syntactic;
 
   use crate::{
     Action, App, Authorized, ClassConfig, Handler, LimitKind, Principal, RequestContext,
@@ -593,14 +593,14 @@ fn batch_ws_complete_forward_and_outlive_avoid_quadratic_scans() {
   use std::sync::Arc;
 
   use bytes_1::Bytes;
+  use morandi_compiler::schema::Schema;
+  use morandi_parser::graphql::Syntactic;
   use morandi_proto::{
     FieldRequest, Leaf, Owned, SourceField,
     coerce::{Build, Input, Literal, Refusal},
     json::{Error as JsonError, Json},
     session::{FieldCx, Resolution, Resolve, SourceCx, Space},
   };
-  use morandi_compiler::schema::Schema;
-  use morandi_parser::graphql::Syntactic;
 
   use crate::{
     Action, App, Authorized, ClassConfig, Connection, Handler, Options, Principal, RequestContext,
@@ -954,14 +954,14 @@ fn sse_unwritable_fallback_over_limit_emits_response_bytes_limit_hit() {
   use std::sync::Arc;
 
   use bytes_1::Bytes;
+  use morandi_compiler::schema::Schema;
+  use morandi_parser::graphql::Syntactic;
   use morandi_proto::{
     FieldRequest, Leaf, Owned, SourceField,
     coerce::{Build, Input, Literal, Refusal},
     json::{Error as JsonError, Json},
     session::{FieldCx, Resolution, Resolve, SourceCx, Space},
   };
-  use morandi_compiler::schema::Schema;
-  use morandi_parser::graphql::Syntactic;
 
   use crate::{
     Action, App, Authorized, ClassConfig, Connection, Event, Handler, LimitKind, Options,
@@ -1104,14 +1104,14 @@ fn complete_in_later_read_under_backpressure_cancels_before_source_opens() {
   };
 
   use bytes_1::Bytes;
+  use morandi_compiler::schema::Schema;
+  use morandi_parser::graphql::Syntactic;
   use morandi_proto::{
     FieldRequest, Leaf, Owned, SourceField,
     coerce::{Build, Input, Literal, Refusal},
     json::{Error as JsonError, Json},
     session::{FieldCx, Resolution, Resolve, SourceCx, Space},
   };
-  use morandi_compiler::schema::Schema;
-  use morandi_parser::graphql::Syntactic;
 
   use crate::{
     Action, App, Authorized, ClassConfig, Connection, EndReason, Handler, Options, Principal,

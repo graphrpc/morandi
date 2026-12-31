@@ -1,10 +1,10 @@
 //! The `type_defaults` tree: each `Default` holds what the schema says, compiled and run.
 
-use packvec::Utf8Bytes;
 use morandi_codegen_fixture::{
   facts_types::Cents,
   type_defaults::app::{Circle, Color, NamedValue, NoDefault, Page, Settings, ShapeValue},
 };
+use packvec::Utf8Bytes;
 
 /// `circle` is the one named `name`, with every other field at its default.
 fn is_circle(circle: &Circle, name: &str) {

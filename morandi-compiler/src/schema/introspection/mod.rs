@@ -179,7 +179,11 @@ pub fn to_sdl(response: &str) -> Result<String, IntrospectionError> {
 /// It is an error rather than an `unwrap` because "unreachable" is a claim, and a claim that costs
 /// a `Result` arm is cheaper than a claim that costs a panic in a server.
 fn parse(sdl: &str) -> Result<TypeSystemDocument<&'_ str>, IntrospectionError> {
-  syntactic::parse(morandi_parser::graphql::syntactic::type_system_document, sdl).map_err(|errors| {
+  syntactic::parse(
+    morandi_parser::graphql::syntactic::type_system_document,
+    sdl,
+  )
+  .map_err(|errors| {
     IntrospectionError::Response(ResponseError::new(
       ResponseErrorKind::UnparsableSdl,
       std::format!("{errors:?}"),

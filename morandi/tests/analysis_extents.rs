@@ -1052,7 +1052,9 @@ mod lossless {
     let syntax: Vec<Location> = analysis
       .diagnostics()
       .iter()
-      .filter(|diagnostic: &&Diagnostic| diagnostic.code().as_str().starts_with("morandi::syntax::"))
+      .filter(|diagnostic: &&Diagnostic| {
+        diagnostic.code().as_str().starts_with("morandi::syntax::")
+      })
       .map(|diagnostic: &Diagnostic| diagnostic.primary())
       .collect::<Vec<Location>>();
     let model = analysis.model();
@@ -1173,7 +1175,9 @@ mod lossless {
     let syntax: Vec<Location> = analysis
       .diagnostics()
       .iter()
-      .filter(|diagnostic: &&Diagnostic| diagnostic.code().as_str().starts_with("morandi::syntax::"))
+      .filter(|diagnostic: &&Diagnostic| {
+        diagnostic.code().as_str().starts_with("morandi::syntax::")
+      })
       .map(|diagnostic: &Diagnostic| diagnostic.primary())
       .collect::<Vec<Location>>();
     assert!(

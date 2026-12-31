@@ -5,8 +5,8 @@ use std::{
   sync::Arc,
 };
 
-use quote::ToTokens;
 use morandi_compiler::graphqlx::{Def, DefId, DefKind, MemberId, Model, TyId, TyKind};
+use quote::ToTokens;
 use syn::{Ident, ItemTrait, Path, TraitItem, ext::IdentExt};
 use vitrina_codegen::ItemModel;
 

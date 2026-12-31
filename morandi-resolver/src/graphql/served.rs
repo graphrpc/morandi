@@ -2,7 +2,9 @@
 
 use std::{borrow::ToOwned, boxed::Box};
 
-use morandi_compiler::schema::{InputValueDef, PackedType, RootOperation, Schema, TypeId, TypeKind};
+use morandi_compiler::schema::{
+  InputValueDef, PackedType, RootOperation, Schema, TypeId, TypeKind,
+};
 
 use crate::table::check::{Of, Served, ServedField, ServedInput, ServedType};
 

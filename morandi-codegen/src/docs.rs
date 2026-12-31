@@ -18,11 +18,11 @@
 
 use std::{borrow::Cow, cell::Cell, collections::BTreeMap, ops::Range};
 
+use morandi_compiler::graphqlx::{Analysis, Bound, Def, DefKind, Member, PackageKind, SourceId};
 use proc_macro2::Span;
 use pulldown_cmark::{
   BrokenLink, CodeBlockKind, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd,
 };
-use morandi_compiler::graphqlx::{Analysis, Bound, Def, DefKind, Member, PackageKind, SourceId};
 use syn::{AttrStyle, Attribute, Expr, ExprLit, Ident, Lit, Meta, MetaNameValue, Path};
 use tokora::diagnostic::Location;
 

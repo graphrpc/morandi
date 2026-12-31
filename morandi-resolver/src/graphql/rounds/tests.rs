@@ -1,8 +1,8 @@
 use std::{collections::BTreeSet, sync::Arc};
 
-use morandi_proto::{Executor, Leaf, Limits, Owned, Values, coerce::Coerced};
 use morandi_compiler::schema::Schema;
 use morandi_parser::{graphql::Syntactic, lexer::tokora::utils::IntoComponents as _};
+use morandi_proto::{Executor, Leaf, Limits, Owned, Values, coerce::Coerced};
 
 use super::Positions;
 use crate::{

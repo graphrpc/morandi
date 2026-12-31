@@ -6,9 +6,9 @@ use std::{
   sync::{Arc, Mutex, PoisonError},
 };
 
+use morandi_compiler::graphqlx::{Collection, Tier};
 use proc_macro2::Span;
 use quote::ToTokens;
-use morandi_compiler::graphqlx::{Collection, Tier};
 use syn::{
   Attribute, ExprPath, Ident, Path, Type,
   parse::{Parse, Parser},

@@ -1,5 +1,7 @@
+use morandi_codegen_fixture::unions::unions::{
+  Edge, Either, Page, Repo, SearchResult, Shelf, User,
+};
 use packvec::Utf8Bytes;
-use morandi_codegen_fixture::unions::unions::{Edge, Either, Page, Repo, SearchResult, Shelf, User};
 
 fn user(name: &'static str) -> User {
   User::new(Utf8Bytes::from_static(name))

@@ -23,8 +23,8 @@ mod support;
 use core::hint::black_box;
 
 use crate::support::{
-  CORPUS, Entry, apollo_lex, apollo_parse, apollo_parse_and_traverse, print_gate, run_gate,
-  morandi_lex, morandi_parse, morandi_parse_and_traverse,
+  CORPUS, Entry, apollo_lex, apollo_parse, apollo_parse_and_traverse, morandi_lex, morandi_parse,
+  morandi_parse_and_traverse, print_gate, run_gate,
 };
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 
@@ -38,7 +38,9 @@ fn bench_entry(c: &mut Criterion, entry: &Entry) {
   {
     let mut group = c.benchmark_group(format!("tier0_lex/{}", entry.name));
     group.throughput(bytes.clone());
-    group.bench_function("morandi", |b| b.iter(|| black_box(morandi_lex(black_box(src)))));
+    group.bench_function("morandi", |b| {
+      b.iter(|| black_box(morandi_lex(black_box(src))))
+    });
     group.bench_function("apollo", |b| {
       b.iter(|| black_box(apollo_lex(black_box(src))))
     });

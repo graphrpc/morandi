@@ -7,9 +7,9 @@ use std::{
   path::{Path, PathBuf},
 };
 
+use morandi_codegen::{SpanKind, SpanPart, SpanTable};
 use serde::Deserialize;
 use serde_json::Value;
-use morandi_codegen::{SpanKind, SpanPart, SpanTable};
 
 use crate::{DONE, FAILED, UNUSABLE, table};
 

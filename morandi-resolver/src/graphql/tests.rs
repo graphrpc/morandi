@@ -1,6 +1,8 @@
 use core::error::Error;
 use std::sync::{Arc, Mutex};
 
+use morandi_compiler::schema::Schema;
+use morandi_parser::{graphql::Syntactic, lexer::tokora::utils::IntoComponents as _};
 use morandi_proto::{
   EnumLeaf, FieldRequest, Leaf, Limits, Owned, SourceField,
   coerce::Input as _,
@@ -10,8 +12,6 @@ use morandi_proto::{
     Session, SessionLimits, SourceCx,
   },
 };
-use morandi_compiler::schema::Schema;
-use morandi_parser::{graphql::Syntactic, lexer::tokora::utils::IntoComponents as _};
 
 use super::{
   Table,

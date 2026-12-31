@@ -1,8 +1,8 @@
 //! Numeric literal lowering: suffixed integers, shortest-width floats and `const` `NonZero`
 //! matches, with range and finiteness checks at every primitive leaf.
 
-use proc_macro2::Span;
 use morandi_compiler::graphqlx::IntValue;
+use proc_macro2::Span;
 use syn::{Expr, Ident, parse_quote};
 
 use crate::rust_type::FloatWidth;

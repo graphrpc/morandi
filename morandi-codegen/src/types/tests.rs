@@ -1,8 +1,8 @@
-use quote::ToTokens;
 use morandi_compiler::graphqlx::{
   Analysis, DefId, IntegerProvider, Layout, Limits, MemberId, Model, Namespace, Options, Package,
   SourceFile, Tier, analyze as analyze_packages, schema,
 };
+use quote::ToTokens;
 use syn::{ImplItem, Item, Type, parse_quote};
 use tokora::diagnostic::{Diagnose, Location};
 use vitrina_codegen::ViewSpec;

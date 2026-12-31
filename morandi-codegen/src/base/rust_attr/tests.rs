@@ -1,7 +1,7 @@
 use core::cell::RefCell;
 
-use quote::ToTokens;
 use morandi_compiler::graphqlx::{Analysis, Def, Diagnostics, MemberId, Model, Namespace, schema};
+use quote::ToTokens;
 use tokora::diagnostic::Diagnose;
 
 use super::*;

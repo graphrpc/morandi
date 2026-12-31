@@ -3,11 +3,11 @@ use std::{
   num::NonZero,
 };
 
-use packvec::Utf8Bytes;
 use morandi_codegen_fixture::{
   Inline,
   routes::routes::{Buf, Forms, Node, Opts, Page, Query, String as SchemaString, u8 as SchemaU8},
 };
+use packvec::Utf8Bytes;
 
 #[test]
 fn each_form_of_a_route_names_the_type_it_was_written_for() {

@@ -27,8 +27,8 @@
 
 use std::fmt::Write as _;
 
-use serde_json::Value as Oracle;
 use morandi::json::{DEFAULT_MAX_DEPTH, ReadErrorKind, Value, read};
+use serde_json::Value as Oracle;
 
 /// How many texts are written and read by both.
 const CASES: u32 = 1500;

@@ -1,8 +1,8 @@
 use core::time::Duration;
 
-use packvec::Utf8Bytes;
 use morandi_codegen_fixture::borrowed::borrowed::{Filter, Uses, Wrap};
 use morandi_codegen_ops::schema::ops::{Each, Equal, Order, Slot, Test, text::Like};
+use packvec::Utf8Bytes;
 use vitrina::Presence;
 
 #[test]

@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use packvec::Utf8Bytes;
 use morandi_codegen_fixture::generic::{
   self,
   generic::{
@@ -10,6 +9,7 @@ use morandi_codegen_fixture::generic::{
     RoutedKeyHolder, ScopeWrap, Shelf, Tree, User, Wrap,
   },
 };
+use packvec::Utf8Bytes;
 use vitrina::Presence;
 
 fn field_types(q: &Query) -> (&User, &Option<User>, &User, &User) {

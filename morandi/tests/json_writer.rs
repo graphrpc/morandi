@@ -554,7 +554,10 @@ fn a_syntax_error_is_written_as_a_request_error() {
   let errors = syntactic::parse(executable_document, BROKEN)
     .expect_err("an unterminated string does not parse");
   let error = errors.first().expect("the refusal");
-  assert_eq!(error.code().as_str(), "morandi::syntax::unterminated-string");
+  assert_eq!(
+    error.code().as_str(),
+    "morandi::syntax::unterminated-string"
+  );
 
   let limits = Limits::default();
   let entry = RequestError::from_diagnose(&limits, error).expect("well under both ceilings");

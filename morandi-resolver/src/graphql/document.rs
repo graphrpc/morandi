@@ -7,7 +7,6 @@ use core::{
 };
 use std::{string::String, sync::Arc};
 
-use morandi_proto::{RequestErrors, json::Lines};
 use morandi_compiler::{
   graphql::{Diagnostic, Scratch, Sink, validate_executable},
   schema::{Schema, diagnostic::Diagnose},
@@ -17,6 +16,7 @@ use morandi_parser::{
   layer::Report,
   lexer::tokora::utils::IntoComponents as _,
 };
+use morandi_proto::{RequestErrors, json::Lines};
 
 use super::{Operation, Program, Response};
 use crate::{Held, Holds, Kind, Resolver, Shared, Utf8Bytes};

@@ -1,6 +1,13 @@
 // The examples of the README need these features, and a gate in each of them would show on GitHub.
 #![cfg_attr(all(any(feature = "std", feature = "alloc"), feature = "graphql", feature = "validator"), doc = include_str!("../README.md"))]
-#![cfg_attr(not(all(any(feature = "std", feature = "alloc"), feature = "graphql", feature = "validator")), doc = "A GraphQL toolkit: parse, check, run and serve, each part by itself.")]
+#![cfg_attr(
+  not(all(
+    any(feature = "std", feature = "alloc"),
+    feature = "graphql",
+    feature = "validator"
+  )),
+  doc = "A GraphQL toolkit: parse, check, run and serve, each part by itself."
+)]
 #![cfg_attr(not(feature = "std"), no_std)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![cfg_attr(docsrs, allow(unused_attributes))]

@@ -128,14 +128,14 @@ fn the_last_message_of_a_mutation_is_owed_until_it_is_written() {
 fn accept_socket_does_not_rescan_deferred_messages() {
   use core::{fmt, num::NonZeroU32};
 
+  use morandi_compiler::schema::Schema;
+  use morandi_parser::graphql::Syntactic;
   use morandi_proto::{
     Leaf,
     coerce::{Build, Input, Literal, Refusal},
     json::{Error as JsonError, Json},
     session::Space,
   };
-  use morandi_compiler::schema::Schema;
-  use morandi_parser::graphql::Syntactic;
 
   use crate::{
     Action, App, Authorized, ClassConfig, Connection, Now, Principal, SchemaClass, SchemaSet,
@@ -279,14 +279,14 @@ fn accept_socket_does_not_rescan_deferred_messages() {
 fn deferred_pings_keep_memory_bounded_by_ceiling() {
   use core::{fmt, num::NonZeroU32};
 
+  use morandi_compiler::schema::Schema;
+  use morandi_parser::graphql::Syntactic;
   use morandi_proto::{
     Leaf,
     coerce::{Build, Input, Literal, Refusal},
     json::{Error as JsonError, Json},
     session::Space,
   };
-  use morandi_compiler::schema::Schema;
-  use morandi_parser::graphql::Syntactic;
 
   use crate::{
     Action, App, Authorized, ClassConfig, Connection, Now, Principal, SchemaClass, SchemaSet,

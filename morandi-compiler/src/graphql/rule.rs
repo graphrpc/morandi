@@ -420,7 +420,9 @@ impl Rule {
       Self::FragmentSpreadsMustNotFormCycles => {
         Code::new("morandi::validation::fragment-spreads-must-not-form-cycles")
       }
-      Self::FragmentSpreadIsPossible => Code::new("morandi::validation::fragment-spread-is-possible"),
+      Self::FragmentSpreadIsPossible => {
+        Code::new("morandi::validation::fragment-spread-is-possible")
+      }
       Self::ValuesOfCorrectType => Code::new("morandi::validation::values-of-correct-type"),
       Self::InputObjectFieldNames => Code::new("morandi::validation::input-object-field-names"),
       Self::InputObjectFieldUniqueness => {

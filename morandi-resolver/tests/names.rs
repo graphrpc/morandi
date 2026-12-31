@@ -198,7 +198,10 @@ fn macros_accept_type_named_k_and_local_names() {
 
   let _ = <U as Output<Shared>>::into_value(U::K(K { row: 7 }));
   let _ = <union_k::K as Output<Shared>>::into_value(union_k::K::Row(union_k::Row));
-  assert_eq!(<object_str::str as morandi_resolver::ObjectType>::NAME, "Row");
+  assert_eq!(
+    <object_str::str as morandi_resolver::ObjectType>::NAME,
+    "Row"
+  );
   let row = object_str::str { value: 9 };
   assert_eq!(row.value, 9);
   let _ = <object_str::str as Output<Shared>>::into_value(row);

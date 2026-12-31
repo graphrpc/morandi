@@ -2,8 +2,8 @@
 
 use std::collections::BTreeSet;
 
-use quote::ToTokens;
 use morandi_compiler::graphqlx::{Cx, Def, Diagnostic, PackageId, TyKind};
+use quote::ToTokens;
 use syn::{
   ExprPath, Path, Type,
   ext::IdentExt,

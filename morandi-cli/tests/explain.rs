@@ -7,13 +7,13 @@ use std::{
   path::{Path, PathBuf},
 };
 
-use serde_json::{Value, json};
+use morandi_cli::{Command, MANIFEST, explain, run, table};
 use morandi_codegen::{
   Base, CodegenOptions,
   build::Schema,
   graphqlx::{Layout, Limits, Options, Package, SourceFile, Tier, schema},
 };
-use morandi_cli::{Command, MANIFEST, explain, run, table};
+use serde_json::{Value, json};
 
 /// A directory of one test's own, empty.
 struct Scratch(PathBuf);

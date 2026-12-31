@@ -304,7 +304,8 @@ fn a_declined_retro_wrap_is_not_counted() {
 #[test]
 #[should_panic(expected = "the graphql lossless event stream was refused")]
 fn a_malformed_stream_panics_naming_the_dialect() {
-  let _ = morandi::parser::graphql::lossless::runner::test_support::structure_without_tokens("a", 0);
+  let _ =
+    morandi::parser::graphql::lossless::runner::test_support::structure_without_tokens("a", 0);
 }
 
 /// Every delimiter pair a dialect declares reaches **its own** report, and one it does not
@@ -397,10 +398,10 @@ fn each_declared_delimiter_pair_reaches_its_own_report() {
 /// the test failing.
 #[test]
 fn the_substrate_walks_refuse_a_raw_kind_outside_the_space() {
-  use rowan::{GreenNodeBuilder, Language, NodeOrToken, SyntaxKind as Raw, TextSize};
   use morandi::parser::lossless::project::{
     Node, ProjectErrorKind, extent_of, node_extent, reject_holes, verify_root_kind,
   };
+  use rowan::{GreenNodeBuilder, Language, NodeOrToken, SyntaxKind as Raw, TextSize};
 
   const FOREIGN: u16 = 60_000;
   let refusal = ProjectErrorKind::<K>::InvalidRawKind(FOREIGN);

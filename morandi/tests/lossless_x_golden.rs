@@ -114,11 +114,11 @@
 
 use std::{collections::BTreeSet, fmt::Write as _, path::PathBuf};
 
-use rowan::{NodeOrToken, WalkEvent};
 use morandi::parser::graphqlx::{
   kinds::SyntaxKind as K,
   lossless::{SyntaxNode, parse_document, parse_type_system_document},
 };
+use rowan::{NodeOrToken, WalkEvent};
 
 /// The environment variable that turns a comparison run into a blessing run.
 const UPDATE_VAR: &str = "UPDATE_GOLDEN";

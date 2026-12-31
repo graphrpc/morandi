@@ -228,7 +228,10 @@ fn skipping_a_one_of_keeps_its_non_null_member_layer() {
   )]);
   let model = analysis.model();
   let choice = model
-    .lookup(morandi_compiler::graphqlx::Namespace::Type, "^::app::Choice")
+    .lookup(
+      morandi_compiler::graphqlx::Namespace::Type,
+      "^::app::Choice",
+    )
     .expect("Choice");
   let id = member_id(model, "^::app::Choice", "id");
 

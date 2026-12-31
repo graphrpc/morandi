@@ -6,9 +6,9 @@
 
 use std::collections::BTreeMap;
 
+use morandi_compiler::graphqlx::{Collection, Cx, DefId, Diagnostic, Tier};
 use proc_macro2::Span;
 use quote::ToTokens;
-use morandi_compiler::graphqlx::{Collection, Cx, DefId, Diagnostic, Tier};
 use syn::{
   Attribute, ExprPath, GenericArgument, Ident, Path, PathArguments, PathSegment, ReturnType, Type,
   TypePath, ext::IdentExt, parse_quote,

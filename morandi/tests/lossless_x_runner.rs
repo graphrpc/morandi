@@ -218,5 +218,6 @@ fn a_tree_that_is_too_deep_is_an_answer_too() {
 #[test]
 #[should_panic(expected = "the graphqlx lossless event stream was refused")]
 fn a_malformed_stream_panics_naming_the_graphqlx_sink() {
-  let _ = morandi::parser::graphqlx::lossless::runner::test_support::structure_without_tokens("a", 0);
+  let _ =
+    morandi::parser::graphqlx::lossless::runner::test_support::structure_without_tokens("a", 0);
 }

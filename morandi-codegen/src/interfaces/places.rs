@@ -2,8 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use quote::ToTokens;
 use morandi_compiler::graphqlx::{DefId, Model};
+use quote::ToTokens;
 use syn::{Item, Path, PathArguments, ext::IdentExt};
 use tokora::diagnostic::Location;
 

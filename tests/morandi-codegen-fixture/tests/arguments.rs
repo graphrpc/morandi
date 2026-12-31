@@ -1,11 +1,11 @@
 //! The `arguments` tree: the struct of each field's arguments, compiled and run.
 
-use packvec::Utf8Bytes;
-use serde_json::{from_str, to_string};
 use morandi_codegen_fixture::arguments::app::{
   AnswersUserOrdersArgs, NodeRelatedArgs, Order, QueryUserArgs, Range, UserOrdersArgs,
   UserRelatedArgs,
 };
+use packvec::Utf8Bytes;
+use serde_json::{from_str, to_string};
 
 fn tags() -> Vec<Utf8Bytes> {
   vec![Utf8Bytes::from_static("new")]

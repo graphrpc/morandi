@@ -6,9 +6,9 @@ use std::{
   sync::Arc,
 };
 
+use morandi_compiler::graphqlx::{DefId, Diagnostic, Model, Origin, TypeExprId};
 use proc_macro2::TokenStream;
 use quote::ToTokens;
-use morandi_compiler::graphqlx::{DefId, Diagnostic, Model, Origin, TypeExprId};
 use syn::{
   Item, Path, Type, TypePath,
   visit_mut::{self, VisitMut},

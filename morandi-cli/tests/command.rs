@@ -7,12 +7,12 @@ use std::{
   time::SystemTime,
 };
 
+use morandi_cli::{Command, MANIFEST, run};
 use morandi_codegen::{
   Base, BaseForm, BaseNames, CodegenOptions,
   build::{self, Directory, Schema},
   graphqlx::{Layout, Limits, Lowering, Options, Tier, schema},
 };
-use morandi_cli::{Command, MANIFEST, run};
 
 /// A directory of one test's own, empty.
 struct Scratch(PathBuf);

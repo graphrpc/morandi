@@ -2,8 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use quote::{ToTokens, format_ident, quote};
 use morandi_compiler::graphqlx::{Def, DefId, DefKind, Member, MemberId, TyKind, TypeExprId};
+use quote::{ToTokens, format_ident, quote};
 use syn::{GenericArgument, Ident, Path, PathArguments, Type, ext::IdentExt};
 use tokora::diagnostic::Location;
 use vitrina_codegen::FieldIdent;
@@ -624,8 +624,9 @@ fn object(
           check_table_type(cx, field, rt, false);
         }
         let field = field.name();
-        lines
-          .push(quote!((#field, ::morandi_resolver::lend(|__morandi_row: &Self| &__morandi_row.#ident))));
+        lines.push(
+          quote!((#field, ::morandi_resolver::lend(|__morandi_row: &Self| &__morandi_row.#ident))),
+        );
       } else {
         cx.report(report(
           DiagnosticKind::Unsupported,
@@ -784,7 +785,10 @@ fn method(
   };
 
   let (takes, given) = match &args {
-    Some(args) => (quote!(__morandi_args: &self::#args), quote!(__morandi_args,)),
+    Some(args) => (
+      quote!(__morandi_args: &self::#args),
+      quote!(__morandi_args,),
+    ),
     None => (quote!(_: &()), TokenStream::new()),
   };
   let call = quote!(<__MorandiR as self::#trait_>::#method);

@@ -44,7 +44,6 @@
 
 use std::{collections::BTreeMap, path::PathBuf};
 
-use rowan::{GreenNodeBuilder, Language, NodeOrToken};
 use morandi::parser::{
   graphqlx::{
     ast::{Document, ExecutableDocument, TypeSystemDocument},
@@ -62,6 +61,7 @@ use morandi::parser::{
   },
   lossless::ast::CastNode,
 };
+use rowan::{GreenNodeBuilder, Language, NodeOrToken};
 
 #[path = "support/braces.rs"]
 mod braces;

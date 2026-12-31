@@ -1506,8 +1506,14 @@ fn each_place_keeps_graphqls_code_for_a_name_that_names_nothing() {
         "morandi::schema::undefined-implements-interface",
         at(schema, text, "Nope", 0)
       ),
-      ("morandi::schema::undefined-type", at(schema, text, "Gone", 0)),
-      ("morandi::schema::undefined-type", at(schema, text, "Lost", 0)),
+      (
+        "morandi::schema::undefined-type",
+        at(schema, text, "Gone", 0)
+      ),
+      (
+        "morandi::schema::undefined-type",
+        at(schema, text, "Lost", 0)
+      ),
       (
         "morandi::graphqlx::unresolved-path",
         at(schema, text, "Nowhere", 0)

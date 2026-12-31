@@ -2,11 +2,11 @@
 
 use std::{collections::BTreeMap, rc::Rc};
 
-use proc_macro2::TokenStream;
-use quote::quote;
 use morandi_compiler::graphqlx::{
   Def, DefId, DefKind, Diagnostic, MemberId, Origin, TypeExprId, TypeParam,
 };
+use proc_macro2::TokenStream;
+use quote::quote;
 use syn::{Attribute, Expr, Ident, Path, Type, ext::IdentExt, parse_quote};
 use vitrina_codegen::{EnumModel, ItemModel, VariantModel, ViewImpl};
 

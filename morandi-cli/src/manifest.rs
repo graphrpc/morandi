@@ -3,7 +3,6 @@
 
 use std::{collections::BTreeSet, ops::Range};
 
-use serde::Deserialize;
 use morandi_codegen::{
   Accessor, ArgumentOptions, BaseForm, BaseNames, CodegenOptions, Derives,
   DiagnosticKind as CodegenKind, ExternPackage, InterfaceOptions, SerdeOptions,
@@ -14,6 +13,7 @@ use morandi_codegen::{
   },
   syn::{Ident, Path},
 };
+use serde::Deserialize;
 use toml::Spanned;
 
 /// The directives of GraphQL's own, none of which names one of the base's.

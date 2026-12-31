@@ -62,7 +62,6 @@ use std::{
   path::{Path, PathBuf},
 };
 
-use rowan::{GreenNodeBuilder, Language};
 use morandi::parser::{
   graphql::{
     ast::{Document, ExecutableDocument, TypeSystemDocument},
@@ -86,6 +85,7 @@ use morandi::parser::{
     project::{MissingChild, UnexpectedChild},
   },
 };
+use rowan::{GreenNodeBuilder, Language};
 
 // The span-extent support module, shared with `syntactic_span_extent.rs`. This gate reads only
 // its alphabet, its injector and its `Debug` walk — the four-part checker and the discriminating
@@ -3932,7 +3932,8 @@ const UNWITNESSED: &[(&str, &str)] = &[
 fn every_report_and_build_site_has_a_measured_answer() {
   // The census, per file and family: `grep -c ' recover::report_unexpected('` and the three
   // ` recover::unclosed_*(` spellings over the code lines of `graphql/lossless/*.rs`.
-  let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../morandi-parser/src/graphql/lossless");
+  let dir =
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../morandi-parser/src/graphql/lossless");
   let mut in_source: BTreeMap<(String, &str), usize> = BTreeMap::new();
   for entry in std::fs::read_dir(&dir).expect("the lossless sources are readable") {
     let path = entry.expect("an entry").path();

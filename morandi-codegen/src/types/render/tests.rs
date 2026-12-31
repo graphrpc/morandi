@@ -1,7 +1,7 @@
-use quote::ToTokens;
 use morandi_compiler::graphqlx::{
   Layout, Limits, Options, Package, SourceFile, Tier, analyze as analyze_packages, schema,
 };
+use quote::ToTokens;
 use syn::{Item, Type};
 
 use crate::{CodegenOptions, test_support::generate};

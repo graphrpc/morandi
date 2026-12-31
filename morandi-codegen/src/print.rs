@@ -53,8 +53,8 @@
 
 use std::panic::{self, AssertUnwindSafe};
 
-use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
 use morandi_compiler::graphqlx::{DefId, Limits};
+use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
 use syn::{
   Attribute, Expr, ForeignItem, Ident, ImplItem, Item, ItemMod, Lit, Macro, Pat, TraitItem, Type,
   TypeParamBound, Visibility, visit::Visit,

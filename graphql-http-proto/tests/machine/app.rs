@@ -11,6 +11,8 @@ use graphql_http_proto::{
   App, ClassConfig, Handler, LateHeaders, Principal, RequestContext, ResponseHeaderError,
   ResponseHeaders, SchemaClass, SchemaSet, Ticket, UploadId,
 };
+use morandi_compiler::schema::Schema;
+use morandi_parser::graphql::{Syntactic, ast::InputValue};
 use morandi_proto::{
   ArgumentSourceRef, FieldRequest, Leaf, Owned, SourceField,
   coerce::{Build, Input, InputKind, Literal, Refusal},
@@ -18,8 +20,6 @@ use morandi_proto::{
   json::{Error, Json},
   session::{FieldCx, FieldError, OpId, Resolution, Resolve, ResolveToken, SourceCx, Space},
 };
-use morandi_compiler::schema::Schema;
-use morandi_parser::graphql::{Syntactic, ast::InputValue};
 
 const OPERATOR: &str = "scalar Upload \
                         type Query { hello: String slow: String strict: String! big(n: Int!): String tag: String \

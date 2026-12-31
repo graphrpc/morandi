@@ -2,9 +2,9 @@
 
 use std::{borrow::Cow, collections::BTreeMap, rc::Rc};
 
+use morandi_compiler::graphqlx::{DefId, Diagnostic, MemberId, ModuleId, TypeExprId};
 use proc_macro2::Span;
 use quote::ToTokens;
-use morandi_compiler::graphqlx::{DefId, Diagnostic, MemberId, ModuleId, TypeExprId};
 use syn::{
   Expr, ExprPath, Ident, Type, TypePath,
   ext::IdentExt,

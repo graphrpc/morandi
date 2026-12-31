@@ -3,11 +3,11 @@
 
 use core::cell::RefCell;
 
-use quote::format_ident;
 use morandi_compiler::graphqlx::{
   Analysis, Bound, Cx, Def, DefKind, Diagnostics, Layout, Limits, Options, Package, Packages,
   SourceFile, SourceId, Tier, Visitor, analyze as analyze_packages, schema, visit,
 };
+use quote::format_ident;
 use syn::parse_quote;
 use tokora::diagnostic::Diagnose;
 

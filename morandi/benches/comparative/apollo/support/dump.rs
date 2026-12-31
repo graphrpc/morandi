@@ -39,8 +39,8 @@
 
 use core::fmt::Write as _;
 
-use sha2::{Digest as _, Sha256};
 use morandi::parser::graphql::lossless::SyntaxNode;
+use sha2::{Digest as _, Sha256};
 
 use super::{CORPUS, Entry, morandi_parse};
 

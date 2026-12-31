@@ -39,8 +39,8 @@
 //! Shared by the sweeps that parse broken texts, `lossless_x_mutation.rs`,
 //! `lossless_x_roundtrip.rs` and `lossless_x_parity.rs`, and by `recovery_graphqlx.rs`.
 
-use rowan::{NodeOrToken, TextRange, WalkEvent};
 use morandi::parser::graphqlx::{kinds::SyntaxKind as K, lossless::SyntaxNode};
+use rowan::{NodeOrToken, TextRange, WalkEvent};
 
 /// What a walk read: how many modules, and how many of those hold an `Error` node.
 #[derive(Clone, Copy, Debug, Default)]

@@ -3,11 +3,11 @@
 use core::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 
-use proc_macro2::Span;
 use morandi_compiler::graphqlx::{
   Cx, Def, DefId, Diagnostic, Member, MemberId, Model, ModuleId, SourceMap, TyId, TyKind, TypeExpr,
   TypeExprId,
 };
+use proc_macro2::Span;
 use syn::{Ident, Path, Type};
 use tokora::diagnostic::{Diagnose, Location, Severity};
 use vitrina_codegen::{FieldModel, VariantModel};

@@ -1,10 +1,10 @@
 use core::cell::RefCell;
 
-use quote::format_ident;
 use morandi_compiler::graphqlx::{
   Analysis, Def, DefId, Layout, Limits, Model, Namespace, Options, Package, SourceFile, Tier,
   analyze as analyze_packages, schema,
 };
+use quote::format_ident;
 use syn::{Attribute, Expr, Lit, Meta, Visibility, parse_quote};
 
 use tokora::diagnostic::Diagnose;

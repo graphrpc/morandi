@@ -1150,8 +1150,9 @@ mod lossless {
     }
     let openers = unclosed_openers(text);
     for (code, start, end) in ours.iter().skip(1) {
-      let at_an_opener =
-        code == "morandi::syntax::unclosed-delimiter" && *end == start + 1 && openers.contains(start);
+      let at_an_opener = code == "morandi::syntax::unclosed-delimiter"
+        && *end == start + 1
+        && openers.contains(start);
       let at_the_end = code == "morandi::syntax::unexpected-end-of-input"
         && *start == text.len()
         && *end == text.len();

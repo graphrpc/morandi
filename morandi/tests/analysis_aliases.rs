@@ -1590,7 +1590,10 @@ fn shared_subtrees_default_chains_implementations_and_deep_lists() {
   list_codes.sort_unstable();
   assert_eq!(
     list_codes,
-    [TYPEREF_MISUSE, "morandi::schema::field-type-not-output-type"],
+    [
+      TYPEREF_MISUSE,
+      "morandi::schema::field-type-not-output-type"
+    ],
     "{:#?}",
     list_res.diagnostics()
   );

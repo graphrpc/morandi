@@ -1,7 +1,7 @@
 //! Objects and non-`@oneOf` input objects.
 
-use proc_macro2::Span;
 use morandi_compiler::graphqlx::{Def, Member, MemberId};
+use proc_macro2::Span;
 use syn::{Ident, Path, Type, Visibility, ext::IdentExt, parse_quote};
 use vitrina_codegen::{
   ClearSpec, CommonOptions, Conversion, CtorRole, DefaultConstSpec, DefaultFnSpec, DefaultMode,

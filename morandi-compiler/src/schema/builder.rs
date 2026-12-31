@@ -4956,8 +4956,9 @@ impl SchemaBuilder {
   /// If a constant in [`builtin`] stops parsing, which is a defect in this crate rather than in
   /// any input. `builtin_sdl_parses` in the build test suite is the standing guard.
   fn parse_builtin(sdl: &'static str) -> TypeSystemDocument<&'static str> {
-    syntactic::parse(type_system_document, sdl)
-      .expect("morandi's own built-in SDL must parse; this is a defect in morandi, not in the input")
+    syntactic::parse(type_system_document, sdl).expect(
+      "morandi's own built-in SDL must parse; this is a defect in morandi, not in the input",
+    )
   }
 
   /// Reads the three built-in documents, parsing them at most once per process.

@@ -100,7 +100,7 @@ mod support;
 
 use core::hint::black_box;
 
-use crate::support::oracle::{Schemas, build_schemas, build_morandi_schema, corpus};
+use crate::support::oracle::{Schemas, build_morandi_schema, build_schemas, corpus};
 use apollo_compiler::{
   ExecutableDocument as ApolloExecutable, Schema as ApolloSchema, ast as apollo_ast,
 };
@@ -293,8 +293,13 @@ fn validators(criterion: &mut Criterion) {
             project_executable_document_recovered(black_box(&lossless_parse), workload.query)
               .expect("the kept parse is of the query");
           let mut sink = First::new();
-          let verdict =
-            validate_executable(schemas.morandi(), &document, &mut scratch, &budget, &mut sink);
+          let verdict = validate_executable(
+            schemas.morandi(),
+            &document,
+            &mut scratch,
+            &budget,
+            &mut sink,
+          );
           black_box(verdict.is_ok())
         });
       });
@@ -345,8 +350,13 @@ fn validators(criterion: &mut Criterion) {
       bencher.iter(|| {
         let document = morandi_parse(black_box(workload.query));
         let mut sink = First::new();
-        let verdict =
-          validate_executable(schemas.morandi(), &document, &mut scratch, &budget, &mut sink);
+        let verdict = validate_executable(
+          schemas.morandi(),
+          &document,
+          &mut scratch,
+          &budget,
+          &mut sink,
+        );
         black_box(verdict.is_ok())
       });
     });

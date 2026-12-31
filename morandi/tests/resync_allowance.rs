@@ -1509,7 +1509,10 @@ fn gql_str_lexemes(src: &str, max_tokens: Option<usize>) -> usize {
 
 #[cfg(feature = "graphql")]
 fn gql_slice_lexemes(src: &str, max_tokens: Option<usize>) -> usize {
-  lex_items::<morandi::lexer::graphql::lossless::LosslessLexer<'_, &[u8]>>(src.as_bytes(), max_tokens)
+  lex_items::<morandi::lexer::graphql::lossless::LosslessLexer<'_, &[u8]>>(
+    src.as_bytes(),
+    max_tokens,
+  )
 }
 
 #[cfg(feature = "graphqlx")]

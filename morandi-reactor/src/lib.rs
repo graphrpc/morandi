@@ -57,15 +57,15 @@ pub use graphql_http_proto::{
   Expiry, Representation, RequestContext, ResponseHeaderError, ResponseHeaders, Ticket,
   UploadContentType, UploadError,
 };
-pub use morandi_proto::{
-  self, FieldRequest, Owned, SourceField,
-  session::{FieldCx, FieldError, SourceCx},
-};
 pub use handler::{
   Answer, AsyncHandler, AuthRequest, ConnectionId, ServerApp, ServerEvent, SourceAnswer,
   SourceStream,
 };
 pub use memory::MemoryUse;
+pub use morandi_proto::{
+  self, FieldRequest, Owned, SourceField,
+  session::{FieldCx, FieldError, SourceCx},
+};
 pub use options::{Options, OptionsError, Resolved};
 pub use revoke::Revoker;
 pub use server::Server;

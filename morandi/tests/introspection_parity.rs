@@ -96,14 +96,14 @@ use std::{
   path::PathBuf,
 };
 
-use serde_json::Value;
-use sha2::{Digest as _, Sha256};
 use morandi::{
   json::write_response_with,
   parser::graphql::syntactic::{self, executable_document, type_system_document},
   proto::{Executor, Leaf, Values},
   validator::Schema,
 };
+use serde_json::Value;
+use sha2::{Digest as _, Sha256};
 
 // ------------------------------------------------------------------------------------------
 // the fixtures, and the record each one has to produce
@@ -440,7 +440,11 @@ impl Comparison {
     if morandi != graphql_js {
       self.differ(
         path,
-        format!("morandi {} | graphql-js {}", show(morandi), show(graphql_js)),
+        format!(
+          "morandi {} | graphql-js {}",
+          show(morandi),
+          show(graphql_js)
+        ),
       );
     }
   }
@@ -468,7 +472,9 @@ impl Comparison {
       return;
     }
     for (key, theirs) in graphql_js.as_object().into_iter().flatten() {
-      let Some(ours) = morandi.get(key) else { continue };
+      let Some(ours) = morandi.get(key) else {
+        continue;
+      };
       match key.as_str() {
         "__schema" => self.schema(ours, theirs),
         _ => self.exact(key, ours, theirs),
@@ -482,7 +488,9 @@ impl Comparison {
       return;
     }
     for (key, theirs) in graphql_js.as_object().into_iter().flatten() {
-      let Some(ours) = morandi.get(key) else { continue };
+      let Some(ours) = morandi.get(key) else {
+        continue;
+      };
       let here = format!("{path}.{key}");
       match key.as_str() {
         "types" => self.types(&here, ours, theirs),
@@ -499,7 +507,8 @@ impl Comparison {
 
   /// `__schema.types`: difference 1 (the type set itself must match graphql-js exactly).
   fn types(&mut self, path: &str, morandi: &Value, graphql_js: &Value) {
-    let (Some(ours), Some(theirs)) = (self.named(path, morandi), self.named(path, graphql_js)) else {
+    let (Some(ours), Some(theirs)) = (self.named(path, morandi), self.named(path, graphql_js))
+    else {
       return self.exact(path, morandi, graphql_js);
     };
 
@@ -548,7 +557,9 @@ impl Comparison {
     let kind = graphql_js["kind"].as_str().unwrap_or_default();
     let name = graphql_js["name"].as_str().unwrap_or_default();
     for (key, theirs) in graphql_js.as_object().into_iter().flatten() {
-      let Some(ours) = morandi.get(key) else { continue };
+      let Some(ours) = morandi.get(key) else {
+        continue;
+      };
       let here = format!("{path}.{key}");
       match key.as_str() {
         "fields" => {
@@ -585,7 +596,9 @@ impl Comparison {
       return;
     }
     for (key, theirs) in graphql_js.as_object().into_iter().flatten() {
-      let Some(ours) = morandi.get(key) else { continue };
+      let Some(ours) = morandi.get(key) else {
+        continue;
+      };
       let here = format!("{path}.{key}");
       match key.as_str() {
         "args" => {
@@ -601,7 +614,9 @@ impl Comparison {
       return;
     }
     for (key, theirs) in graphql_js.as_object().into_iter().flatten() {
-      let Some(ours) = morandi.get(key) else { continue };
+      let Some(ours) = morandi.get(key) else {
+        continue;
+      };
       let here = format!("{path}.{key}");
       match key.as_str() {
         "defaultValue" => self.default_value(&here, ours, theirs),
@@ -615,7 +630,9 @@ impl Comparison {
       return;
     }
     for (key, theirs) in graphql_js.as_object().into_iter().flatten() {
-      let Some(ours) = morandi.get(key) else { continue };
+      let Some(ours) = morandi.get(key) else {
+        continue;
+      };
       self.exact(&format!("{path}.{key}"), ours, theirs);
     }
   }
@@ -667,7 +684,9 @@ impl Comparison {
     }
     let name = graphql_js["name"].as_str().unwrap_or_default();
     for (key, theirs) in graphql_js.as_object().into_iter().flatten() {
-      let Some(ours) = morandi.get(key) else { continue };
+      let Some(ours) = morandi.get(key) else {
+        continue;
+      };
       let here = format!("{path}.{key}");
       match key.as_str() {
         "locations" => {
@@ -713,7 +732,9 @@ impl Comparison {
     };
     let literal = match Const::parse(ours) {
       Ok(literal) => literal,
-      Err(error) => return self.differ(path, format!("morandi's `{ours}` does not parse: {error}")),
+      Err(error) => {
+        return self.differ(path, format!("morandi's `{ours}` does not parse: {error}"));
+      }
     };
     let printed = literal.print();
     if printed != ours {
@@ -748,7 +769,8 @@ impl Comparison {
     if morandi.is_null() && graphql_js.is_null() {
       return false;
     }
-    let (Some(ours), Some(theirs)) = (self.named(path, morandi), self.named(path, graphql_js)) else {
+    let (Some(ours), Some(theirs)) = (self.named(path, morandi), self.named(path, graphql_js))
+    else {
       self.exact(path, morandi, graphql_js);
       return false;
     };

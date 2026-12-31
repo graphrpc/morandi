@@ -12,13 +12,13 @@ use std::{
   rc::Rc,
 };
 
-use proc_macro2::Span;
-use quote::ToTokens;
 use morandi_compiler::graphqlx::{
   Collection, Def, DefId, Diagnostic, LiteralKind, MemberId, Model, ObjectEntry, TyId, TyKind,
   TypeExprId, ValueId, ValueKind,
 };
 use morandi_lexer::decode_string_value_to_string;
+use proc_macro2::Span;
+use quote::ToTokens;
 use syn::{
   AngleBracketedGenericArguments, Attribute, Block, Expr, ExprArray, ExprBlock, ExprCall,
   ExprMacro, ExprMethodCall, ExprPath, ExprTuple, GenericArgument, Ident, LitByteStr, Local,

@@ -6,10 +6,10 @@ use core::cell::OnceCell;
 use std::collections::BTreeSet;
 use std::{borrow::Cow, collections::BTreeMap, rc::Rc};
 
-use quote::ToTokens;
 use morandi_compiler::graphqlx::{
   Def, DefId, DefKind, Diagnostic, Member, MemberId, Model, ModuleId, SourceMap, TyId, TypeExprId,
 };
+use quote::ToTokens;
 use syn::{Ident, Path, Type, ext::IdentExt};
 use tokora::diagnostic::Location;
 use vitrina_codegen::{FieldIdent, FieldModel, ItemModel, VariantModel};

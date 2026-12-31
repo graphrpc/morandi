@@ -3,8 +3,8 @@
 
 use std::{collections::BTreeSet, rc::Rc};
 
-use quote::ToTokens;
 use morandi_compiler::graphqlx::{Def, DefKind, Diagnostic, Origin, TyKind};
+use quote::ToTokens;
 use syn::{Attribute, Ident, Path, Type, parse_quote};
 
 use crate::{

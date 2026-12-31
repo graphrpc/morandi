@@ -6,8 +6,8 @@ use std::{
   rc::Rc,
 };
 
-use quote::ToTokens;
 use morandi_compiler::graphqlx::{Def, DefId, DefKind, Diagnostic, TypeExprId};
+use quote::ToTokens;
 use syn::{GenericArgument, PathArguments, Type, ext::IdentExt};
 
 use crate::{

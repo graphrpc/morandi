@@ -1,10 +1,10 @@
 use core::any::TypeId;
 
-use packvec::Utf8Bytes;
 use morandi_codegen_fixture::{
   app::{Scope as AppScope, app::Node},
   legacy::{Scope as LegacyScope, legacy::Article},
 };
+use packvec::Utf8Bytes;
 
 #[test]
 fn two_trees_live_side_by_side() {

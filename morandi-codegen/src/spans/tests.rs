@@ -1,10 +1,10 @@
 use std::{fs, path::PathBuf};
 
-use proc_macro2::TokenStream;
-use quote::ToTokens;
 use morandi_compiler::graphqlx::{
   Def, Layout, Limits, Model, Namespace, Options, Package, SourceFile, Tier, schema,
 };
+use proc_macro2::TokenStream;
+use quote::ToTokens;
 use syn::{ext::IdentExt, parse::Parser, parse_quote};
 use tokora::diagnostic::{Diagnose, Location};
 

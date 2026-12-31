@@ -2,8 +2,8 @@
 
 use std::{collections::BTreeMap, fmt};
 
-use quote::ToTokens;
 use morandi_compiler::graphqlx::{Collection, Def, Diagnostic};
+use quote::ToTokens;
 use syn::ExprPath;
 use tokora::diagnostic::Location;
 use vitrina_codegen::PinnedView;

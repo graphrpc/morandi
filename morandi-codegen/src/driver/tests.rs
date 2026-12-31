@@ -1,8 +1,8 @@
-use quote::format_ident;
 use morandi_compiler::graphqlx::{
   Analysis, Def, Diagnostic, DiagnosticKind as MorandiKind, Layout, Limits, Namespace, Options,
   Package, SourceFile, Tier, analyze as analyze_packages, schema, validation,
 };
+use quote::format_ident;
 use syn::parse_quote;
 use tokora::diagnostic::{Code, Diagnose, Location, Severity};
 use vitrina_codegen::{FieldIdent, FieldModel, ItemModel, StructModel, StructShape};

@@ -3,8 +3,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use proc_macro2::{Span, TokenStream};
 use morandi_compiler::graphqlx::DefId;
+use proc_macro2::{Span, TokenStream};
 use syn::{GenericArgument, Ident, Item, Path, PathArguments, Type, parse_quote};
 
 use crate::{

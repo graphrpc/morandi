@@ -9,6 +9,7 @@ use core::{
 use std::{boxed::Box, string::String, sync::Arc};
 
 use futures_util::{Stream, StreamExt as _, stream::FuturesUnordered};
+use morandi_parser::graphql::ast::OperationDefinition;
 use morandi_proto::{
   Owned, RequestErrorResult, get_operation,
   json::{Tape, write_request_error_result_with, write_response_with},
@@ -17,7 +18,6 @@ use morandi_proto::{
     SessionLimits, SourceEnd,
   },
 };
-use morandi_parser::graphql::ast::OperationDefinition;
 
 use super::{
   Document, Variable,

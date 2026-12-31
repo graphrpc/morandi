@@ -4,8 +4,8 @@
   reason = "clippy takes packvec's text for a key that can change"
 )]
 
-use packvec::Utf8Bytes;
 use morandi_codegen_fixture::aliases::app::{self, Color, Found, Page, Query, User};
+use packvec::Utf8Bytes;
 
 fn text(text: &'static str) -> Utf8Bytes {
   Utf8Bytes::from_static(text)

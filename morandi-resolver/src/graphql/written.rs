@@ -2,12 +2,12 @@
 
 use std::{string::String, vec::Vec};
 
+use morandi_compiler::schema::Schema;
+use morandi_parser::lexer::{DecimalFloat, NORMALIZED_FLOAT_LEN, Sign, normalize_decimal_float};
 use morandi_proto::{
   ArgumentSourceRef, Arguments,
   coerce::{Build, Coerced, Input, InputKind, Literal, LiteralKind, Refusal, coerce_literal},
 };
-use morandi_compiler::schema::Schema;
-use morandi_parser::lexer::{DecimalFloat, NORMALIZED_FLOAT_LEN, Sign, normalize_decimal_float};
 
 use super::value::Datum;
 use crate::{Failure, Fields, Items, Kind, Utf8Bytes, Written};

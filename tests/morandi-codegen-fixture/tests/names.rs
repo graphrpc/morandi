@@ -1,4 +1,3 @@
-use packvec::{Bytes, Utf8Bytes};
 use morandi_codegen_fixture::names::{
   names::{
     Box as SchemaBox, None as SchemaNone, Option as SchemaOption, Result as SchemaResult,
@@ -8,6 +7,7 @@ use morandi_codegen_fixture::names::{
   packvec::Blob,
   vitrina::Marker,
 };
+use packvec::{Bytes, Utf8Bytes};
 
 #[test]
 fn names_that_are_rusts_own_compile_and_answer() {

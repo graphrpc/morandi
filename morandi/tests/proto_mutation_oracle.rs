@@ -592,8 +592,9 @@ fn upstream_has_not_drifted() {
     return;
   };
   let path = std::path::Path::new(&root).join(UPSTREAM_FILE);
-  let text = std::fs::read_to_string(&path)
-    .unwrap_or_else(|error| panic!("MORANDI_GRAPHQL_JS is set but {path:?} is unreadable: {error}"));
+  let text = std::fs::read_to_string(&path).unwrap_or_else(|error| {
+    panic!("MORANDI_GRAPHQL_JS is set but {path:?} is unreadable: {error}")
+  });
   let lines: Vec<&str> = text.lines().collect();
 
   let mut verified = 0usize;

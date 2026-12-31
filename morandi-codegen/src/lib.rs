@@ -339,6 +339,7 @@ pub use facts::TypeInfo;
 pub use generator::{Base, Generator, Position};
 pub use held::HeldType;
 pub use items::{Item, ItemBody, Items};
+pub use morandi_compiler::graphqlx;
 pub use options::{
   ArgumentOptions, BaseForm, BaseNames, CodegenOptions, Derives, InterfaceOptions, SerdeOptions,
   TypeFacts,
@@ -351,7 +352,6 @@ pub use proc_macro2;
 pub use quote;
 pub use run::{Generated, Run, generate_run};
 pub use rust_type::{Role, RoleView, RustType, Shape};
-pub use morandi_compiler::graphqlx;
 pub use spans::{SpanKind, SpanPart, SpanPlace, SpanSource, SpanTable};
 pub use syn;
 pub use tokora::diagnostic;

@@ -1,11 +1,11 @@
 //! The `wire` tree: its items under serde, in the JSON that GraphQL speaks.
 
-use serde::{Serialize, de::DeserializeOwned};
-use serde_json::{from_str, to_string};
 use morandi_codegen_fixture::wire::wire::{
   Both, Color, EdgeUserValue, Filter, Holder, Listed, NodeValue, Opts, Page, Patch, Pick, Range,
   Repo, Scores, Search, Shelf, Slot, Tag, Taken, User, Wrapped,
 };
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::{from_str, to_string};
 
 /// What `json` reads as, written again.
 fn read<T: Serialize + DeserializeOwned>(json: &str) -> String {

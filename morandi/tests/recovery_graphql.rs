@@ -625,7 +625,10 @@ mod lossless {
       let at = text.rfind('{').expect("the body's brace");
       assert_eq!(
         lent(&Lossless::new(), text),
-        [(String::from("morandi::syntax::unexpected-token"), at..at + 1)],
+        [(
+          String::from("morandi::syntax::unexpected-token"),
+          at..at + 1
+        )],
         "{text}: one report, at the body's brace"
       );
       let answer = read(text);
@@ -1658,7 +1661,10 @@ mod lossless {
   fn a_headers_first_report_keeps_its_place() {
     let text = "type T @d(x: 1 { f: Int } scalar S";
     let at = text.find('{').expect("the body's brace");
-    let brace = (String::from("morandi::syntax::unexpected-token"), at..at + 1);
+    let brace = (
+      String::from("morandi::syntax::unexpected-token"),
+      at..at + 1,
+    );
     let mut reached = 0usize;
     for max in 0..=4 * lexemes(text) {
       let limits = LosslessLimits::default().with_max_produce_events(max);
@@ -1679,7 +1685,10 @@ mod lossless {
     let at = text.find('?').expect("the unknown character");
     assert_eq!(
       lent(&Lossless::new(), text).first(),
-      Some(&(String::from("morandi::syntax::unknown-character"), at..at + 1)),
+      Some(&(
+        String::from("morandi::syntax::unknown-character"),
+        at..at + 1
+      )),
       "{text}"
     );
   }
@@ -1698,7 +1707,10 @@ mod lossless {
       "directive @d(\"d\" scalar S",
     ] {
       let at = text.rfind('S').expect("the name behind the keyword");
-      let colon = (String::from("morandi::syntax::unexpected-token"), at..at + 1);
+      let colon = (
+        String::from("morandi::syntax::unexpected-token"),
+        at..at + 1,
+      );
       let mut reached = 0usize;
       for max in 0..=4 * lexemes(text) {
         let limits = LosslessLimits::default().with_max_produce_events(max);

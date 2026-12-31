@@ -1,7 +1,7 @@
 //! Constants: a function, and a `const` item where the value is one.
 
-use quote::quote;
 use morandi_compiler::graphqlx::{Def, Diagnostic};
+use quote::quote;
 use syn::{Attribute, parse_quote};
 use tokora::diagnostic::Diagnose;
 

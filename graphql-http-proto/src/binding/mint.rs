@@ -17,14 +17,6 @@ use std::sync::Weak;
 use std::{collections::VecDeque, sync::Arc, vec::Vec};
 
 use bytes_1::Bytes;
-use morandi_proto::{
-  Limits, Owned, RequestErrorResult, RequestErrors,
-  cost::{CostPolicy, PreparedCost},
-  session::{
-    FieldError, Flow, OpId, OpRequest, OpenRefusal, OperationKind, OperationKinds, Output,
-    ReserveRefusal, ResolveToken, Session, SessionAction, SessionLimits, SourceEnd,
-  },
-};
 use morandi_compiler::{
   graphql::{Budget, Diagnostic, Scratch, Sink, validate_executable},
   schema::Schema,
@@ -32,6 +24,14 @@ use morandi_compiler::{
 use morandi_parser::{
   graphql::{Syntactic, ast::ExecutableDocument},
   lexer::tokora::utils::IntoComponents as _,
+};
+use morandi_proto::{
+  Limits, Owned, RequestErrorResult, RequestErrors,
+  cost::{CostPolicy, PreparedCost},
+  session::{
+    FieldError, Flow, OpId, OpRequest, OpenRefusal, OperationKind, OperationKinds, Output,
+    ReserveRefusal, ResolveToken, Session, SessionAction, SessionLimits, SourceEnd,
+  },
 };
 
 use super::{SchemaClass, Ticket};

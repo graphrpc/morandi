@@ -66,7 +66,9 @@ use core::{fmt, ops::Range};
 use std::collections::TryReserveError;
 
 use derive_more::{IsVariant, TryUnwrap, Unwrap};
-use morandi_compiler::schema::{DirectiveLocation, PackedType, Schema, Sym, Text, TypeId, TypeKind};
+use morandi_compiler::schema::{
+  DirectiveLocation, PackedType, Schema, Sym, Text, TypeId, TypeKind,
+};
 
 use super::FieldSite;
 

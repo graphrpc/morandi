@@ -2,9 +2,9 @@
 
 use std::collections::BTreeSet;
 
+use morandi_compiler::graphqlx::{Def, Member, MemberId, Model, TyId, TyKind};
 use proc_macro2::TokenStream;
 use quote::ToTokens;
-use morandi_compiler::graphqlx::{Def, Member, MemberId, Model, TyId, TyKind};
 use syn::ext::IdentExt;
 use vitrina_codegen::ItemModel;
 

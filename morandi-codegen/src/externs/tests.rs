@@ -1,8 +1,8 @@
 use core::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use quote::ToTokens;
 use morandi_compiler::graphqlx::{Def, DefId, Member, MemberId, Model, Namespace};
+use quote::ToTokens;
 use syn::{Path, Type, parse_quote};
 use tokora::diagnostic::{Diagnose, Location};
 use vitrina_codegen::{FieldModel, VariantModel};

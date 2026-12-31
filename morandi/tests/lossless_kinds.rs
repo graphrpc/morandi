@@ -1,7 +1,7 @@
 #![cfg(all(feature = "rowan_0_17", feature = "std", feature = "graphql"))]
 
-use rowan::Language;
 use morandi::parser::graphql::{kinds::SyntaxKind as K, lossless::GraphQLLang};
+use rowan::Language;
 
 #[test]
 fn every_kind_round_trips_through_raw() {

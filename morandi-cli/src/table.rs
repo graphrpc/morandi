@@ -6,9 +6,9 @@ use std::{
   path::{Path, PathBuf},
 };
 
+use morandi_codegen::{SpanKind, SpanPart, SpanPlace, SpanSource, SpanTable, build};
 use serde::Deserialize;
 use serde_json::Value;
-use morandi_codegen::{SpanKind, SpanPart, SpanPlace, SpanSource, SpanTable, build};
 
 /// Why a table that stands beside a file is not believed.
 #[derive(Debug)]

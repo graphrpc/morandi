@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, HashMap};
 
-use packvec::Utf8Bytes;
 use morandi_codegen_fixture::app::app::{
   CycleA, CycleB, Filter, Node, Params, Pick, User, Wrapper,
   models::{Priority, Status},
 };
+use packvec::Utf8Bytes;
 
 fn sample_user() -> User {
   User::new(

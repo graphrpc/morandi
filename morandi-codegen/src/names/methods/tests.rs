@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
-use proc_macro2::Span;
 use morandi_compiler::graphqlx::{DefId, MemberId, Model, Namespace, schema};
+use proc_macro2::Span;
 use syn::{Ident, ImplItem, Item, Type, parse_quote};
 use tokora::diagnostic::{Diagnose, Severity};
 use vitrina_codegen::{

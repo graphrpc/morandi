@@ -685,7 +685,9 @@ fn graphql_recovering_refusal(src: &str, what: &str) -> GraphqlRefusal {
 #[cfg(feature = "graphql")]
 #[test]
 fn a_fragment_missing_its_brace_is_refused_where_the_brace_belongs() {
-  use morandi::{lexer::graphql::syntactic::SyntacticTokenKind, parser::graphql::error::Expectation};
+  use morandi::{
+    lexer::graphql::syntactic::SyntacticTokenKind, parser::graphql::error::Expectation,
+  };
 
   let src = "{ ... on Q x }";
   let x = src.find('x').expect("the witness holds its stray name");
@@ -719,7 +721,9 @@ fn a_fragment_missing_its_brace_is_refused_where_the_brace_belongs() {
 #[cfg(feature = "graphql")]
 #[test]
 fn a_braceless_fragment_chain_returns_rather_than_aborting() {
-  use morandi::{lexer::graphql::syntactic::SyntacticTokenKind, parser::graphql::error::Expectation};
+  use morandi::{
+    lexer::graphql::syntactic::SyntacticTokenKind, parser::graphql::error::Expectation,
+  };
 
   // THE GUARD, AND IT MUST STAY FIRST — see this function's docs.
   let short = braceless_inline_fragments(3);
@@ -2876,9 +2880,11 @@ impl Dialect {
       Self::Graphql => morandi::parser::graphql::lossless::parse_document_with_limits(src, limits)
         .diagnostics()
         .is_empty(),
-      Self::Graphqlx => morandi::parser::graphqlx::lossless::parse_document_with_limits(src, limits)
-        .diagnostics()
-        .is_empty(),
+      Self::Graphqlx => {
+        morandi::parser::graphqlx::lossless::parse_document_with_limits(src, limits)
+          .diagnostics()
+          .is_empty()
+      }
     }
   }
 }
@@ -3296,7 +3302,8 @@ fn every_cycle_keeps_its_stack_margin() {
 ))]
 fn recorded_worst_graphqlx_boundary() -> usize {
   const NAME: &str = "const WORST_GRAPHQLX_LOSSLESS_BOUNDARY: usize = ";
-  let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../morandi-lexer/src/limits.rs");
+  let file =
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../morandi-lexer/src/limits.rs");
   let text = std::fs::read_to_string(&file)
     .unwrap_or_else(|error| panic!("{} is unreadable: {error}", file.display()));
   text
@@ -3876,7 +3883,8 @@ fn a_refusal_ends_every_document_root() {
     src: &str,
     limits: LosslessLimits,
   ) -> (usize, String, Option<(core::ops::Range<usize>, bool)>) {
-    let p = morandi::parser::graphqlx::lossless::parse_type_system_document_with_limits(src, limits);
+    let p =
+      morandi::parser::graphqlx::lossless::parse_type_system_document_with_limits(src, limits);
     project(p.diagnostics(), p.syntax().text().to_string())
   }
   fn glx_exec(

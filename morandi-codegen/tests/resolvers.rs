@@ -1256,7 +1256,10 @@ fn ladder_each_step_alone() {
     compact.contains("\"b\",::morandi_resolver::blocking("),
     "{file}"
   );
-  assert!(compact.contains("\"l\",::morandi_resolver::level("), "{file}");
+  assert!(
+    compact.contains("\"l\",::morandi_resolver::level("),
+    "{file}"
+  );
 
   // 2. Own type alone (applies to methods on the type).
   let (file, _) = build(
@@ -1289,7 +1292,10 @@ fn ladder_each_step_alone() {
     compact.contains("\"b\",::morandi_resolver::blocking("),
     "{file}"
   );
-  assert!(compact.contains("\"l\",::morandi_resolver::level("), "{file}");
+  assert!(
+    compact.contains("\"l\",::morandi_resolver::level("),
+    "{file}"
+  );
 
   // 4. Interface alone (applies to methods of implementing objects).
   let (file, _) = build(
@@ -1655,7 +1661,11 @@ fn conflict_locations_labels_and_object_resolution() {
                        type A implements I1 & I2 @sync { x(n: Int): Int  y(n: Int): Int }\n";
   let (file, _) =
     build("resolved-iface-type", resolved_type, Calls::Shared).expect("type resolves conflict");
-  assert_eq!(file.matches("::morandi_resolver::now(").count(), 2, "{file}");
+  assert_eq!(
+    file.matches("::morandi_resolver::now(").count(),
+    2,
+    "{file}"
+  );
 }
 
 #[test]
@@ -1753,7 +1763,9 @@ fn sync_on_root_in_all_three_call_forms() {
     );
     assert_eq!(
       compact
-        .matches("::morandi_resolver::now(|__morandi_resolver:&__MorandiR,_:&::morandi_resolver::Root,")
+        .matches(
+          "::morandi_resolver::now(|__morandi_resolver:&__MorandiR,_:&::morandi_resolver::Root,"
+        )
         .count(),
       2,
       "{label}: {shown}"

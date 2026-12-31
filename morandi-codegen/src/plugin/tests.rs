@@ -1,9 +1,9 @@
 use std::sync::Mutex;
 
-use quote::{ToTokens, format_ident, quote};
 use morandi_compiler::graphqlx::{
   Analysis, Def, DefId, DefKind, Diagnostic, Member, Model, Namespace,
 };
+use quote::{ToTokens, format_ident, quote};
 use syn::parse_quote;
 use tokora::diagnostic::{Code, Diagnose, Severity};
 use vitrina_codegen::{FieldIdent, FieldModel, ItemModel, StructModel, StructShape};

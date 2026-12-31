@@ -1,5 +1,5 @@
-use quote::ToTokens;
 use morandi_compiler::graphqlx::{Def, Namespace, schema};
+use quote::ToTokens;
 use syn::{ImplItem, Item, ItemEnum, ItemImpl, Meta, parse_quote};
 
 use crate::{

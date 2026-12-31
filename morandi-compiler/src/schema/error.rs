@@ -658,8 +658,12 @@ impl SchemaErrorKind {
         Code::new("morandi::schema::duplicate-directive-definition")
       }
       Self::DuplicateSchemaDefinition => Code::new("morandi::schema::duplicate-schema-definition"),
-      Self::DuplicateRootOperationType => Code::new("morandi::schema::duplicate-root-operation-type"),
-      Self::UndefinedRootOperationType => Code::new("morandi::schema::undefined-root-operation-type"),
+      Self::DuplicateRootOperationType => {
+        Code::new("morandi::schema::duplicate-root-operation-type")
+      }
+      Self::UndefinedRootOperationType => {
+        Code::new("morandi::schema::undefined-root-operation-type")
+      }
       Self::RootOperationTypeNotObject => {
         Code::new("morandi::schema::root-operation-type-not-object")
       }
@@ -673,7 +677,9 @@ impl SchemaErrorKind {
         Code::new("morandi::schema::schema-extension-without-schema")
       }
       Self::RedefinedBuiltInType => Code::new("morandi::schema::redefined-built-in-type"),
-      Self::IntrospectionTypeExtension => Code::new("morandi::schema::introspection-type-extension"),
+      Self::IntrospectionTypeExtension => {
+        Code::new("morandi::schema::introspection-type-extension")
+      }
       Self::ReservedTypeName => Code::new("morandi::schema::reserved-type-name"),
       Self::UndefinedType => Code::new("morandi::schema::undefined-type"),
       Self::TypeReferenceTooDeep => Code::new("morandi::schema::type-reference-too-deep"),
@@ -682,7 +688,9 @@ impl SchemaErrorKind {
       Self::UnreadableText => Code::new("morandi::schema::unreadable-text"),
       Self::TooManyNames => Code::new("morandi::schema::too-many-names"),
       Self::TooManyInternedBytes => Code::new("morandi::schema::too-many-interned-bytes"),
-      Self::PossibleTypeTableTooLarge => Code::new("morandi::schema::possible-type-table-too-large"),
+      Self::PossibleTypeTableTooLarge => {
+        Code::new("morandi::schema::possible-type-table-too-large")
+      }
       Self::EmptyFieldsDefinition => Code::new("morandi::schema::empty-fields-definition"),
       Self::DuplicateFieldName => Code::new("morandi::schema::duplicate-field-name"),
       Self::ReservedFieldName => Code::new("morandi::schema::reserved-field-name"),
@@ -691,7 +699,9 @@ impl SchemaErrorKind {
       Self::ReservedArgumentName => Code::new("morandi::schema::reserved-argument-name"),
       Self::ArgumentTypeNotInputType => Code::new("morandi::schema::argument-type-not-input-type"),
       Self::TooManyFieldArguments => Code::new("morandi::schema::too-many-field-arguments"),
-      Self::DeprecatedRequiredArgument => Code::new("morandi::schema::deprecated-required-argument"),
+      Self::DeprecatedRequiredArgument => {
+        Code::new("morandi::schema::deprecated-required-argument")
+      }
       Self::InvalidDefaultValue => Code::new("morandi::schema::invalid-default-value"),
       Self::ImplementsNonInterface => Code::new("morandi::schema::implements-non-interface"),
       Self::UndefinedImplementsInterface => {
@@ -701,7 +711,9 @@ impl SchemaErrorKind {
         Code::new("morandi::schema::duplicate-implements-interface")
       }
       Self::SelfImplementingInterface => Code::new("morandi::schema::self-implementing-interface"),
-      Self::MissingTransitiveInterface => Code::new("morandi::schema::missing-transitive-interface"),
+      Self::MissingTransitiveInterface => {
+        Code::new("morandi::schema::missing-transitive-interface")
+      }
       Self::MissingInterfaceField => Code::new("morandi::schema::missing-interface-field"),
       Self::InvalidInterfaceFieldType => Code::new("morandi::schema::invalid-interface-field-type"),
       Self::MissingInterfaceFieldArgument => {
@@ -710,7 +722,9 @@ impl SchemaErrorKind {
       Self::InvalidInterfaceFieldArgumentType => {
         Code::new("morandi::schema::invalid-interface-field-argument-type")
       }
-      Self::UnexpectedRequiredArgument => Code::new("morandi::schema::unexpected-required-argument"),
+      Self::UnexpectedRequiredArgument => {
+        Code::new("morandi::schema::unexpected-required-argument")
+      }
       Self::InterfaceFieldNotDeprecated => {
         Code::new("morandi::schema::interface-field-not-deprecated")
       }
@@ -732,7 +746,9 @@ impl SchemaErrorKind {
       }
       Self::OneOfFieldNotNullable => Code::new("morandi::schema::one-of-field-not-nullable"),
       Self::OneOfFieldHasDefault => Code::new("morandi::schema::one-of-field-has-default"),
-      Self::CircularNonNullInputField => Code::new("morandi::schema::circular-non-null-input-field"),
+      Self::CircularNonNullInputField => {
+        Code::new("morandi::schema::circular-non-null-input-field")
+      }
       Self::CircularOneOfInputField => Code::new("morandi::schema::circular-one-of-input-field"),
       Self::InputObjectDefaultValueCycle => {
         Code::new("morandi::schema::input-object-default-value-cycle")
@@ -760,7 +776,9 @@ impl SchemaErrorKind {
         Code::new("morandi::schema::unsupported-directive-location")
       }
       Self::DuplicateDirectiveUse => Code::new("morandi::schema::duplicate-directive-use"),
-      Self::UndefinedDirectiveArgument => Code::new("morandi::schema::undefined-directive-argument"),
+      Self::UndefinedDirectiveArgument => {
+        Code::new("morandi::schema::undefined-directive-argument")
+      }
       Self::MissingRequiredDirectiveArgument => {
         Code::new("morandi::schema::missing-required-directive-argument")
       }

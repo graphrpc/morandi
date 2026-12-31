@@ -6,10 +6,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use proc_macro2::Span;
 use morandi_compiler::graphqlx::{
   DefId, DefKind, Diagnostic, MemberId, Model, TyKind, ValueId, ValueKind,
 };
+use proc_macro2::Span;
 use syn::{Ident, parse_quote};
 use vitrina_codegen::CtorModel;
 

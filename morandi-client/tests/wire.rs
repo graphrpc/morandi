@@ -9,9 +9,9 @@ use std::{
   num::NonZero,
 };
 
+use morandi_client::wire::{As, Asked, Entries, Members, ReadAs, Same, Text, WriteAs};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{from_str, to_string};
-use morandi_client::wire::{As, Asked, Entries, Members, ReadAs, Same, Text, WriteAs};
 use vitrina::Presence;
 
 /// Asserts that `value` is written as `json` in the form `A`, and `json` read as `value`.

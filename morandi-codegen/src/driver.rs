@@ -6,13 +6,13 @@ use std::{
   rc::Rc,
 };
 
-use proc_macro2::TokenStream;
-use quote::ToTokens;
 use morandi_compiler::graphqlx::{
   Analysis, ApplicationId, Bound, Cx, DefId, DefKind, Diagnostic, Diagnostics, MemberId, Model,
   ModuleId, Packages, Resolution, SourceId, TyKind, TypeExpr, TypeExprId, TypeExprKind,
   UnboundedInstantiation, ValueId, ValueKind, Visitor, visit,
 };
+use proc_macro2::TokenStream;
+use quote::ToTokens;
 use syn::{
   Ident, Path, Type,
   ext::IdentExt,

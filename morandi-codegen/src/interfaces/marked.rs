@@ -5,8 +5,8 @@ use std::{
   rc::Rc,
 };
 
-use proc_macro2::Span;
 use morandi_compiler::graphqlx::{Def, DefId, DefKind, Diagnostic, Model, TypeExprId};
+use proc_macro2::Span;
 use syn::{Ident, Item, Type, ext::IdentExt, parse_quote};
 
 use crate::{

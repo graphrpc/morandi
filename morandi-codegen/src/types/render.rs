@@ -3,8 +3,8 @@
 
 use std::rc::Rc;
 
-use proc_macro2::Span;
 use morandi_compiler::graphqlx::{DefId, Model, ModuleId};
+use proc_macro2::Span;
 use syn::{
   AngleBracketedGenericArguments, GenericArgument, Ident, Path, PathArguments, Type, TypePath,
   parse_quote,

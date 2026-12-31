@@ -1,9 +1,9 @@
 //! A request and an answer, as a server has them.
 #![cfg(any(feature = "std", feature = "alloc"))]
 
+use morandi_client::{Operation, OperationKind, PathSegment, Request, Response};
 use serde::Deserialize;
 use serde_json::{from_str, to_string};
-use morandi_client::{Operation, OperationKind, PathSegment, Request, Response};
 
 struct SearchQuery;
 

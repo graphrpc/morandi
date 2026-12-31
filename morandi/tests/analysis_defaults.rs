@@ -1137,7 +1137,11 @@ fn a_type_that_did_not_resolve_is_said_once() {
       "type Q {{ x: Missng{own}  y: i32 }}\ntype R {{ q: Q! = {{}} }}\ntype S {{ r: R! }}\n\
        type T {{ s: S! = {{}} }}\ntype Query {{ t: T }}\n"
     ));
-    assert_eq!(codes(&analysis), ["morandi::schema::undefined-type"], "{own}");
+    assert_eq!(
+      codes(&analysis),
+      ["morandi::schema::undefined-type"],
+      "{own}"
+    );
   }
 }
 

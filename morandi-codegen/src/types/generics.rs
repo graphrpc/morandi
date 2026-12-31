@@ -17,11 +17,11 @@
 
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
-use proc_macro2::{Spacing, Span, TokenStream, TokenTree};
-use quote::ToTokens;
 use morandi_compiler::graphqlx::{
   Def, DefId, DefKind, Diagnostic, MemberId, Model, TyId, TyKind, TypeExprId,
 };
+use proc_macro2::{Spacing, Span, TokenStream, TokenTree};
+use quote::ToTokens;
 use syn::{
   Attribute, GenericParam, Generics as SynGenerics, Ident, Path, Token, Type, TypeParam,
   TypeParamBound, WherePredicate, ext::IdentExt, parse_quote, punctuated::Punctuated,

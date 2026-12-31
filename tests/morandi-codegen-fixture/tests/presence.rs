@@ -1,5 +1,5 @@
-use packvec::Utf8Bytes;
 use morandi_codegen_fixture::patch::patch::Patch;
+use packvec::Utf8Bytes;
 use vitrina::Presence;
 
 fn text(text: &'static str) -> Utf8Bytes {

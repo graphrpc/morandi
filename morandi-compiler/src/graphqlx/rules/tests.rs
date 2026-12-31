@@ -106,7 +106,10 @@ fn the_set_morandi_ships_lists_each_rule_with_its_codes() {
     &[Code::new("morandi::graphqlx::collection-arity")]
   );
   assert_eq!(table[6].0, "TypeRefMisuse");
-  assert_eq!(table[6].1, &[Code::new("morandi::graphqlx::typeref-misuse")]);
+  assert_eq!(
+    table[6].1,
+    &[Code::new("morandi::graphqlx::typeref-misuse")]
+  );
   assert_eq!(table[7].0, "NonZeroArgument");
   assert_eq!(
     table[7].1,
@@ -202,7 +205,9 @@ fn the_set_morandi_ships_lists_each_rule_with_its_codes() {
   assert_eq!(table[19].0, "OneOfOnInputObjectExtension");
   assert_eq!(
     table[19].1,
-    &[Code::new("morandi::schema::one-of-on-input-object-extension")]
+    &[Code::new(
+      "morandi::schema::one-of-on-input-object-extension"
+    )]
   );
   assert_eq!(table[20].0, "UnsupportedDirectiveLocation");
   assert_eq!(
@@ -217,7 +222,9 @@ fn the_set_morandi_ships_lists_each_rule_with_its_codes() {
   assert_eq!(table[22].0, "DuplicateDirectiveArgumentUse");
   assert_eq!(
     table[22].1,
-    &[Code::new("morandi::schema::duplicate-directive-argument-use")]
+    &[Code::new(
+      "morandi::schema::duplicate-directive-argument-use"
+    )]
   );
   assert_eq!(table[23].0, "SelfReferentialDirective");
   assert_eq!(
@@ -227,7 +234,9 @@ fn the_set_morandi_ships_lists_each_rule_with_its_codes() {
   assert_eq!(table[24].0, "SpecifiedByOnBuiltInScalar");
   assert_eq!(
     table[24].1,
-    &[Code::new("morandi::schema::specified-by-on-built-in-scalar")]
+    &[Code::new(
+      "morandi::schema::specified-by-on-built-in-scalar"
+    )]
   );
   assert_eq!(table[25].0, "RootOperationTypeNotObject");
   assert_eq!(
@@ -242,7 +251,9 @@ fn the_set_morandi_ships_lists_each_rule_with_its_codes() {
   assert_eq!(table[27].0, "SchemaExtensionWithoutSchema");
   assert_eq!(
     table[27].1,
-    &[Code::new("morandi::schema::schema-extension-without-schema")]
+    &[Code::new(
+      "morandi::schema::schema-extension-without-schema"
+    )]
   );
   assert_eq!(table[28].0, "MissingQueryRootOperationType");
   assert_eq!(
@@ -252,7 +263,10 @@ fn the_set_morandi_ships_lists_each_rule_with_its_codes() {
     )]
   );
   assert_eq!(table[29].0, "ExternMisuse");
-  assert_eq!(table[29].1, &[Code::new("morandi::graphqlx::extern-misuse")]);
+  assert_eq!(
+    table[29].1,
+    &[Code::new("morandi::graphqlx::extern-misuse")]
+  );
   assert_eq!(table[30].0, "ReprMisuse");
   assert_eq!(table[30].1, &[Code::new("morandi::graphqlx::repr-misuse")]);
   assert_eq!(table[31].0, "TierViolation");

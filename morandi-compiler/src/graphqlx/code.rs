@@ -567,7 +567,9 @@ impl DiagnosticKind {
       Self::ReprMisuse => Code::new("morandi::graphqlx::repr-misuse"),
       Self::Tier => Code::new("morandi::graphqlx::tier"),
       Self::AliasMisuse => Code::new("morandi::graphqlx::alias-misuse"),
-      Self::ConstantTypeNotInputType => Code::new("morandi::graphqlx::constant-type-not-input-type"),
+      Self::ConstantTypeNotInputType => {
+        Code::new("morandi::graphqlx::constant-type-not-input-type")
+      }
       Self::UnionMemberNonNull => Code::new("morandi::graphqlx::union-member-non-null"),
       Self::UnionCycle => Code::new("morandi::graphqlx::union-cycle"),
       Self::MixedUnion => Code::new("morandi::graphqlx::mixed-union"),
@@ -881,7 +883,8 @@ pub mod schema {
   pub const RESERVED_ENUM_VALUE_NAME: Code = Code::new("morandi::schema::reserved-enum-value-name");
 
   /// An input field's name begins with `__`: the schema builder's `ReservedInputFieldName`.
-  pub const RESERVED_INPUT_FIELD_NAME: Code = Code::new("morandi::schema::reserved-input-field-name");
+  pub const RESERVED_INPUT_FIELD_NAME: Code =
+    Code::new("morandi::schema::reserved-input-field-name");
 
   /// A directive definition's argument's name begins with `__`: the schema builder's
   /// `ReservedDirectiveArgumentName`.
@@ -963,7 +966,8 @@ pub mod schema {
 
   /// A OneOf input object's field is written non-null: the schema builder's
   /// `OneOfFieldNotNullable`.
-  pub const ONE_OF_FIELD_NOT_NULLABLE: Code = Code::new("morandi::schema::one-of-field-not-nullable");
+  pub const ONE_OF_FIELD_NOT_NULLABLE: Code =
+    Code::new("morandi::schema::one-of-field-not-nullable");
 
   /// A OneOf input object's field declares a default value: the schema builder's
   /// `OneOfFieldHasDefault`.

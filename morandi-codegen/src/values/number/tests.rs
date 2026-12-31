@@ -1,5 +1,5 @@
-use quote::ToTokens;
 use morandi_compiler::graphqlx::{DefId, MemberId, Model, Namespace, ValueId, ValueKind, schema};
+use quote::ToTokens;
 use tokora::diagnostic::Diagnose;
 
 use super::{lower_float, lower_int, lower_non_zero};

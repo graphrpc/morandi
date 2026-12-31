@@ -3,9 +3,9 @@
 
 use std::collections::BTreeMap;
 
+use morandi_compiler::graphqlx::{Cx, DefId, Diagnostic, Model, ModuleId, PackageId, Tier};
 use proc_macro2::{Literal, Span};
 use quote::ToTokens;
-use morandi_compiler::graphqlx::{Cx, DefId, Diagnostic, Model, ModuleId, PackageId, Tier};
 use syn::{Ident, ItemEnum, Path, Visibility, ext::IdentExt, parse_quote};
 use tokora::diagnostic::Location;
 

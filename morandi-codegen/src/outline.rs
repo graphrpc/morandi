@@ -6,10 +6,10 @@ use std::{
   sync::Arc,
 };
 
-use quote::ToTokens;
 use morandi_compiler::graphqlx::{
   Cx, Def, DefId, DefKind, Diagnostic, Member, MemberId, MemberKind, Model, PackageId, PackageKind,
 };
+use quote::ToTokens;
 use syn::Path;
 
 use crate::{

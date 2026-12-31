@@ -304,9 +304,11 @@ pub fn graphqlx_analysis(src: &str) -> (bool, usize, Option<String>) {
 pub fn graphql_schema(
   sdl: &str,
 ) -> Result<morandi::validator::Schema, morandi::validator::SchemaErrors> {
-  let document =
-    graphql_syntactic::parse(morandi::parser::graphql::syntactic::type_system_document, sdl)
-      .expect("the probe's SDL parses");
+  let document = graphql_syntactic::parse(
+    morandi::parser::graphql::syntactic::type_system_document,
+    sdl,
+  )
+  .expect("the probe's SDL parses");
 
   morandi::validator::Schema::build(&document)
 }
@@ -658,11 +660,15 @@ pub trait SmokeInt: Copy + core::fmt::Debug + Sized + 'static {
   /// `Ok(true)` when a payload was produced, `Err(Some(width))` when the literal was refused as an
   /// overflow and the error named that width, `Err(None)` when it was refused for its shape. The
   /// width travels out because it is the only place a dependent can observe which reading refused.
-  fn committed_int(literal: &str) -> Result<bool, Option<morandi::parser::graphql::error::IntWidth>>;
+  fn committed_int(
+    literal: &str,
+  ) -> Result<bool, Option<morandi::parser::graphql::error::IntWidth>>;
 
   /// `materialized::try_int_value` — the same conversion behind a head test that declines without
   /// consuming. `Ok(false)` is the decline.
-  fn attempted_int(literal: &str) -> Result<bool, Option<morandi::parser::graphql::error::IntWidth>>;
+  fn attempted_int(
+    literal: &str,
+  ) -> Result<bool, Option<morandi::parser::graphql::error::IntWidth>>;
 
   /// `materialized::value` — the conversion reached as a **leaf inside a composite**, which is how
   /// the other nine width-carrying productions reach it. `Ok(false)` is "it parsed as some other
@@ -1381,7 +1387,8 @@ where
 /// The `same_type` binding is the assertion: it only compiles if the alias resolves to the very
 /// type `morandi::lexer` names, rather than to some parallel re-export.
 pub fn nested_lexer_alias(src: &str) -> usize {
-  let via_alias = Tokens::<morandi::parser::lexer::graphql::syntactic::SyntacticLexer<'_>>::new(src);
+  let via_alias =
+    Tokens::<morandi::parser::lexer::graphql::syntactic::SyntacticLexer<'_>>::new(src);
   let same_type: Tokens<'_, morandi::lexer::graphql::syntactic::SyntacticLexer<'_>> = via_alias;
   same_type.count()
 }

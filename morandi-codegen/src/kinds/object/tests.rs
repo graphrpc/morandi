@@ -1,5 +1,5 @@
-use quote::ToTokens;
 use morandi_compiler::graphqlx::{Def, DefId, Model, Namespace, schema};
+use quote::ToTokens;
 use syn::{
   Fields, ImplItem, ImplItemFn, Item, ItemStruct, ReturnType, Type, Visibility, parse_quote,
 };

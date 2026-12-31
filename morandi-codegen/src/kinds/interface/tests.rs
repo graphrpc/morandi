@@ -1,8 +1,8 @@
-use quote::ToTokens;
 use morandi_compiler::graphqlx::{
   Analysis, Def, Layout, Limits, Member, Options, Package, SourceFile, Tier, analyze as packages,
   schema,
 };
+use quote::ToTokens;
 use syn::{ImplItem, Item, TraitItem, parse_quote};
 use tokora::diagnostic::Diagnose;
 use vitrina_codegen::{FieldIdent, FieldModel, PinnedView, ViewSpec};
@@ -400,7 +400,11 @@ fn a_getter_that_meets_an_inherited_name_is_dropped() {
   let child = "interface B implements A { x: Int!  key: Int! }\n";
   for text in [format!("{parent}{child}"), format!("{child}{parent}")] {
     let output = run(&text);
-    assert_eq!(codes(&output), ["morandi::codegen::method-dropped"], "{text}");
+    assert_eq!(
+      codes(&output),
+      ["morandi::codegen::method-dropped"],
+      "{text}"
+    );
     let (_, _, message) = report(&output, DiagnosticKind::MethodDropped);
     assert!(message.contains("the trait `A`"), "{message}");
   }
@@ -1080,7 +1084,11 @@ fn two_entries_of_one_interface() {
     );
     let output = run(&text);
     let Some(expected) = expected else {
-      assert_eq!(codes(&output), ["morandi::codegen::unsupported"], "{object}");
+      assert_eq!(
+        codes(&output),
+        ["morandi::codegen::unsupported"],
+        "{object}"
+      );
       let (at, labelled, _) = report(&output, DiagnosticKind::Unsupported);
       let second = text.find(" & H<").map(|at| at + " & ".len());
       assert_eq!((at, labelled), (second, true), "{object}");

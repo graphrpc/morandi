@@ -1,5 +1,5 @@
-use quote::ToTokens;
 use morandi_compiler::graphqlx::{Analysis, Def, DefId, MemberId, Model, Namespace};
+use quote::ToTokens;
 use syn::{ImplItem, Item as SynItem, TraitItem, Type, parse_quote};
 use tokora::diagnostic::Diagnose;
 

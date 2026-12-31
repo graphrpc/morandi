@@ -75,7 +75,8 @@ const DUPLICATE_FIELD_NAME: &str = "morandi::schema::duplicate-field-name";
 const DUPLICATE_ARGUMENT_NAME: &str = "morandi::schema::duplicate-argument-name";
 const DUPLICATE_ENUM_VALUE: &str = "morandi::schema::duplicate-enum-value";
 const DUPLICATE_INPUT_FIELD_NAME: &str = "morandi::schema::duplicate-input-field-name";
-const DUPLICATE_DIRECTIVE_ARGUMENT_NAME: &str = "morandi::schema::duplicate-directive-argument-name";
+const DUPLICATE_DIRECTIVE_ARGUMENT_NAME: &str =
+  "morandi::schema::duplicate-directive-argument-name";
 const VARIABLE_UNIQUENESS: &str = "morandi::validation::variable-uniqueness";
 const VARIABLES_ARE_INPUT_TYPES: &str = "morandi::validation::variables-are-input-types";
 const OPERATION_OUTSIDE: &str = "morandi::graphqlx::operation-outside-root";

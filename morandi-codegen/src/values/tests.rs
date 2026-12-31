@@ -1,5 +1,5 @@
-use quote::ToTokens;
 use morandi_compiler::graphqlx::{Def, DefId, Member, MemberId, Model, Namespace, schema};
+use quote::ToTokens;
 use syn::{Expr, ImplItem, Item, parse_quote};
 use tokora::diagnostic::Diagnose;
 use vitrina_codegen::FieldModel;

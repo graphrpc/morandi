@@ -3246,7 +3246,10 @@ mod lossless {
         let errors = lent(&Lossless::new(), prefix);
         assert_eq!(
           errors.first(),
-          Some(&(String::from("morandi::syntax::unexpected-token"), at..at + 1)),
+          Some(&(
+            String::from("morandi::syntax::unexpected-token"),
+            at..at + 1
+          )),
           "{prefix}: {errors:?}"
         );
         assert!(
@@ -5219,7 +5222,10 @@ mod lossless {
   fn a_headers_report_comes_before_its_look_ahead_under_every_budget() {
     let text = "type T @d(x: 1 { f: Int } scalar S";
     let at = text.find('{').expect("the body's brace");
-    let brace = (String::from("morandi::syntax::unexpected-token"), at..at + 1);
+    let brace = (
+      String::from("morandi::syntax::unexpected-token"),
+      at..at + 1,
+    );
     let mut reached = 0usize;
     for max in 0..=4 * lexemes(text) {
       let limits = LosslessLimits::default().with_max_produce_events(max);
@@ -5251,7 +5257,10 @@ mod lossless {
       "directive @d(\"d\" scalar S",
     ] {
       let at = text.rfind('S').expect("the name behind the keyword");
-      let colon = (String::from("morandi::syntax::unexpected-token"), at..at + 1);
+      let colon = (
+        String::from("morandi::syntax::unexpected-token"),
+        at..at + 1,
+      );
       let mut reached = 0usize;
       for max in 0..=4 * lexemes(text) {
         let limits = LosslessLimits::default().with_max_produce_events(max);
@@ -5280,7 +5289,10 @@ mod lossless {
   fn a_lexers_error_behind_a_keyword_on_a_header_keeps_its_place() {
     let text = "type T @d(x: 1 scalar ? S";
     let at = text.find('?').expect("the unknown character");
-    let unknown = (String::from("morandi::syntax::unknown-character"), at..at + 1);
+    let unknown = (
+      String::from("morandi::syntax::unknown-character"),
+      at..at + 1,
+    );
     assert_eq!(
       lent(&Lossless::new(), text).first(),
       Some(&unknown),
@@ -6916,7 +6928,10 @@ mod lossless {
   fn a_where_clause_reads_no_token_behind_its_end() {
     for text in ["type A = Int where T: U ) 0x)", "scalar S where T: U ) 0x)"] {
       let at = text.find(')').expect("the stray closer");
-      let unexpected = (String::from("morandi::syntax::unexpected-token"), at..at + 1);
+      let unexpected = (
+        String::from("morandi::syntax::unexpected-token"),
+        at..at + 1,
+      );
       assert_eq!(
         lent(&Lossless::new(), text).first(),
         Some(&unexpected),
@@ -6983,7 +6998,10 @@ mod lossless {
   fn a_lexical_error_in_a_predicates_arguments_is_the_predicates() {
     let text = "type A = T where T: B fragment<X?>: C";
     let at = text.find('?').expect("the unknown character");
-    let unknown = (String::from("morandi::syntax::unknown-character"), at..at + 1);
+    let unknown = (
+      String::from("morandi::syntax::unknown-character"),
+      at..at + 1,
+    );
     assert_eq!(
       lent(&Lossless::new(), text).first(),
       Some(&unknown),
@@ -7010,7 +7028,10 @@ mod lossless {
   fn a_fragments_keyword_heads_a_predicate_where_no_fragment_starts() {
     let text = "type A = T where T: B fragment<X> F on Y { f }";
     let at = text.find(" F ").expect("the fragment's name") + 1;
-    let unexpected = (String::from("morandi::syntax::unexpected-token"), at..at + 1);
+    let unexpected = (
+      String::from("morandi::syntax::unexpected-token"),
+      at..at + 1,
+    );
     assert_eq!(
       lent(&Lossless::new(), text).first(),
       Some(&unexpected),

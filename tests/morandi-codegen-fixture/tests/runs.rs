@@ -1,4 +1,3 @@
-use packvec::Utf8Bytes;
 use morandi_codegen_fixture::{
   api::{
     self,
@@ -13,6 +12,7 @@ use morandi_codegen_fixture::{
     },
   },
 };
+use packvec::Utf8Bytes;
 
 fn text(text: &'static str) -> Utf8Bytes {
   Utf8Bytes::from_static(text)

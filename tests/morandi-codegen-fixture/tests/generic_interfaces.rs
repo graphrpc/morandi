@@ -1,11 +1,11 @@
 //! The `generic_interfaces` tree: traits with type parameters, bounds, and what implements them.
 
-use packvec::Utf8Bytes;
 use morandi_codegen_fixture::generic_interfaces::app::{
   Board, BothIdValue, Chain, Coin, Count, CountIntNonNullValue, CountIntValue, Edge, EdgeExt,
   EdgeUserValue, Holder, Label, LinkIntValue, NamedValue, Node, Rack, Row, Shelf, Stand, Tag,
   Twice, User, UserEdge, Users,
 };
+use packvec::Utf8Bytes;
 
 fn user(id: &'static str) -> User {
   User::new(Utf8Bytes::from_static(id))

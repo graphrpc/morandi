@@ -573,12 +573,12 @@
 
 #![cfg(any(feature = "std", feature = "alloc"))]
 
-use morandi_proto::{Executor, Leaf, Node, ReqId, Values};
 use morandi_compiler::schema::Schema;
 use morandi_parser::graphql::{
   ast::{ExecutableDefinition, ExecutableDocument, OperationDefinition, Selection},
   syntactic::{self, executable_document, type_system_document},
 };
+use morandi_proto::{Executor, Leaf, Node, ReqId, Values};
 
 /// One field at a leaf type and one at an object type, each of which the documents below take
 /// twice: once under an alias and once under its own name.

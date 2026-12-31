@@ -2,11 +2,11 @@
 
 use std::{collections::BTreeMap, rc::Rc};
 
-use quote::ToTokens;
 use morandi_compiler::graphqlx::{
   ApplicationId, Cx, Def, DefId, DefKind, Diagnostic, Member, MemberKind, Model, ModuleId, NamedTy,
   Namespace, Origin, Primitive, Resolution, TyId, TyKind, TypeExprId, TypeExprKind, ValueKind,
 };
+use quote::ToTokens;
 use syn::{Path, Type, ext::IdentExt, parse_quote};
 use tokora::diagnostic::Location;
 use vitrina_codegen::ViewSpec;

@@ -235,7 +235,9 @@ mod lossless {
     analysis
       .diagnostics()
       .iter()
-      .filter(|diagnostic: &&Diagnostic| diagnostic.code().as_str().starts_with("morandi::syntax::"))
+      .filter(|diagnostic: &&Diagnostic| {
+        diagnostic.code().as_str().starts_with("morandi::syntax::")
+      })
       .count()
   }
 

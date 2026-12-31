@@ -63,7 +63,6 @@ use std::{
   path::{Path, PathBuf},
 };
 
-use rowan::{GreenNodeBuilder, Language};
 use morandi::parser::{
   graphqlx::{
     ast::{Document, ExecutableDocument, PackageItem, TypeSystemDocument},
@@ -86,6 +85,7 @@ use morandi::parser::{
     project::{MissingChild, UnexpectedChild},
   },
 };
+use rowan::{GreenNodeBuilder, Language};
 
 // The span-extent support module, shared with `syntactic_x_span_extent.rs`. This gate reads only
 // its alphabet, its injector and its `Debug` walk — the four-part checker and the discriminating
@@ -4989,7 +4989,8 @@ const FAMILIES: [(&str, &[&str]); 2] = [
 fn every_report_and_build_site_has_a_measured_answer() {
   // The census, per file and family: `grep -c ' recover::report_unexpected('` and the four
   // ` recover::unclosed_*(` spellings over the code lines of `graphqlx/lossless/*.rs`.
-  let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../morandi-parser/src/graphqlx/lossless");
+  let dir =
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../morandi-parser/src/graphqlx/lossless");
   let mut in_source: std::collections::BTreeMap<(String, &str), usize> = Default::default();
   for entry in std::fs::read_dir(&dir).expect("the lossless sources are readable") {
     let path = entry.expect("an entry").path();
@@ -6187,7 +6188,10 @@ enum Replay {
 /// every node and token kind is one the door itself emits; only the root's arity is the caller's.
 /// `one` ends in punctuation, so its second copy lexes to the same tokens as its first and every
 /// token the replay takes — trivia included — is the one the shape names.
-fn twin_container_parse(one: &str, kind: K) -> (String, morandi::parser::graphqlx::lossless::Parse) {
+fn twin_container_parse(
+  one: &str,
+  kind: K,
+) -> (String, morandi::parser::graphqlx::lossless::Parse) {
   use morandi::parser::{
     graphqlx::lossless::{Brand, GraphqlxLosslessErrors, Lexer, LexerState, profile},
     lossless::runner::finish_root,

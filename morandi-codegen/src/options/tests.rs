@@ -1,8 +1,8 @@
 use std::panic::catch_unwind;
 
+use morandi_compiler::graphqlx::{Tier, schema};
 use proc_macro2::Span;
 use quote::format_ident;
-use morandi_compiler::graphqlx::{Tier, schema};
 use syn::{Ident, Path, parse_quote};
 
 use super::{

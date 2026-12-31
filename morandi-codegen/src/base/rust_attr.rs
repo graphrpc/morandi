@@ -13,12 +13,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use quote::ToTokens;
 use morandi_compiler::graphqlx::{
   Application, ApplicationArgument, ApplicationId, Cx, Def, DefId, DefKind, Diagnostic,
   DirectiveLocation, MemberId, MemberKind, Model, PackageKind, Resolution, SourceMap, TyKind,
   ValueId, ValueKind,
 };
+use quote::ToTokens;
 use syn::{Expr, ExprPath, Ident, Type};
 use tokora::diagnostic::Location;
 

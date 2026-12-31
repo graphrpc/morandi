@@ -2,8 +2,8 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use packvec::Utf8Bytes;
 use morandi_resolver::{Answers, Cx, Each, Failure, Level, Resolver, graphql::Program};
+use packvec::Utf8Bytes;
 use vitrina::Presence;
 
 use crate::db::{Db, DbError, Row};

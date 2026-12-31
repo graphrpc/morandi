@@ -1,7 +1,7 @@
-use quote::ToTokens;
 use morandi_compiler::graphqlx::{
   Analysis, Def, Layout, Namespace, Package, SourceFile, Tier, TypeExpr, schema,
 };
+use quote::ToTokens;
 use syn::{Item, ItemEnum, parse_quote};
 use tokora::diagnostic::Diagnose;
 use vitrina_codegen::{ItemModel, VariantModel};

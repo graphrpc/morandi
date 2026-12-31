@@ -1,10 +1,10 @@
 //! The `facts` tree: what `@rust` says of types of the fixture's own, compiled and run.
 
-use packvec::Utf8Bytes;
 use morandi_codegen_fixture::{
   facts::facts::{Page, Price},
   facts_types::{Cents, Table},
 };
+use packvec::Utf8Bytes;
 
 /// `new` is `const` when every constructor it calls is.
 const PRICE: Price = Price::new();

@@ -452,7 +452,10 @@ fn model_has_aliases_flag_and_fast_path_dispatch() {
     .iter()
     .map(|d| d.code().as_str())
     .collect();
-  assert_eq!(direct_codes, ["morandi::schema::self-referential-directive"]);
+  assert_eq!(
+    direct_codes,
+    ["morandi::schema::self-referential-directive"]
+  );
 
   let alias_cycle = run(
     "type InAlias = In\n\

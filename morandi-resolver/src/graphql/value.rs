@@ -3,13 +3,13 @@
 use core::fmt;
 use std::{boxed::Box, format, vec::Vec};
 
+use morandi_compiler::schema::{FieldRow, Schema};
 use morandi_proto::{
   EnumLeaf, Leaf,
   coerce::{Build, Input, InputKind, Literal, Refusal},
   json::{self, Json},
   session,
 };
-use morandi_compiler::schema::{FieldRow, Schema};
 
 use super::{
   Program, Table,

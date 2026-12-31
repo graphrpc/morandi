@@ -4,7 +4,9 @@
 //! [`Analysis::type_ref_holders`](morandi_compiler::graphqlx::Analysis::type_ref_holders), the graph
 //! `typeref-misuse` reads: the generator does not follow the types with rules of its own.
 
-use morandi_compiler::graphqlx::{Def, DefId, DefKind, IdRange, MemberId, Model, Origin, SourceMap};
+use morandi_compiler::graphqlx::{
+  Def, DefId, DefKind, IdRange, MemberId, Model, Origin, SourceMap,
+};
 
 use crate::base;
 
