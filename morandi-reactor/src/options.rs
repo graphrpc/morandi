@@ -25,6 +25,7 @@ const DEFAULT_REFUSING_TIMEOUT: Duration = Duration::from_secs(2);
 const DEFAULT_SPLICE_COPY_BUFFER: NonZeroU32 = nz(65_536);
 const DEFAULT_SPOOL_TOTAL: NonZeroU64 = nz64(17_179_869_184);
 const DEFAULT_SPOOL_SHARE: NonZeroU64 = nz64(4_294_967_296);
+const DEFAULT_MEMORY_MAX: NonZeroU64 = nz64(536_870_912);
 
 /// The options of a server.
 ///
@@ -42,6 +43,7 @@ pub struct Options {
   spool_share: NonZeroU64,
   spool_dir: PathBuf,
   splice_copy_buffer: NonZeroU32,
+  memory_max: NonZeroU64,
 }
 
 impl Default for Options {
@@ -63,6 +65,7 @@ impl Options {
       spool_share: DEFAULT_SPOOL_SHARE,
       spool_dir: env::temp_dir(),
       splice_copy_buffer: DEFAULT_SPLICE_COPY_BUFFER,
+      memory_max: DEFAULT_MEMORY_MAX,
     }
   }
 
@@ -142,6 +145,20 @@ impl Options {
     self
   }
 
+  /// Sets how many octets all connections together may keep before nothing new begins (default
+  /// 512 MiB).
+  ///
+  /// They are the requests and messages that have not come whole, and the results that wait to be
+  /// written. A connection that waits has none. At the limit such a request is told 503, and a
+  /// WebSocket with a part of a message is not read until there is room. What has begun by then goes
+  /// on, and can pass the limit by what the machine's options allow each connection. Uploads on their
+  /// way to the disk or to a reader are not counted, and neither is what the application holds.
+  #[must_use]
+  pub const fn with_memory_max(mut self, octets: NonZeroU64) -> Self {
+    self.memory_max = octets;
+    self
+  }
+
   /// Checks the options together.
   ///
   /// # Errors
@@ -158,9 +175,13 @@ impl Options {
       spool_share,
       spool_dir,
       splice_copy_buffer,
+      memory_max,
     } = self;
     if refusing_timeout.is_zero() {
       return Err(OptionsError::NoRefusingTimeout);
+    }
+    if memory_max.get() < u64::from(machine.input_buffer_max().get()) {
+      return Err(OptionsError::MemoryBelowBuffer);
     }
     if spool_share > spool_total {
       return Err(OptionsError::ShareAboveTotal);
@@ -190,6 +211,7 @@ impl Options {
         parent: spool_dir,
       },
       splice_copy_buffer,
+      memory_max,
     })
   }
 }
@@ -206,6 +228,7 @@ pub struct Resolved {
   pub(crate) max_refusing: NonZeroU32,
   pub(crate) spool: SpoolOptions,
   pub(crate) splice_copy_buffer: NonZeroU32,
+  pub(crate) memory_max: NonZeroU64,
 }
 
 /// Why [`Options`] were refused.
@@ -215,6 +238,9 @@ pub enum OptionsError {
   /// `refusing_timeout` is zero, which the machine reads as no limit: a refused client would hold
   /// its place for ever.
   NoRefusingTimeout,
+  /// `memory_max` is below the machine's `input_buffer_max`: one connection could take more than there is
+  /// before its request is read.
+  MemoryBelowBuffer,
   /// `spool_share` is above `spool_total`, so one principal could take all of it.
   ShareAboveTotal,
   /// `spool_share` is below the machine's `upload_total_max`: a request that is allowed could never
@@ -226,6 +252,7 @@ impl fmt::Display for OptionsError {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     f.write_str(match self {
       Self::NoRefusingTimeout => "`refusing_timeout` is zero, and a refused client needs a limit",
+      Self::MemoryBelowBuffer => "`memory_max` is below the `input_buffer_max` of a connection",
       Self::ShareAboveTotal => "`spool_share` is above `spool_total`",
       Self::ShareBelowRequest => "`spool_share` is below the `upload_total_max` of one request",
     })

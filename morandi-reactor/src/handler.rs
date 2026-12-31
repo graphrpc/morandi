@@ -117,6 +117,10 @@ pub trait AsyncHandler<A: ServerApp>: Send + Sync + 'static {
 
   /// Who is asking. An input that the application does not know is refused, as [`AuthInput`] says.
   ///
+  /// This is called, and its future first polled, on the task of the connection: an answer that is
+  /// there at once costs no task of its own, and what blocks here holds up the connection. A future
+  /// that is not ready goes on in a task.
+  ///
   /// Nothing bounds the answer: a client that has closed its side still waits for it, and holds its
   /// place under the limits. Put a time of your own around what this awaits. A panic is no answer,
   /// and resets the connection.
@@ -147,6 +151,47 @@ pub trait AsyncHandler<A: ServerApp>: Send + Sync + 'static {
   /// it returns soon. A panic in it for a [`ServerEvent::Connection`] ends that connection. A panic
   /// for anything else is caught.
   fn event(&self, _event: ServerEvent<'_>) {}
+}
+
+/// The part of an application that has nothing to do with fields: who is asking, what may be
+/// downloaded, and what is worth a line in a log.
+pub(crate) trait Front<A: ServerApp>: Send + Sync + 'static {
+  /// [`AsyncHandler::authenticate`].
+  fn authenticate(
+    &self,
+    request: AuthRequest,
+  ) -> BoxFuture<'static, Result<Authorized<A::Principal>, Denial>>;
+
+  /// [`AsyncHandler::open_download`].
+  fn open_download(
+    &self,
+    connection: ConnectionId,
+    request: DownloadRequest<A>,
+  ) -> BoxFuture<'static, Result<Download, DownloadError>>;
+
+  /// [`AsyncHandler::event`].
+  fn event(&self, event: ServerEvent<'_>);
+}
+
+impl<A: ServerApp, H: AsyncHandler<A>> Front<A> for H {
+  fn authenticate(
+    &self,
+    request: AuthRequest,
+  ) -> BoxFuture<'static, Result<Authorized<A::Principal>, Denial>> {
+    AsyncHandler::authenticate(self, request)
+  }
+
+  fn open_download(
+    &self,
+    connection: ConnectionId,
+    request: DownloadRequest<A>,
+  ) -> BoxFuture<'static, Result<Download, DownloadError>> {
+    AsyncHandler::open_download(self, connection, request)
+  }
+
+  fn event(&self, event: ServerEvent<'_>) {
+    AsyncHandler::event(self, event);
+  }
 }
 
 /// What the server tells the application beside its questions.

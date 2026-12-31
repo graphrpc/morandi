@@ -14,18 +14,19 @@ use core::{
 };
 use std::{boxed::Box, io};
 
-use agnostic_lite::RuntimeLite;
+use agnostic_lite::{RuntimeLite, time::Instant as _};
 use futures_util::io::{AsyncRead, AsyncWrite};
 use graphql_http_proto::{App, Connection, DownloadError, Now, Transmit, TransportState};
 
 use crate::{
-  Shutdown,
   clock::Clock,
   conn::{
     deadline::Sleeper,
     host::{Host, SpliceError, answer},
     level::{Side, Step},
   },
+  memory::{Lent, Share},
+  stop::{self, EndsAt, Stop},
   wire::Wire,
 };
 
@@ -53,8 +54,12 @@ pub(crate) struct Conn<A: App, H, W, R: RuntimeLite> {
   close: Close<R>,
   clock: Clock<R>,
   /// `None` once it was told.
-  shutdown: Option<Shutdown>,
+  stop: Option<Stop<R>>,
+  /// When the server is over, once it was told to stop.
+  ends_at: EndsAt<R>,
   sleeper: Sleeper<R>,
+  /// What the connection keeps of the server's memory.
+  memory: Share,
 }
 
 /// What the write side does.
@@ -72,9 +77,19 @@ enum Write {
 /// Whether this side's half was closed.
 enum Close<R: RuntimeLite> {
   Open,
-  /// It is being closed for this long at most, once nothing more is read.
-  Waiting(Pin<Box<R::Sleep>>),
+  /// It is being closed until this instant at most, once nothing more is read.
+  Waiting {
+    sleep: Pin<Box<R::Sleep>>,
+    until: R::Instant,
+  },
   Done,
+}
+
+impl<R: RuntimeLite> Close<R> {
+  fn until(until: R::Instant) -> Self {
+    let sleep = Box::pin(R::sleep_until(until));
+    Self::Waiting { sleep, until }
+  }
 }
 
 /// What one pass did.
@@ -128,13 +143,14 @@ where
   W: Wire,
   R: RuntimeLite,
 {
-  /// Joins `machine`, which reads `clock`, to `wire`.
+  /// Joins `machine`, which reads `clock`, to `wire`. It keeps what `memory` allows it.
   pub(crate) fn new(
     machine: Connection<A>,
     host: H,
     wire: W,
     clock: Clock<R>,
-    shutdown: Shutdown,
+    stop: Stop<R>,
+    memory: Share,
   ) -> Self {
     Self {
       machine,
@@ -143,8 +159,10 @@ where
       write: Write::Idle,
       close: Close::Open,
       clock,
-      shutdown: Some(shutdown),
+      stop: Some(stop),
+      ends_at: None,
       sleeper: Sleeper::new(clock),
+      memory,
     }
   }
 
@@ -160,8 +178,9 @@ where
 
   /// Goes on until there is nothing to do but to wait, or for as long as one task may.
   pub(crate) fn poll(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+    let mut lent = Lent::take();
     for _ in 0..PASSES {
-      let pass = self.pass(cx);
+      let pass = self.pass(cx, &mut lent);
       if pass.is_over {
         return Poll::Ready(());
       }
@@ -175,6 +194,11 @@ where
     }
     cx.waker().wake_by_ref();
     Poll::Pending
+  }
+
+  #[cfg(all(test, feature = "resolver"))]
+  pub(crate) fn waits_for_memory(&self) -> bool {
+    self.machine.waits_for_memory()
   }
 
   /// What the loop waits for behind `pass`.
@@ -196,21 +220,30 @@ where
   }
 
   /// Does everything once.
-  fn pass(&mut self, cx: &mut Context<'_>) -> Pass {
+  fn pass(&mut self, cx: &mut Context<'_>, lent: &mut Lent) -> Pass {
     let mut pass = Pass::default();
     let now = self.clock.now();
 
     // The machine judges its deadlines by the time of each call, and does not know what lies in the
     // socket. A loop that runs late would otherwise close a connection whose request came in time.
-    self.poll_wire(cx, now, &mut pass);
+    self.poll_wire(cx, now, &mut pass, lent);
 
-    if let Some(shutdown) = &mut self.shutdown
-      && let Poll::Ready(grace) = Pin::new(shutdown).poll(cx)
+    // Behind one read: a request that its client had sent before the stop is served, within what is
+    // left of the server's time, and none is read behind it.
+    if let Some(stop) = &mut self.stop
+      && let Poll::Ready(at) = Pin::new(stop).poll(cx)
     {
-      self.shutdown = None;
-      self.machine.shutdown(now, grace);
+      self.stop = None;
+      self.ends_at = at;
+      self.machine.shutdown(now, stop::left::<R>(at));
+      if let (Some(at), Close::Waiting { until, .. }) = (at, &self.close)
+        && at < *until
+      {
+        self.close = Close::until(at);
+      }
       pass.was_ready = true;
     }
+
     for _ in 0..ANSWERS {
       // The host lets go of what the machine has ended before it is asked for an answer. It would
       // give the answer of an operation that this very pass has ended.
@@ -224,15 +257,27 @@ where
       }
     }
 
+    // The last answer can have ended a round, and the host hears of that before it is asked for
+    // more, or it would cut the next level in two.
+    self.act();
     if self.machine.wants_poll() {
       pass.lent = self.machine.poll_resolve(now, &mut self.host, BUDGET);
     }
 
+    // Behind every call that can use what was read, as the answer to who is asking does, and before
+    // the last actions and events: a client that is refused causes some.
+    self.machine.end_pass(now, lent.place(), &mut self.memory);
+    if self.machine.waits_for_memory() {
+      self.memory.wait(cx);
+    } else {
+      self.memory.go_on();
+    }
+
     self.act();
+    pass.was_ready |= self.host.send();
     while let Some(event) = self.machine.poll_event() {
       self.host.event(event);
     }
-
     self.follow(cx);
     // Asked here alone, behind the actions and the events, so that none is lost with the machine.
     if self.wire.is_none() && self.machine.is_finished() {
@@ -259,14 +304,14 @@ where
   }
 
   /// Reads once and writes once, while there is a wire.
-  fn poll_wire(&mut self, cx: &mut Context<'_>, now: Now, pass: &mut Pass) {
+  fn poll_wire(&mut self, cx: &mut Context<'_>, now: Now, pass: &mut Pass, lent: &mut Lent) {
     let Some(wire) = &mut self.wire else {
       return;
     };
     match wire.poll_ready(cx) {
       Poll::Pending => pass.wire_waits = true,
       Poll::Ready(Ok(())) => {
-        self.poll_read(cx, now, pass);
+        self.poll_read(cx, now, pass, lent);
         self.poll_write(cx, now, pass);
       }
       Poll::Ready(Err(_)) => {
@@ -277,11 +322,14 @@ where
   }
 
   /// Reads into what the machine lends, if it lends anything.
-  fn poll_read(&mut self, cx: &mut Context<'_>, now: Now, pass: &mut Pass) {
+  fn poll_read(&mut self, cx: &mut Context<'_>, now: Now, pass: &mut Pass, lent: &mut Lent) {
     let Some(wire) = &mut self.wire else {
       return;
     };
-    let Some(buffer) = self.machine.read_buffer() else {
+    if !self.machine.wants_read() {
+      return;
+    }
+    let Some(buffer) = self.machine.read_buffer_in(lent.buffer()) else {
       return;
     };
     pass.has_read = true;
@@ -407,12 +455,15 @@ where
     }
   }
 
-  /// Whether the client had its time to let this side's half close. It runs from the first call.
+  /// Whether the client had its time to let this side's half close. It runs from the first call, and
+  /// is over with the server's.
   fn has_waited(&mut self, cx: &mut Context<'_>) -> bool {
     if matches!(self.close, Close::Open) {
-      self.close = Close::Waiting(Box::pin(R::sleep(CLOSE_WAIT)));
+      let now = R::now();
+      let until = now.checked_add(CLOSE_WAIT).unwrap_or(now);
+      self.close = Close::until(self.ends_at.map_or(until, |at| at.min(until)));
     }
-    let Close::Waiting(sleep) = &mut self.close else {
+    let Close::Waiting { sleep, .. } = &mut self.close else {
       return false;
     };
     Future::poll(sleep.as_mut(), cx).is_ready()

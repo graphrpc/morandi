@@ -5,6 +5,8 @@ use core::{
   task::{Context, Poll},
 };
 
+use std::vec::Vec;
+
 use bytes_1::Bytes;
 use graphql_http_proto::{
   Action, App, Authorized, Connection, Denial, DownloadError, Event, ExchangeId, Handler, Now,
@@ -17,13 +19,23 @@ pub(crate) trait Host<A: App>: Handler<A> {
   /// Does, or begins, what the machine asks for.
   fn act(&mut self, action: Action<A>);
 
+  /// Sends what [`act`](Self::act) and the fields that were lent have gathered.
+  ///
+  /// The loop calls this once in each pass: behind all actions, those of the answers that the pass
+  /// took and of the fields that it lent, and with no call of the machine behind it that could lend
+  /// another.
+  ///
+  /// Answers whether an answer is there already, of this or of an [`act`](Self::act). The task then
+  /// asks for it in another pass before it sleeps, and nobody wakes it.
+  #[must_use]
+  fn send(&mut self) -> bool;
+
   /// Takes a notice.
   fn event(&mut self, event: Event);
 
   /// The next answer for the machine.
   ///
-  /// The loop asks this before it calls [`act`](Self::act) and lends fields. An answer that comes
-  /// of those has to wake the task, as one from another task does.
+  /// An answer that is not there yet wakes the task as it comes.
   fn poll_done(&mut self, cx: &mut Context<'_>) -> Poll<Done<A>>;
 
   /// Octets from the head of `splice`: at least one, and at most `splice.n`.
@@ -43,6 +55,9 @@ pub(crate) enum SpliceError {
   Unsupported,
 }
 
+/// A field, and its value or its error.
+pub(crate) type FieldAnswer<V> = (ResolveToken, Result<V, FieldError<V>>);
+
 /// One thing that happened outside, for the machine.
 pub(crate) enum Done<A: App> {
   /// The application said who sent a request. The ticket is the one its question carried.
@@ -60,6 +75,12 @@ pub(crate) enum Done<A: App> {
     token: ResolveToken,
     answer: Result<A::Value, FieldError<A::Value>>,
   },
+  /// The fields of one call have their values, or their errors.
+  #[cfg_attr(
+    not(feature = "resolver"),
+    allow(dead_code, reason = "a handler answers one field at a time")
+  )]
+  Answers(Vec<FieldAnswer<A::Value>>),
   /// A subscription's source that was deferred has opened, or not.
   SourceOpened {
     op: OpId,
@@ -108,6 +129,7 @@ pub(crate) fn answer<A: App>(machine: &mut Connection<A>, now: Now, done: Done<A
       token,
       answer: Err(error),
     } => machine.handle_field_error(now, token, error),
+    Done::Answers(answers) => machine.handle_answers(now, answers),
     Done::SourceOpened { op, answer } => machine.handle_source_opened(now, op, answer),
     Done::SourceEvent { op, value } => machine.handle_source_event(now, op, value),
     Done::SourceEnded { op, end } => machine.handle_source_ended(now, op, end),

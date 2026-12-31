@@ -25,13 +25,17 @@ mod admission;
 mod clock;
 mod conn;
 mod download;
+mod fields;
 mod handler;
+mod memory;
 mod options;
 mod pieces;
 mod revoke;
+mod running;
 mod server;
 mod shutdown;
 mod spool;
+mod stop;
 mod task;
 #[cfg(all(test, feature = "tokio"))]
 mod tests;

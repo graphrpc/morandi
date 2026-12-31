@@ -1,10 +1,16 @@
 //! Tasks that end with their owner, guarded drops, and work that blocks.
 
-use core::panic::AssertUnwindSafe;
+use core::{
+  panic::AssertUnwindSafe,
+  pin::Pin,
+  task::{Context, Poll, Waker},
+};
 use std::{boxed::Box, panic::catch_unwind};
 
 use agnostic_lite::{AsyncSpawner, JoinHandle, RuntimeLite};
-use futures_util::{FutureExt as _, future::BoxFuture};
+use futures_util::FutureExt as _;
+
+use crate::running::{Held, Running};
 
 type Handle<R> = <<R as RuntimeLite>::Spawner as AsyncSpawner>::JoinHandle<()>;
 
@@ -13,9 +19,10 @@ type Handle<R> = <<R as RuntimeLite>::Spawner as AsyncSpawner>::JoinHandle<()>;
 pub(crate) struct Task<R: RuntimeLite>(Option<Handle<R>>);
 
 impl<R: RuntimeLite> Task<R> {
-  /// Runs `future` until it is done, or this is dropped.
-  pub(crate) fn spawn(future: impl Future<Output = ()> + Send + 'static) -> Self {
-    Self(Some(R::spawn(future)))
+  /// Runs `future` until it is done, or this is dropped. The server does not return before it is
+  /// dropped too, which can be a while behind this if it is in the middle of a poll.
+  pub(crate) fn spawn(running: Running, future: impl Future<Output = ()> + Send + 'static) -> Self {
+    Self(Some(R::spawn(Held::new(future, running))))
   }
 }
 
@@ -48,11 +55,6 @@ impl<T> Guarded<T> {
     Self(Some(value))
   }
 
-  /// An empty guard holding no value.
-  pub(crate) const fn empty() -> Self {
-    Self(None)
-  }
-
   /// Borrows the inner value while it is still present.
   pub(crate) fn as_ref(&self) -> Option<&T> {
     self.0.as_ref()
@@ -80,10 +82,10 @@ impl<T> Drop for Guarded<T> {
 /// Awaits a boxed application future and drops it inside a separate unwind boundary so a panic in
 /// poll, in drop, or in both returns `None` instead of unwinding out of the task or aborting
 /// during cleanup.
-pub(crate) async fn caught<T>(mut future: Guarded<BoxFuture<'_, T>>) -> Option<T> {
+pub(crate) async fn caught<F: Future + Unpin>(mut future: Guarded<F>) -> Option<F::Output> {
   let answer = {
     let inner = future.as_mut()?;
-    AssertUnwindSafe(inner.as_mut()).catch_unwind().await
+    AssertUnwindSafe(inner).catch_unwind().await
   };
   let dropped = match future.take() {
     Some(future) => catch_unwind(AssertUnwindSafe(move || drop(future))),
@@ -108,8 +110,67 @@ pub(crate) async fn caught<T>(mut future: Guarded<BoxFuture<'_, T>>) -> Option<T
   }
 }
 
+/// What came of the first poll of a future.
+pub(crate) enum First<T> {
+  /// It is over, and dropped.
+  Ready(T),
+  /// It goes on. Nobody is woken for it before it is polled again.
+  Waits,
+  /// Its poll did, or its end.
+  Panicked,
+}
+
+/// Polls `future` once, before a task is made for it, which one that is ready does not need.
+///
+/// The waker wakes nobody. Whoever goes on with the future polls it before it sleeps, and the waker
+/// of the last poll is the one that counts.
+pub(crate) fn poll_once<F: Future + Unpin>(future: &mut Guarded<F>) -> First<F::Output> {
+  let Some(inner) = future.as_mut() else {
+    return First::Panicked;
+  };
+  let mut cx = Context::from_waker(Waker::noop());
+  let polled = catch_unwind(AssertUnwindSafe(|| Pin::new(inner).poll(&mut cx)));
+  match polled {
+    Ok(Poll::Pending) => First::Waits,
+    Ok(Poll::Ready(answer)) => {
+      let future = future.take();
+      match catch_unwind(AssertUnwindSafe(move || drop(future))) {
+        Ok(()) => First::Ready(answer),
+        Err(payload) => {
+          quiet_drop(answer);
+          quiet_drop(payload);
+          First::Panicked
+        }
+      }
+    }
+    Err(payload) => {
+      quiet_drop(payload);
+      drop(future.take().map(Guarded::new));
+      First::Panicked
+    }
+  }
+}
+
 /// Runs work that blocks, where the runtime has it done. It is called on a task of the runtime's.
 pub(crate) type Blocking = fn(Box<dyn FnOnce() + Send + 'static>);
+
+/// Has `work` done where it may block, though nobody can end it. The server returns behind it.
+#[cfg_attr(
+  not(feature = "resolver"),
+  allow(dead_code, reason = "a handler has nothing that blocks")
+)]
+pub(crate) fn hand_over(
+  blocking: Blocking,
+  running: Running,
+  work: impl FnOnce() + Send + 'static,
+) {
+  // Dropped in this order, whether it is done or not.
+  let hold = (work, running);
+  blocking(Box::new(move || {
+    let (work, _running) = hold;
+    work();
+  }));
+}
 
 /// The [`Blocking`] of `R`.
 pub(crate) fn blocking<R: RuntimeLite>(work: Box<dyn FnOnce() + Send + 'static>) {
@@ -124,8 +185,10 @@ mod tests {
   };
 
   use futures_channel::mpsc;
+  use futures_util::FutureExt as _;
 
-  use super::Guarded;
+  use super::{Guarded, hand_over};
+  use crate::running::running;
 
   struct PanicOnDrop(Arc<AtomicBool>);
 
@@ -154,5 +217,66 @@ mod tests {
     assert!(held.as_ref().is_some());
     drop(held);
     assert!(dropped.load(Ordering::SeqCst));
+  }
+
+  /// A task that is ended while another thread polls it goes on to the end of that poll. The server
+  /// hears of its end behind that, and behind the drop of all that it had.
+  #[cfg(feature = "tokio")]
+  #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+  async fn a_task_is_waited_for_to_the_end_of_its_poll() {
+    use std::sync::mpsc::channel;
+
+    use agnostic_lite::tokio::TokioRuntime;
+
+    struct SaysSo(Arc<AtomicBool>);
+    impl Drop for SaysSo {
+      fn drop(&mut self) {
+        std::thread::sleep(core::time::Duration::from_millis(20));
+        self.0.store(true, Ordering::SeqCst);
+      }
+    }
+
+    let (runs, mut ended) = running();
+    let (is_in, comes_in) = channel();
+    let (goes_on, may_go_on) = channel::<()>();
+    let is_dropped = Arc::new(AtomicBool::new(false));
+    let has = SaysSo(Arc::clone(&is_dropped));
+    let task = super::Task::<TokioRuntime>::spawn(runs, async move {
+      let _has = has;
+      is_in.send(()).unwrap();
+      let _ = may_go_on.recv();
+      core::future::pending::<()>().await;
+    });
+    tokio::task::block_in_place(|| comes_in.recv().unwrap());
+    drop(task);
+    assert!(
+      (&mut ended).now_or_never().is_none(),
+      "it is in the middle of a poll"
+    );
+    goes_on.send(()).unwrap();
+    ended.await;
+    assert!(is_dropped.load(Ordering::SeqCst));
+  }
+
+  /// Nobody can end a thread that blocks, and a job that a runtime drops is over too.
+  #[test]
+  fn work_that_blocks_is_waited_for() {
+    use std::{boxed::Box, cell::RefCell};
+
+    std::thread_local! {
+      static JOB: RefCell<Option<Box<dyn FnOnce() + Send>>> = const { RefCell::new(None) };
+    }
+    for is_done in [true, false] {
+      let (runs, mut ended) = running();
+      hand_over(|job| JOB.set(Some(job)), runs, || ());
+      assert!((&mut ended).now_or_never().is_none());
+      let job = JOB.take().unwrap();
+      if is_done {
+        job()
+      } else {
+        drop(job)
+      }
+      assert!((&mut ended).now_or_never().is_some());
+    }
   }
 }

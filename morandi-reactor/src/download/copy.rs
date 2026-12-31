@@ -20,27 +20,35 @@
 //!   dropped. Until then it holds the connection's place under the limits.
 
 use core::{
-  convert::Infallible,
   num::NonZeroU32,
   pin::Pin,
   task::{Context, Poll, ready},
 };
 use std::{boxed::Box, fs::File, io, sync::Arc, vec::Vec};
 
-use futures_channel::{mpsc, oneshot};
+use futures_channel::oneshot;
 
-use crate::{admission::Permit, conn::host::SpliceError, task::Blocking};
+use crate::{
+  admission::Permit,
+  conn::host::SpliceError,
+  memory::{Charge, Pool},
+  running::Running,
+  task::Blocking,
+};
 
 /// A file, and the octets of it that were read last.
 pub(super) struct SpliceCopy {
   file: Arc<File>,
   /// How much is read at once.
   size: NonZeroU32,
-  window: Window,
-  /// The read that is out. It has the buffer of `window`, which is empty meanwhile.
+  /// `None` before the first read, and while one is out, which has it.
+  window: Option<Window>,
+  /// The read that is out.
   read: Option<oneshot::Receiver<io::Result<Window>>>,
   place: Arc<Permit>,
-  running: mpsc::Sender<Infallible>,
+  /// Where the buffer is counted.
+  memory: Arc<Pool>,
+  running: Running,
   blocking: Blocking,
 }
 
@@ -51,20 +59,35 @@ struct Hold {
   file: Arc<File>,
   place: Arc<Permit>,
   window: Option<Window>,
-  _running: mpsc::Sender<Infallible>,
+  _running: Running,
 }
 
 /// Octets of a file.
-#[derive(Default)]
 struct Window {
   /// The first `len` of these are the file's.
   buffer: Vec<u8>,
+  /// What the buffer takes of the server's memory. It goes along with it, and is dropped behind it.
+  charge: Charge,
   len: usize,
   /// Where the first one stands in the file.
   from: u64,
 }
 
 impl Window {
+  fn new(charge: Charge) -> Self {
+    Self {
+      buffer: Vec::new(),
+      charge,
+      len: 0,
+      from: 0,
+    }
+  }
+
+  /// Counts as much as a read of `most` octets needs, before there is a buffer for it.
+  fn count(&mut self, most: usize) {
+    self.charge.set(most.max(self.buffer.len()));
+  }
+
   /// The octets from `offset` on, at most `most` of them. None if that octet is not among them.
   fn get(&self, offset: u64, most: u64) -> &[u8] {
     let octets = self.buffer.get(..self.len).unwrap_or(&[]);
@@ -77,7 +100,9 @@ impl Window {
 
   /// Reads up to `most` octets of `file` from `offset` on. It blocks.
   fn fill(mut self, file: &File, offset: u64, most: usize) -> io::Result<Self> {
-    if self.buffer.len() < most {
+    let more = most.saturating_sub(self.buffer.len());
+    if more > 0 {
+      self.buffer.reserve_exact(more);
       self.buffer.resize(most, 0);
     }
     let into = self.buffer.get_mut(..most).unwrap_or(&mut []);
@@ -93,15 +118,17 @@ impl SpliceCopy {
     file: File,
     size: NonZeroU32,
     place: Arc<Permit>,
-    running: mpsc::Sender<Infallible>,
+    memory: Arc<Pool>,
+    running: Running,
     blocking: Blocking,
   ) -> Self {
     Self {
       file: Arc::new(file),
       size,
-      window: Window::default(),
+      window: None,
       read: None,
       place,
+      memory,
       running,
       blocking,
     }
@@ -114,7 +141,7 @@ impl SpliceCopy {
     offset: u64,
     n: u64,
   ) -> Poll<Result<&[u8], SpliceError>> {
-    if self.read.is_none() && self.window.get(offset, n).is_empty() {
+    if self.read.is_none() && self.has(offset, n).is_empty() {
       self.start(offset, n);
     }
     if let Some(read) = &mut self.read {
@@ -123,11 +150,11 @@ impl SpliceCopy {
         ready!(Pin::new(read).poll(cx)).unwrap_or_else(|_| Err(io::Error::other("stopped")));
       self.read = None;
       match read {
-        Ok(window) => self.window = window,
+        Ok(window) => self.window = Some(window),
         Err(_) => return Poll::Ready(Err(SpliceError::Source)),
       }
     }
-    let octets = self.window.get(offset, n);
+    let octets = self.has(offset, n);
     Poll::Ready(if octets.is_empty() {
       Err(SpliceError::Source)
     } else {
@@ -135,23 +162,33 @@ impl SpliceCopy {
     })
   }
 
+  /// What was read of the octets from `offset` on, `n` at most.
+  fn has(&self, offset: u64, n: u64) -> &[u8] {
+    self
+      .window
+      .as_ref()
+      .map_or(&[], |window| window.get(offset, n))
+  }
+
   /// Has the next octets read, no more than are to go out.
   fn start(&mut self, offset: u64, n: u64) {
     let most = n.min(u64::from(self.size.get()));
     let most = usize::try_from(most).unwrap_or(usize::MAX);
+    let window = self.window.take();
+    let mut window = window.unwrap_or_else(|| Window::new(self.memory.charge()));
+    window.count(most);
     let mut hold = Hold {
       file: Arc::clone(&self.file),
       place: Arc::clone(&self.place),
-      window: Some(core::mem::take(&mut self.window)),
+      window: Some(window),
       _running: self.running.clone(),
     };
     let (sender, receiver) = oneshot::channel();
     (self.blocking)(Box::new(move || {
-      let read = hold
-        .window
-        .take()
-        .unwrap_or_default()
-        .fill(&hold.file, offset, most);
+      let read = match hold.window.take() {
+        Some(window) => window.fill(&hold.file, offset, most),
+        None => Err(io::Error::other("a read without a buffer")),
+      };
       // Release the file and permit before notifying the connection; if the connection already
       // dropped the receiver, `send` drops `read` (and its buffer) before `_running` drops.
       let Hold {

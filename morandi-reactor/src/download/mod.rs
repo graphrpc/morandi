@@ -3,7 +3,6 @@
 mod copy;
 
 use core::{
-  convert::Infallible,
   num::NonZeroU32,
   panic::AssertUnwindSafe,
   task::{Context, Poll},
@@ -21,6 +20,8 @@ use graphql_http_proto::{
 use crate::{
   admission::Permit,
   conn::host::SpliceError,
+  memory::Pool,
+  running::Running,
   task::{Guarded, Task, blocking, caught, quiet_drop},
 };
 use copy::SpliceCopy;
@@ -95,7 +96,9 @@ pub(crate) struct Downloads<R: RuntimeLite> {
   /// The connection's place under the limits, which a read of a file holds too.
   place: Arc<Permit>,
   /// The server's shutdown guard, held by each positioned read until its file and buffer drop.
-  running: mpsc::Sender<Infallible>,
+  running: Running,
+  /// Where the buffers for files are counted.
+  memory: Arc<Pool>,
   /// How much of a file is read at once.
   buffer: NonZeroU32,
 }
@@ -139,15 +142,6 @@ pub(crate) enum Told {
   },
 }
 
-/// Holds task-owned state ahead of the server's shutdown guard so Rust's field drop order always
-/// releases application state and undeliverable answers before the shutdown guard drops, including
-/// on cancellation before first poll.
-struct TaskHold<T> {
-  state: T,
-  answering: mpsc::UnboundedSender<Guarded<Answer>>,
-  _running: mpsc::Sender<Infallible>,
-}
-
 /// Forces `FnOnce` inference on a closure before wrapping it in [`AssertUnwindSafe`].
 fn call_once<T, F: FnOnce() -> T>(f: F) -> F {
   f
@@ -162,7 +156,8 @@ fn send_answer(answering: &mpsc::UnboundedSender<Guarded<Answer>>, answer: Answe
 impl<R: RuntimeLite> Downloads<R> {
   pub(crate) fn new(
     place: Arc<Permit>,
-    running: mpsc::Sender<Infallible>,
+    memory: Arc<Pool>,
+    running: Running,
     buffer: NonZeroU32,
   ) -> Self {
     let (answering, answers) = mpsc::unbounded();
@@ -171,6 +166,7 @@ impl<R: RuntimeLite> Downloads<R> {
       answers,
       answering,
       place,
+      memory,
       running,
       buffer,
     }
@@ -185,18 +181,14 @@ impl<R: RuntimeLite> Downloads<R> {
     + Send
     + 'static,
   ) {
-    let hold = TaskHold {
-      state: Guarded::new(make),
-      answering: self.answering.clone(),
-      _running: self.running.clone(),
-    };
-    let task = Task::spawn(async move {
-      let mut hold = hold;
-      let result = match hold.state.take().and_then(|make| make()) {
+    let mut make = Guarded::new(make);
+    let answering = self.answering.clone();
+    let task = Task::spawn(self.running.clone(), async move {
+      let result = match make.take().and_then(|make| make()) {
         Some(future) => caught(future).await.unwrap_or(Err(DownloadError::Failed)),
         None => Err(DownloadError::Failed),
       };
-      send_answer(&hold.answering, Answer::Opened { exchange, result });
+      send_answer(&answering, Answer::Opened { exchange, result });
     });
     self.open.insert(exchange, Source::Opens { _task: task });
   }
@@ -206,7 +198,7 @@ impl<R: RuntimeLite> Downloads<R> {
     let Some(open) = self.open.remove(&exchange) else {
       return;
     };
-    let source = match open {
+    let mut source = match open {
       Source::Pull(source) => source,
       // The machine asks for one piece at a time, and of what is pulled alone.
       open => {
@@ -214,15 +206,10 @@ impl<R: RuntimeLite> Downloads<R> {
         return;
       }
     };
-    let hold = TaskHold {
-      state: source,
-      answering: self.answering.clone(),
-      _running: self.running.clone(),
-    };
-    let task = Task::spawn(async move {
-      let mut hold = hold;
+    let answering = self.answering.clone();
+    let task = Task::spawn(self.running.clone(), async move {
       let result = {
-        let Some(inner) = hold.state.as_mut() else {
+        let Some(inner) = source.as_mut() else {
           return;
         };
         match catch_unwind(AssertUnwindSafe(call_once(move || inner.read(offset, max)))) {
@@ -242,9 +229,8 @@ impl<R: RuntimeLite> Downloads<R> {
           }
         }
       };
-      let source = core::mem::replace(&mut hold.state, Guarded::empty());
       send_answer(
-        &hold.answering,
+        &answering,
         Answer::Read {
           exchange,
           source,
@@ -319,6 +305,7 @@ impl<R: RuntimeLite> Downloads<R> {
         file,
         self.buffer,
         Arc::clone(&self.place),
+        Arc::clone(&self.memory),
         self.running.clone(),
         blocking::<R>,
       )),
@@ -343,6 +330,10 @@ impl<R: RuntimeLite> Downloads<R> {
 
 #[cfg(all(test, feature = "tokio"))]
 mod tests {
+  use crate::{
+    memory::Pool,
+    running::{Ended, running},
+  };
   use core::{
     num::NonZeroU32,
     sync::atomic::{AtomicBool, Ordering},
@@ -353,7 +344,6 @@ mod tests {
 
   use agnostic_lite::tokio::TokioRuntime;
   use bytes_1::Bytes;
-  use futures_channel::mpsc;
   use futures_util::{future::BoxFuture, task::noop_waker_ref};
   use graphql_http_proto::{Connection, Event, ExchangeId, Instant, Now, Options};
 
@@ -404,9 +394,13 @@ mod tests {
 
   #[test]
   fn stale_read_answer_drops_panicking_bytes_owner_inside_guard() {
-    let (running, _ended) = mpsc::channel(0);
-    let mut downloads =
-      Downloads::<TokioRuntime>::new(permit(), running, NonZeroU32::new(65_536).unwrap());
+    let (running, _ended) = running();
+    let mut downloads = Downloads::<TokioRuntime>::new(
+      permit(),
+      Pool::new(u64::MAX),
+      running,
+      NonZeroU32::new(65_536).unwrap(),
+    );
     let dropped = Arc::new(AtomicBool::new(false));
     let payload = Bytes::from_owner(PanicOwner {
       dropped: Arc::clone(&dropped),
@@ -429,21 +423,20 @@ mod tests {
 
   #[tokio::test]
   async fn cancelled_download_tasks_hold_shutdown_guard_until_state_drops() {
-    use core::convert::Infallible;
     use std::sync::Mutex;
 
-    use futures_util::{FutureExt as _, StreamExt as _, future::pending};
+    use futures_util::{FutureExt as _, future::pending};
 
     use super::Source;
 
     struct CheckGuard {
-      ended: Arc<Mutex<mpsc::Receiver<Infallible>>>,
+      ended: Arc<Mutex<Ended>>,
       held: Arc<AtomicBool>,
     }
 
     impl Drop for CheckGuard {
       fn drop(&mut self) {
-        if self.ended.lock().unwrap().next().now_or_never().is_none() {
+        if (&mut *self.ended.lock().unwrap()).now_or_never().is_none() {
           self.held.store(true, Ordering::SeqCst);
         }
       }
@@ -451,9 +444,9 @@ mod tests {
 
     // It asks again and again and does not wait to be woken: `CheckGuard` polls the same receiver,
     // which holds one waker.
-    async fn has_ended(ended: &Mutex<mpsc::Receiver<Infallible>>) -> bool {
+    async fn has_ended(ended: &Mutex<Ended>) -> bool {
       for _ in 0..1_000 {
-        let next = ended.lock().unwrap().next().now_or_never();
+        let next = (&mut *ended.lock().unwrap()).now_or_never();
         if next.is_some() {
           return true;
         }
@@ -474,11 +467,15 @@ mod tests {
 
     // 1. `Downloads::open`: both pre-first-poll and suspended cancellation drop state before `_running`.
     for yield_before_cancel in [false, true] {
-      let (running, ended) = mpsc::channel(0);
+      let (running, ended) = running();
       let ended = Arc::new(Mutex::new(ended));
       let held = Arc::new(AtomicBool::new(false));
-      let mut downloads =
-        Downloads::<TokioRuntime>::new(permit(), running, NonZeroU32::new(65_536).unwrap());
+      let mut downloads = Downloads::<TokioRuntime>::new(
+        permit(),
+        Pool::new(u64::MAX),
+        running,
+        NonZeroU32::new(65_536).unwrap(),
+      );
       let guard = CheckGuard {
         ended: Arc::clone(&ended),
         held: Arc::clone(&held),
@@ -502,11 +499,15 @@ mod tests {
 
     // 2. `Downloads::read`: both pre-first-poll and suspended cancellation drop source before `_running`.
     for yield_before_cancel in [false, true] {
-      let (running, ended) = mpsc::channel(0);
+      let (running, ended) = running();
       let ended = Arc::new(Mutex::new(ended));
       let held = Arc::new(AtomicBool::new(false));
-      let mut downloads =
-        Downloads::<TokioRuntime>::new(permit(), running, NonZeroU32::new(65_536).unwrap());
+      let mut downloads = Downloads::<TokioRuntime>::new(
+        permit(),
+        Pool::new(u64::MAX),
+        running,
+        NonZeroU32::new(65_536).unwrap(),
+      );
       let exchange = sample_exchange();
       downloads.open.insert(
         exchange,

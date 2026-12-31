@@ -1,17 +1,12 @@
 //! The server: it accepts sockets, and serves each on a task of its own.
 
-use core::{
-  convert::Infallible, marker::PhantomData, panic::AssertUnwindSafe, pin::pin, time::Duration,
-};
+use core::{marker::PhantomData, panic::AssertUnwindSafe, pin::pin, time::Duration};
 use std::{io, net::SocketAddr, panic::catch_unwind, sync::Arc};
 
 use agnostic_lite::{LocalRuntimeLite, RuntimeLite};
 use agnostic_net::{TcpListener, TcpStream};
 use futures_channel::mpsc;
-use futures_util::{
-  StreamExt as _,
-  future::{Either, select},
-};
+use futures_util::future::{Either, select};
 use graphql_http_proto::{Connection, SchemaSet};
 
 use crate::{
@@ -20,8 +15,13 @@ use crate::{
   admission::{Admission, Admitted, Permit},
   clock::Clock,
   conn::Conn,
+  fields::by_handler::ByHandler,
+  memory::Pool,
   revoke::Row,
+  running::{self, Running},
   spool::{self, Spool},
+  stop::Stop,
+  task::quiet_drop,
   wire::Wire,
 };
 
@@ -107,13 +107,16 @@ impl<A: ServerApp, H: AsyncHandler<A>> Server<A, H> {
   /// the future of this is dropped, the listener is closed too, and the connections run on to their
   /// own ends. Await it to its end; only then is what was spooled cleaned up for certain.
   ///
-  /// Tasks of the application are stopped, and what they still drop may outlive it.
+  /// The tasks of the application that are left then are stopped, and none of its code runs behind
+  /// the return: what a resolver does in the middle of a poll, or on a thread that may block, is
+  /// waited for.
   ///
   /// `shutdown` fires once. One that has been awaited to its end before, or a clone of that, stops
   /// nothing.
   ///
   /// An [`UploadReader`](crate::UploadReader) that the application has moved to a task of its own
-  /// holds the return too, for as long as it is in the middle of a stored file.
+  /// holds the return too, for as long as it uses a stored file. It does not once the last octets
+  /// of that were read, though they may not have come to that task yet.
   ///
   /// # Errors
   ///
@@ -163,18 +166,29 @@ impl<A: ServerApp, H: AsyncHandler<A>> Server<A, H> {
 
   /// [`serve`](Self::serve), over sockets from anywhere.
   pub(crate) async fn run<S: Accepts>(self, sockets: S, shutdown: Shutdown) -> io::Result<()> {
-    let (running, mut ended) = mpsc::channel(0);
-    let spool = self.spool::<S::Runtime>().await?;
+    let (running, ended) = running::running();
+    let mut stops = Stop::<S::Runtime>::new(shutdown);
+    let spool = {
+      let mut making = pin!(self.spool::<S::Runtime>());
+      match select(&mut stops, &mut making).await {
+        Either::Right((spool, _)) => spool?,
+        // A disk can take its time. Meanwhile another server may want the address.
+        Either::Left(_) => {
+          drop(sockets);
+          return clean::<S::Runtime>(making.await?).await;
+        }
+      }
+    };
     let final_spool = spool.clone();
     let mut accepting = Accepting {
       spool,
       admission: Arc::new(Admission::new(&self.options)),
+      memory: Pool::new(self.options.memory_max.get()),
       server: self,
       next: ConnectionId::FIRST,
       running,
-      shutdown: shutdown.clone(),
+      stop: stops.clone(),
     };
-    let mut stops = shutdown;
     loop {
       let accepted = match select(&mut stops, pin!(sockets.accept())).await {
         Either::Left(_) => break,
@@ -196,29 +210,34 @@ impl<A: ServerApp, H: AsyncHandler<A>> Server<A, H> {
     // New clients go elsewhere from here on, and are not left to wait for those that are served.
     drop(sockets);
     drop(accepting);
-    // Nothing is ever sent. It ends when every connection, positioned read, and spooled file has
-    // dropped its own end.
-    let _ = ended.next().await;
-    if let Some(spool) = final_spool {
-      let cleaned = <S::Runtime as LocalRuntimeLite>::spawn_blocking(move || spool.finish()).await;
-      cleaned.map_err(Into::<io::Error>::into)??;
-    }
-    Ok(())
+    // Until every connection has dropped its own, and every task, positioned read and spooled file.
+    ended.await;
+    clean::<S::Runtime>(final_spool).await
   }
 }
 
+/// Deletes what was spooled, on a thread that may block.
+async fn clean<R: RuntimeLite>(spool: Option<Arc<Spool>>) -> io::Result<()> {
+  if let Some(spool) = spool {
+    let cleaned = <R as LocalRuntimeLite>::spawn_blocking(move || spool.finish()).await;
+    cleaned.map_err(Into::<io::Error>::into)??;
+  }
+  Ok(())
+}
+
 /// What the accept loop goes by.
-struct Accepting<A: ServerApp, H: AsyncHandler<A>> {
+struct Accepting<A: ServerApp, H: AsyncHandler<A>, R: RuntimeLite> {
   server: Server<A, H>,
   admission: Arc<Admission>,
   spool: Option<Arc<Spool>>,
+  memory: Arc<Pool>,
   next: ConnectionId,
-  running: mpsc::Sender<Infallible>,
+  running: Running,
   /// Never polled, so that each connection hears it from its clone.
-  shutdown: Shutdown,
+  stop: Stop<R>,
 }
 
-impl<A: ServerApp, H: AsyncHandler<A>> Accepting<A, H> {
+impl<A: ServerApp, H: AsyncHandler<A>, R: RuntimeLite> Accepting<A, H, R> {
   fn tell(&self, event: ServerEvent<'_>) {
     tell::<A, H>(&self.server.handler, event);
   }
@@ -228,7 +247,7 @@ impl<A: ServerApp, H: AsyncHandler<A>> Accepting<A, H> {
   }
 
   /// Serves `socket`, refuses it, or closes it.
-  fn admit<S: Accepts>(&mut self, sockets: &S, socket: S::Socket, peer: SocketAddr) {
+  fn admit<S: Accepts<Runtime = R>>(&mut self, sockets: &S, socket: S::Socket, peer: SocketAddr) {
     let (permit, is_served) = match self.admission.admit(peer.ip()) {
       Admitted::Serve(permit) => (permit, true),
       Admitted::Refuse(permit) => (permit, false),
@@ -250,16 +269,23 @@ impl<A: ServerApp, H: AsyncHandler<A>> Accepting<A, H> {
     }
   }
 
-  fn serve<S: Accepts>(&mut self, stream: S::Stream, peer: SocketAddr, permit: Permit) {
+  fn serve<S: Accepts<Runtime = R>>(
+    &mut self,
+    stream: S::Stream,
+    peer: SocketAddr,
+    permit: Permit,
+  ) {
     let connection = self.next;
     self.next = connection.next();
     let (row, revocations) = self.server.revoker.enter(connection);
     let handler = Arc::clone(&self.server.handler);
     let permit = Arc::new(permit);
+    let running = self.running.of_a_connection();
     let files = ForFiles {
       spool: self.spool.clone(),
       place: Arc::clone(&permit),
-      running: self.running.clone(),
+      memory: Arc::clone(&self.memory),
+      running: running.clone(),
       credit: self.server.options.machine.upload_credit_max(),
       copy_buffer: self.server.options.splice_copy_buffer,
     };
@@ -271,24 +297,29 @@ impl<A: ServerApp, H: AsyncHandler<A>> Accepting<A, H> {
         connection,
         _app: PhantomData,
       }),
-      _running: self.running.clone(),
+      _running: running.clone(),
     };
     let clock = Clock::<S::Runtime>::new();
     let options = Arc::clone(&self.server.options.machine);
     let machine = Connection::new(options, Arc::clone(&self.server.schemas), clock.now());
+    let fields = ByHandler::<A, H, S::Runtime>::new(Arc::clone(&handler), running);
+    let connection = Some(connection);
     let host =
-      Adapter::<A, H, S::Runtime>::new(handler, Some(connection), peer, revocations, files);
-    let conn = Conn::new(machine, host, stream, clock, self.shutdown.clone());
+      Adapter::<A, H, _, S::Runtime>::new(handler, fields, connection, peer, revocations, files);
+    let memory = self.memory.share();
+    let conn = Conn::new(machine, host, stream, clock, self.stop.clone(), memory);
     <S::Runtime as RuntimeLite>::spawn_detach(conn.serve(holds));
   }
 
   /// Answers 503 by the same loop. Its machine asks nobody, and its adapter tells nobody.
-  fn refuse<S: Accepts>(&self, stream: S::Stream, peer: SocketAddr, permit: Permit) {
+  fn refuse<S: Accepts<Runtime = R>>(&self, stream: S::Stream, peer: SocketAddr, permit: Permit) {
     let permit = Arc::new(permit);
+    let running = self.running.of_a_connection();
     let files = ForFiles {
       spool: None,
       place: Arc::clone(&permit),
-      running: self.running.clone(),
+      memory: Arc::clone(&self.memory),
+      running: running.clone(),
       credit: self.server.options.refusing.upload_credit_max(),
       copy_buffer: self.server.options.splice_copy_buffer,
     };
@@ -296,15 +327,17 @@ impl<A: ServerApp, H: AsyncHandler<A>> Accepting<A, H> {
       _row: None,
       _permit: permit,
       _closed: None,
-      _running: self.running.clone(),
+      _running: running.clone(),
     };
     let clock = Clock::<S::Runtime>::new();
     let options = Arc::clone(&self.server.options.refusing);
     let machine = Connection::refusing(options, clock.now());
     let handler = Arc::clone(&self.server.handler);
     let (_, revocations) = mpsc::unbounded();
-    let host = Adapter::<A, H, S::Runtime>::new(handler, None, peer, revocations, files);
-    let conn = Conn::new(machine, host, stream, clock, self.shutdown.clone());
+    let fields = ByHandler::<A, H, S::Runtime>::new(Arc::clone(&handler), running);
+    let host = Adapter::<A, H, _, S::Runtime>::new(handler, fields, None, peer, revocations, files);
+    let memory = self.memory.share();
+    let conn = Conn::new(machine, host, stream, clock, self.stop.clone(), memory);
     <S::Runtime as RuntimeLite>::spawn_detach(conn.serve(holds));
   }
 }
@@ -321,7 +354,7 @@ struct Holds<A: ServerApp, H: AsyncHandler<A>> {
   _row: Option<Row>,
   _permit: Arc<Permit>,
   _closed: Option<Closed<A, H>>,
-  _running: mpsc::Sender<Infallible>,
+  _running: Running,
 }
 
 /// Tells the application that a connection has ended.
@@ -343,7 +376,9 @@ impl<A: ServerApp, H: AsyncHandler<A>> Drop for Closed<A, H> {
 /// A client can cause most of it, so a panic of the application's may not end the server. Nor may
 /// it leave a drop, where it would end the process if the connection's task had panicked before.
 fn tell<A: ServerApp, H: AsyncHandler<A>>(handler: &H, event: ServerEvent<'_>) {
-  let _ = catch_unwind(AssertUnwindSafe(|| handler.event(event)));
+  if let Err(payload) = catch_unwind(AssertUnwindSafe(|| handler.event(event))) {
+    quiet_drop(payload);
+  }
 }
 
 #[cfg(test)]

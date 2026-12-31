@@ -19,8 +19,10 @@ agnostic-lite = { version = "0.7.1", default-features = false, features = ["std"
 agnostic-net = { version = "0.4.1", default-features = false, features = ["std"] }
 futures-channel = { version = "0.3", default-features = false, features = ["std"] }
 futures-util = { version = "0.3", default-features = false, features = ["std", "io"] }
+pin-project-lite = "0.2"
 futures-rustls = { version = "0.26", default-features = false, features = ["tls12"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12"], optional = true }
+morandi-resolver = { path = "../morandi-resolver", features = ["graphql"], optional = true }
 serde = { workspace = true, optional = true }
 
 [features]
@@ -39,8 +41,12 @@ tls-aws-lc-rs = [
 ]
 tls-ring = ["dep:futures-rustls", "dep:rustls", "futures-rustls/ring", "rustls/ring"]
 serde = ["dep:serde", "serde/std", "graphql-http-proto/serde"]
+# The loop's half of a server whose resolvers have types. Nothing public is built on it yet.
+resolver = ["dep:morandi-resolver"]
 
 [dev-dependencies]
+# Tries every order of the steps by which connections wait for memory.
+loom = "0.7"
 rcgen = "0.14"
 # The schema of the application that the loop's tests serve.
 morandi-compiler = { workspace = true, features = ["std", "graphql"] }
