@@ -209,9 +209,15 @@ impl Schema {
   /// type — and it costs one hash and one probe.
   #[inline]
   pub fn sym(&self, bytes: &[u8]) -> Option<Sym> {
+    self.sym_hashed(bytes, name::hash_bytes(bytes))
+  }
+
+  /// [`sym`](Self::sym), for who has the `hash_bytes` of `bytes` already.
+  #[inline]
+  pub fn sym_hashed(&self, bytes: &[u8], hash: u64) -> Option<Sym> {
     let strings = self.strings.as_bytes();
     let spans = &self.spans;
-    self.index.get(bytes, |s| {
+    self.index.get_hashed(bytes, hash, |s| {
       let range = spans[s as usize];
       &strings[range.start() as usize..range.end() as usize]
     })

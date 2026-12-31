@@ -1,4 +1,4 @@
-//! The driver's value representation, and the eight questions execution asks about it.
+//! The driver's value representation, and the questions execution asks about it.
 //!
 //! # Why there is no `morandi::proto::Value`
 //!
@@ -35,8 +35,12 @@
 //! the service by name. A `Float` may be an `f64`, a `rust_decimal::Decimal` or a string in a
 //! column buffer, and only the service knows which.
 
+use core::fmt;
+
 use derive_more::{IsVariant, TryUnwrap, Unwrap};
-use morandi_compiler::schema::TypeId;
+use morandi_compiler::schema::{FieldRow, TypeId};
+
+use crate::json::Json;
 
 /// An enum type named by [`Leaf::Enum`], carrying its schema [`TypeId`] alongside its name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -65,9 +69,9 @@ impl<'a> EnumLeaf<'a> {
   }
 }
 
-impl core::fmt::Display for EnumLeaf<'_> {
+impl fmt::Display for EnumLeaf<'_> {
   #[inline]
-  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     f.write_str(self.name)
   }
 }
@@ -126,9 +130,9 @@ impl Leaf<'_> {
   }
 }
 
-impl core::fmt::Display for Leaf<'_> {
+impl fmt::Display for Leaf<'_> {
   #[inline]
-  fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     f.write_str(self.name())
   }
 }
@@ -155,6 +159,54 @@ impl core::fmt::Display for Leaf<'_> {
 /// | [`type_name`](Values::type_name) | §6.4.3 `CompleteValue` 5 / `ResolveAbstractType` |
 /// | [`coerce_leaf`](Values::coerce_leaf) | §6.4.3 `CompleteValue` 4: `CoerceResult` |
 /// | [`variable`](Values::variable) | §6.4.1 `CoerceArgumentValues` 5.c–5.f, and §6.3's directive conditions |
+///
+/// # Fields that are read off their parents
+///
+/// Most fields are a part of the object that they stand on, and a driver finds them without asking
+/// anybody. The last three methods are for those. A driver that leaves them out is lent every field
+/// by [`poll_resolve`](crate::Executor::poll_resolve), and its response is a tree throughout.
+///
+/// | method | what it does |
+/// |---|---|
+/// | [`reads`](Values::reads) | says which fields those are |
+/// | [`read`](Values::read) | is draft §6.4.2 `ResolveFieldValue` for one of them |
+/// | [`write_leaf`](Values::write_leaf) | writes such a leaf as JSON, when draft §6.4.3 is done with it |
+///
+/// As long as everything below a field is read too, it is written as JSON where it stands. A reader
+/// of the response gets that as [`Node::Written`](crate::Node::Written), and as
+/// [`Node::Siblings`](crate::Node::Siblings) for fields or elements that follow one another beside
+/// some that are not written.
+///
+/// **What the field answers is the same.** Each step of draft §6.4.3 is taken for it. Where one
+/// fails, its error is raised when its turn comes, and spreads and is placed like any other. An
+/// answer without an error takes the same of the ceilings in [`Limits`](crate::Limits), but for a
+/// few visits: where a name stands in its hash bucket hangs on the order in which the names came.
+/// What a subtree takes it takes at once, though. So where the answer does not fit, another field
+/// can be the one that is refused; and where a field fails and takes a written subtree with it,
+/// that was charged whole.
+///
+/// **Requests and errors come in the order** in which they would come if each such field was lent
+/// and answered at once. That is so for a driver that takes all that is ready before it goes on. One
+/// that takes a few requests at a time, and answers some in between, is given what is lent sooner,
+/// since nothing that is read stands before it. The specification asks for no order in either case,
+/// but between the root fields of a mutation, which are always lent.
+///
+/// ## What it asks of a driver
+///
+/// - **The same value comes to the same, every time within one execution.** What is read is worked
+///   out ahead of its turn. Where some of it has to wait, or has no room, that is worked out again.
+///   So `read` may be called again for a field and its parent, as often as the executor likes, and
+///   so may each method for the value that came of it: [`is_null`](Values::is_null),
+///   [`list_len`](Values::list_len), [`list_item`](Values::list_item),
+///   [`type_name`](Values::type_name), [`coerce_leaf`](Values::coerce_leaf) and `write_leaf`. A
+///   `read` that takes its value out of a cell, or a leaf whose coercion fails once and then does
+///   not, breaks that. What is answered then is not specified, and nobody is told.
+/// - **More values are held at one time, though none for longer.** A subtree is worked out in one
+///   go, so all its objects in which something waits are held together, and not one level after the
+///   other. A driver whose values are leases of a small pool can run dry by that.
+/// - **Nobody sees what a request writes on such a field.** `reads` is given the field of the schema
+///   and no field of the document. A driver with a directive of its own that stands on fields says
+///   no to `reads` where it can stand.
 ///
 /// # The meta-fields
 ///
@@ -286,10 +338,11 @@ pub trait Values {
   ///
   /// `&mut self` because a handle table must be able to issue a handle for the element. That
   /// mutability is the whole of the obligation this method carries: the length is read once and
-  /// the executor may then ask for any index below it, so an implementation must not shorten or
-  /// discard a list it has already measured. It may also ask for fewer than all of them — draft
-  /// §6.4.4 nulling a `[T!]` stops the walk at the element that failed. Completing an element can
-  /// hand a field request back to the driver, so the two calls are not adjacent in time.
+  /// the executor may then ask for any index below it, and for one again, so an implementation must
+  /// not shorten or discard a list it has already measured. It may also ask for fewer than all of
+  /// them — draft §6.4.4 nulling a `[T!]` stops the walk at the element that failed. Completing an
+  /// element can hand a field request back to the driver, so the two calls are not adjacent in
+  /// time.
   fn list_item(&mut self, value: &Self::Value, index: usize) -> Self::Value;
 
   /// Returns the name of the value's concrete object type, for draft §6.4.3's `ResolveAbstractType`.
@@ -326,6 +379,9 @@ pub trait Values {
   /// a driver expressing "this field has no value" does it by resolving null, not by serialising to
   /// one. That is what keeps the paragraph above from being a trap — the only way to reach it is to
   /// have resolved a value and then failed to serialise it.
+  ///
+  /// A leaf that is read off its parent may be coerced again: see
+  /// [the trait](Values#what-it-asks-of-a-driver).
   fn coerce_leaf(&mut self, value: Self::Value, leaf: Leaf<'_>) -> Option<Self::Value>;
 
   /// Returns the operation's coerced value for a variable, or `None` when the request supplied
@@ -364,12 +420,51 @@ pub trait Values {
   /// the end of it.
   ///
   /// So this is called at most once per position, and the value that is used is the one that was
-  /// checked. The same *name* can still be asked for more than once: by two arguments, by one argument
+  /// checked. (A position can have its selection collected twice, where that was done ahead of its
+  /// turn and had no room. What its conditions were is kept then, and not asked for again.) The same
+  /// *name* can still be asked for more than once: by two arguments, by one argument
   /// of two objects, and by the driver itself, which reads the variables inside an
   /// [`ArgumentSource::Literal`](crate::ArgumentSource::Literal). Each of them has to get the same
   /// answer. So an implementation that gives a value away on its first read, or recycles it, may do
   /// that only for a name that an execution reads once.
   fn variable(&mut self, name: &str) -> Option<Self::Value>;
+
+  /// Returns whether the value of `field` is read off its parent, and off nothing else.
+  ///
+  /// This is asked when a selection is collected for the objects of one type, and the answer holds
+  /// for all of them in that execution. It is not asked for a field that has arguments in the
+  /// schema, nor for one of the operation's root. Those are always lent: the root's fields in a
+  /// mutation run one after the other.
+  #[inline]
+  fn reads(&self, field: FieldRow) -> bool {
+    let _ = field;
+    false
+  }
+
+  /// Returns the value of `field` on `parent`, where [`reads`](Values::reads) said yes to it.
+  ///
+  /// `None` is for a field that fails. It is lent then like any other, and what the driver answers
+  /// there is its error. A field that is read is lent for nothing else: a value that may not stand
+  /// where it does is refused as that of any field, and nobody is asked.
+  ///
+  /// It may be called again for the same field and parent, and has to come to the same: see
+  /// [the trait](Values#what-it-asks-of-a-driver).
+  #[inline]
+  fn read(&mut self, field: FieldRow, parent: &Self::Value) -> Option<Self::Value> {
+    let _ = (field, parent);
+    None
+  }
+
+  /// Writes a leaf that was read as exactly one JSON value, and returns whether it did.
+  ///
+  /// `value` is what [`coerce_leaf`](Values::coerce_leaf) returned. On `false` whatever was written
+  /// is taken back, and the value reaches the response as [`Node::Leaf`](crate::Node::Leaf). So it
+  /// does where `json` had no room for all of it, whatever is returned.
+  #[inline]
+  fn write_leaf<W: fmt::Write>(&self, value: &Self::Value, json: &mut Json<W>) -> bool {
+    let _ = (value, json);
+    false
+  }
 }
 
 #[cfg(test)]

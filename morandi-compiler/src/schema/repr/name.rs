@@ -181,10 +181,27 @@ pub fn hash_bytes(bytes: &[u8]) -> u64 {
     h = (h.rotate_left(5) ^ v).wrapping_mul(K);
     h ^= h >> 32;
   }
-  let mut tail = [0u8; 8];
-  tail[..rest.len()].copy_from_slice(rest);
-  let v = u64::from_le_bytes(tail) ^ ((rest.len() as u64) << 56);
+  let v = tail_word(rest) ^ ((rest.len() as u64) << 56);
   finalize((h.rotate_left(5) ^ v).wrapping_mul(K))
+}
+
+/// The bytes of `tail`, which are fewer than eight, as the low ones of a word.
+///
+/// Most names have no more. To copy them into eight bytes would be a call of `memcpy`, since their
+/// number is not known beforehand.
+#[inline]
+fn tail_word(tail: &[u8]) -> u64 {
+  match (tail.first_chunk::<4>(), tail.last_chunk::<4>()) {
+    // The two overlap in the bytes that they both have.
+    (Some(first), Some(last)) => {
+      let last = u64::from(u32::from_le_bytes(*last));
+      u64::from(u32::from_le_bytes(*first)) | last << (8 * (tail.len() - 4))
+    }
+    _ => {
+      let bytes = tail.iter().rev();
+      bytes.fold(0, |word, &byte| word << 8 | u64::from(byte))
+    }
+  }
 }
 
 /// splitmix64's finalizer: the avalanche that lets every input bit reach every output bit.
@@ -280,7 +297,19 @@ impl NameIndex {
   /// Looks a name up by its bytes.
   #[inline]
   pub fn get<'a>(&self, bytes: &[u8], resolve: impl Fn(u32) -> &'a [u8]) -> Option<Sym> {
-    let mut i = bucket(hash_bytes(bytes), self.mask);
+    self.get_hashed(bytes, hash_bytes(bytes), resolve)
+  }
+
+  /// [`get`](Self::get), for who has the `hash_bytes` of the name already.
+  #[inline]
+  pub fn get_hashed<'a>(
+    &self,
+    bytes: &[u8],
+    hash: u64,
+    resolve: impl Fn(u32) -> &'a [u8],
+  ) -> Option<Sym> {
+    debug_assert_eq!(hash, hash_bytes(bytes), "the hash of another name");
+    let mut i = bucket(hash, self.mask);
     loop {
       let s = self.slots[i as usize];
       if s == u32::MAX {

@@ -38,7 +38,7 @@ use crate::{
 };
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// The row of the root's site, which no field has:
 /// [`Schema::field_at`](morandi_compiler::schema::Schema::field_at) answers `None` for it.
@@ -66,6 +66,11 @@ impl FieldSite {
   /// The root's, which is the first site of every execution.
   pub(super) const ROOT: Self = Self(0);
 
+  #[inline]
+  pub(super) const fn new(number: u32) -> Self {
+    Self(number)
+  }
+
   /// Returns the number.
   #[inline]
   pub const fn get(self) -> u32 {
@@ -83,6 +88,10 @@ impl FieldSite {
 pub(super) enum Class {
   /// The driver is asked for it.
   Offered,
+  /// The driver reads it off its parent, and it is a leaf.
+  Leaf,
+  /// The driver reads it off its parent, and it is an object or a list.
+  Read,
   /// It is `__typename`, and this interned name is its answer.
   TypeName(u32),
   /// Draft §4's introspection answers it from the schema.
@@ -176,11 +185,8 @@ pub(super) struct Collected {
   pub(super) price: u32,
   /// The metadata entries that each use is charged.
   pub(super) metadata: u32,
-  /// How many of its fields the driver is asked for.
-  pub(super) offered: u32,
-  /// How many entries draft §6.3's `collectedFieldsMap` had, those included whose field the schema
-  /// does not define. Draft §6.2.3.1 step 5 counts them.
-  pub(super) entries: u32,
+  /// How many of its fields the driver reads off the object.
+  pub(super) read: u32,
   /// What was collected for other types and is found by way of this one. See [`Plan::find`].
   next: [u32; 2],
 }
@@ -194,8 +200,7 @@ impl Collected {
     fields: FlatRun,
     price: u32,
     metadata: u32,
-    offered: u32,
-    entries: u32,
+    read: u32,
   ) -> Self {
     Self {
       site,
@@ -203,8 +208,7 @@ impl Collected {
       fields,
       price,
       metadata,
-      offered,
-      entries,
+      read,
       next: [NONE; 2],
     }
   }
@@ -251,6 +255,13 @@ impl<'h, S: 'h, St: Store<'h>> Plan<'h, S, St> {
     }
   }
 
+  /// Makes room for `fields` sites, into which `merged` fields of the document merge.
+  pub(super) fn reserve(&mut self, fields: usize, merged: usize) {
+    self.sites.reserve(fields);
+    self.collected.reserve(fields);
+    self.merged.reserve(merged);
+  }
+
   /// Empties every table and keeps its room.
   pub(super) fn clear(&mut self) {
     self.sites.clear();
@@ -280,7 +291,7 @@ impl<'h, S: 'h, St: Store<'h>> Plan<'h, S, St> {
   #[inline]
   pub(super) fn sites(&self, fields: FlatRun) -> impl Iterator<Item = (FieldSite, &Site)> {
     let sites = self.sites[fields.range()].iter().enumerate();
-    sites.map(move |(at, site)| (FieldSite(fields.start + at as u32), site))
+    sites.map(move |(at, site)| (FieldSite::new(fields.start + at as u32), site))
   }
 
   /// Returns the number of what was collected at `site` for the objects of `ty`.

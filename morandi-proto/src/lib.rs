@@ -38,6 +38,9 @@
 //! short version is that an owned enum would force an allocation per leaf to answer questions the
 //! service can already answer in place, and would make a wasm or FFI handle second-class.
 //!
+//! A field that is a part of its parent is such a question too, if the driver says so:
+//! [`Values::reads`]. It is read when its object gets its fields, and never offered.
+//!
 //! The consequence worth stating up front: **`proto` owns structure and control flow, the driver
 //! owns representation.** Which fields are collected, in what order they complete, where a null
 //! propagates to and which path an error carries are all `proto`'s. What an `Int` is, is not.
@@ -95,7 +98,8 @@
 //!
 //! [`json`] writes an execution result and a request error result out as draft §7.2.1 JSON, and a
 //! response stream's results one at a time. A leaf inside them is still the driver's to write,
-//! through a closure the driver passes, for the reason a leaf is the driver's.
+//! through a closure the driver passes, for the reason a leaf is the driver's. One that was read is
+//! written before that, by [`Values::write_leaf`].
 //!
 //! # Scope
 //!
@@ -190,7 +194,7 @@
 //! purpose, so the accessor would return exactly what the caller moved in.
 //!
 //! It would also return it *less* usefully than a field on the driver's own type. [`Values`] is the
-//! surface a driver's value logic runs on, and its eight methods see the driver's type and never
+//! surface a driver's value logic runs on, and its methods see the driver's type and never
 //! the executor — so a map parked on an [`Executor`] is unreadable at the two steps an
 //! implementation-specific request hint exists for, [`Values::variable`] (§6.4.1 steps 5.c–5.f and
 //! §6.3's directive conditions) and [`Values::coerce_leaf`] (§6.4.3 step 4). Between

@@ -57,8 +57,11 @@ use super::{
   response::FlatRun,
 };
 
+use conditions::Supplied;
 use groups::{Appending, Groups};
 use table::Table;
+
+pub(super) use conditions::{Asks, Conditions};
 
 /// Result of looking up a named fragment in the document's fragment table.
 type FragmentLookup<T> = Result<Option<(u32, T)>, Fault<'static>>;
@@ -157,6 +160,8 @@ mod table;
 /// The cost is this module and a `push` that returns its index. That buys a guarantee where there
 /// was a sentence.
 mod groups;
+
+mod conditions;
 
 /// Why [`Interner::intern`] could not store a name, and the ceiling that refused it.
 ///
@@ -430,6 +435,14 @@ pub(super) struct Visits {
   key_bytes_scanned: u64,
 }
 
+/// Where a [`Visits`] stands. See [`Visits::restore`].
+#[derive(Debug, Clone, Copy)]
+pub(super) struct VisitsMark {
+  left: u32,
+  fragments_charged: bool,
+  once: i64,
+}
+
 impl Visits {
   #[inline]
   pub(super) const fn new(limit: u32) -> Self {
@@ -581,6 +594,27 @@ impl Visits {
   #[inline]
   pub(super) const fn limit(&self) -> u32 {
     self.limit
+  }
+
+  /// Where the ledger stands, for [`restore`](Visits::restore).
+  #[inline]
+  pub(super) const fn mark(&self) -> VisitsMark {
+    VisitsMark {
+      left: self.left,
+      fragments_charged: self.fragments_charged,
+      once: self.once,
+    }
+  }
+
+  /// Gives back what was taken after `mark`, for work that is done again, and charged then.
+  ///
+  /// The pass over the fragments is owed again too, together with its units. Otherwise whatever
+  /// spreads a fragment behind this would have it for nothing.
+  #[inline]
+  pub(super) const fn restore(&mut self, mark: VisitsMark) {
+    self.left = mark.left;
+    self.fragments_charged = mark.fragments_charged;
+    self.once = mark.once;
   }
 
   /// How much of the budget this operation has spent.
@@ -1079,6 +1113,14 @@ impl Interner {
     }
   }
 
+  /// Makes room for `names` short names.
+  pub(super) fn reserve(&mut self, names: usize) {
+    self.names.reserve(8 * names);
+    self.spans.reserve(names);
+    self.hashes.reserve(names);
+    self.chain.reserve(names);
+  }
+
   /// Returns the id for `name`, adding it if it is not already there, charging `visits` before
   /// **each** entry it compares.
   ///
@@ -1149,7 +1191,7 @@ impl Interner {
     if !visits.take_bytes(bytes.len()) {
       return Err(Unstored::Budget(visits.limit()));
     }
-    self.intern_prepaid(PaidKey(name), visits)
+    self.intern_prepaid(PaidKey(name.as_bytes()), visits)
   }
 
   /// [`intern`](Self::intern) for a key whose opening [`byte_units`] pass was already paid.
@@ -1159,8 +1201,7 @@ impl Interner {
   /// `byte_units(name.len())` from `visits`.
   fn intern_prepaid(&mut self, name: PaidKey<'_>, visits: &mut Visits) -> Result<u32, Unstored> {
     let before = visits.left;
-    let name = name.0;
-    let bytes = name.as_bytes();
+    let bytes = name.0;
     let hash = hash_bytes(bytes);
     if !self.heads.is_empty() {
       let mut id = self.heads[self.bucket(hash)];
@@ -1208,7 +1249,15 @@ impl Interner {
     // Preflight, refuse, then charge, then perform a step that cannot decline. The last word is
     // the shape: what follows a charge has to be infallible, or the charge is a bill for work that
     // may not occur. issue 196.
-    let Some(fit) = self.fit(name) else {
+    //
+    // Only a name that is stored is made a `str`. One that is here already was found by its bytes,
+    // and most are: every object of a request asks for the same few. The conversion cannot fail,
+    // for a `PaidKey` is a `Name` or came as a `str`, and is written as the total one all the same:
+    // this crate has no `unsafe`.
+    let Some((name, fit)) = core::str::from_utf8(bytes)
+      .ok()
+      .and_then(|name| Some((name, self.fit(name)?)))
+    else {
       return Err(Unstored::Arena(self.cap));
     };
     // The key's last read is the copy into the arena, and it is charged like the other two. A
@@ -1334,6 +1383,12 @@ impl Interner {
   #[inline]
   pub(super) fn spans(&self) -> &[FlatRun] {
     &self.spans
+  }
+
+  /// The [`hash_bytes`] of the interned name at `id`.
+  #[inline]
+  pub(super) fn hash(&self, id: u32) -> u64 {
+    self.hashes[id as usize]
   }
 
   /// The interned name at `id`.
@@ -1580,6 +1635,18 @@ impl<'h, S: 'h, St: Store<'h>> Scratch<'h, S, St> {
     }
   }
 
+  /// Makes room for `fields` selections that survive, under `names` names.
+  ///
+  /// The last collection stands here until the next one begins, so what it holds is part of the
+  /// room.
+  pub(super) fn reserve(&mut self, fields: usize, names: usize) {
+    self
+      .fields
+      .reserve(fields.saturating_sub(self.fields.len()));
+    self.groups.reserve(fields);
+    self.keys.reserve(names.saturating_sub(self.keys.len()));
+  }
+
   /// The walk's view of the scratch.
   #[inline]
   fn walking(&mut self) -> Walking<'_, 'h, S, St> {
@@ -1666,7 +1733,7 @@ pub(super) fn collect_fields<'r, 'h, S, V, H>(
   fragments: &mut Fragments<'h, S, H::Store>,
   object_type: TypeId,
   sets: impl Iterator<Item = Result<H::Out<'r, SelectionSet<S>>, SimpleSpan>>,
-  ctx: &mut V,
+  asks: &mut Asks<'_, V>,
   interner: &mut Interner,
   scratch: &mut Scratch<'h, S, H::Store>,
   visits: &mut Visits,
@@ -1693,7 +1760,7 @@ where
       fragments,
       object_type,
       set,
-      ctx,
+      asks,
       interner,
       scratch.walking(),
       visits,
@@ -1762,7 +1829,7 @@ fn walk<'r, 'h, S, V, H>(
   fragments: &mut Fragments<'h, S, H::Store>,
   object_type: TypeId,
   mut set_out: H::Out<'r, SelectionSet<S>>,
-  ctx: &mut V,
+  asks: &mut Asks<'_, V>,
   interner: &mut Interner,
   scratch: Walking<'_, 'h, S, H::Store>,
   visits: &mut Visits,
@@ -1814,7 +1881,7 @@ where
         TOKEN,
       ) {
         let field = H::get(field_out, TOKEN);
-        if !included(field.directives(), ctx, visits, *field.span())? {
+        if !included(field.directives(), asks, visits, *field.span())? {
           continue;
         }
         let (aliased, spelling) = match field.alias() {
@@ -1914,7 +1981,7 @@ where
         TOKEN,
       ) {
         let inline = H::get(inline_out, TOKEN);
-        if !included(inline.directives(), ctx, visits, *inline.span())? {
+        if !included(inline.directives(), asks, visits, *inline.span())? {
           continue;
         }
         if let Some(condition) = inline.type_condition() {
@@ -1938,7 +2005,7 @@ where
         next = 0;
         continue 'frame;
       } else if let Selection::FragmentSpread(spread) = H::get(selection, TOKEN) {
-        if !included(spread.directives(), ctx, visits, *spread.span())? {
+        if !included(spread.directives(), asks, visits, *spread.span())? {
           continue;
         }
         // Indexed here rather than at construction, and charged. A document whose fragments are
@@ -2058,7 +2125,7 @@ fn applies(schema: &Schema, condition: &[u8], object_type: TypeId) -> bool {
 #[inline]
 fn included<'a, S, V>(
   directives: Option<&'a Directives<S>>,
-  ctx: &mut V,
+  asks: &mut Asks<'_, V>,
   visits: &mut Visits,
   location: SimpleSpan,
 ) -> Result<bool, Fault<'a>>
@@ -2077,13 +2144,14 @@ where
     // is prepaid by this one: it runs only where this loop reached the end, so every directive it
     // can examine was charged before this loop read it.
     visits.spend(1, location)?;
-    if directive.name().source().as_ref() == b"skip" && condition_is_true(directive, ctx, visits)? {
+    if directive.name().source().as_ref() == b"skip" && condition_is_true(directive, asks, visits)?
+    {
       return Ok(false);
     }
   }
   for directive in written {
     if directive.name().source().as_ref() == b"include"
-      && !condition_is_true(directive, ctx, visits)?
+      && !condition_is_true(directive, asks, visits)?
     {
       return Ok(false);
     }
@@ -2201,7 +2269,7 @@ fn name_key(spelling: &[u8]) -> Option<&str> {
 ///
 /// Private to this module so [`Interner::intern_prepaid`] can only accept a spelling whose
 /// opening pass was just paid by [`metered_name_key`] or [`Interner::intern`].
-struct PaidKey<'a>(&'a str);
+struct PaidKey<'a>(&'a [u8]);
 
 /// Result of [`metered_name_key`], keeping an unreadable spelling distinct from an exhausted
 /// budget while wrapping accepted keys in [`PaidKey`].
@@ -2214,12 +2282,12 @@ enum KeyAdmission<'a> {
   Refused,
 }
 
-/// Reads a response key as a `Name`, charging `visits` incrementally as [`scan_key`] runs and
+/// Reads a response key as a `Name`, charging `visits` incrementally as [`scan_name`] runs and
 /// returning a [`PaidKey`] receipt on acceptance so [`Interner::intern_prepaid`] does not bill the
 /// opening pass a second time.
 #[inline]
 fn metered_name_key<'a>(spelling: &'a [u8], visits: &mut Visits) -> KeyAdmission<'a> {
-  match scan_key(spelling, visits) {
+  match scan_name(spelling, visits) {
     Admission::Key(name) => KeyAdmission::Paid(PaidKey(name)),
     Admission::Unreadable => KeyAdmission::Unreadable,
     Admission::Refused => KeyAdmission::Refused,
@@ -2239,9 +2307,9 @@ fn metered_name_key<'a>(spelling: &'a [u8], visits: &mut Visits) -> KeyAdmission
 /// Collapsing them is the defect this type exists to prevent, and it is the sixth time on
 /// issue 198 that a distinction the code makes died at a boundary. See
 /// [`metered_variable_key`].
-pub(super) enum Admission<'a> {
+pub(super) enum Admission<K> {
   /// The spelling is a `Name`, and this is the key to look up.
-  Key(&'a str),
+  Key(K),
   /// The spelling is not a `Name`. Nothing about the ledger is being reported.
   Unreadable,
   /// The ledger had no room for the next run of bytes, so the scan stopped with no answer.
@@ -2336,7 +2404,10 @@ pub(super) enum Admission<'a> {
 /// [`Fragments::build`]: Fragments::build
 /// [`Interner::intern`]: Interner::intern
 #[inline]
-pub(super) fn metered_variable_key<'a>(spelling: &'a [u8], visits: &mut Visits) -> Admission<'a> {
+pub(super) fn metered_variable_key<'a>(
+  spelling: &'a [u8],
+  visits: &mut Visits,
+) -> Admission<&'a str> {
   scan_key(spelling, visits)
 }
 
@@ -2395,8 +2466,10 @@ impl KeyMeter for Unmetered {
 }
 
 /// Reads `spelling` as a `Name`, asking `meter` for each unit before the bytes it covers are read.
+///
+/// The key is the spelling as it came, for who looks a name up by its bytes.
 #[inline]
-fn scan_key<'a>(spelling: &'a [u8], meter: &mut impl KeyMeter) -> Admission<'a> {
+fn scan_name<'a>(spelling: &'a [u8], meter: &mut impl KeyMeter) -> Admission<&'a [u8]> {
   // `byte_units(0)`, and this door's fixed cost: the emptiness test and the first byte's admission
   // are what a refusal at the first byte pays for, and nothing else.
   if !meter.take_unit() {
@@ -2431,11 +2504,21 @@ fn scan_key<'a>(spelling: &'a [u8], meter: &mut impl KeyMeter) -> Admission<'a> 
     meter.record(chunk.len());
     read = end;
   }
-  match core::str::from_utf8(spelling) {
-    Ok(key) => Admission::Key(key),
-    // Unreachable: a `Name` is ASCII. Written as the total conversion for the reason the crate's
-    // `unsafe`-free arithmetic is written out — see `name_key`'s header.
-    Err(_) => Admission::Unreadable,
+  Admission::Key(spelling)
+}
+
+/// [`scan_name`], for who needs the name as text.
+#[inline]
+fn scan_key<'a>(spelling: &'a [u8], meter: &mut impl KeyMeter) -> Admission<&'a str> {
+  match scan_name(spelling, meter) {
+    Admission::Key(name) => match core::str::from_utf8(name) {
+      Ok(key) => Admission::Key(key),
+      // Unreachable: a `Name` is ASCII. Written as the total conversion for the reason the crate's
+      // `unsafe`-free arithmetic is written out — see `name_key`'s header.
+      Err(_) => Admission::Unreadable,
+    },
+    Admission::Unreadable => Admission::Unreadable,
+    Admission::Refused => Admission::Refused,
   }
 }
 
@@ -2562,7 +2645,7 @@ pub(super) fn metered_eq(left: &[u8], right: &[u8], visits: &mut Visits) -> Comp
 #[inline]
 fn condition_is_true<'a, S, V>(
   directive: &'a Directive<S>,
-  ctx: &mut V,
+  asks: &mut Asks<'_, V>,
   visits: &mut Visits,
 ) -> Result<bool, Fault<'a>>
 where
@@ -2624,11 +2707,14 @@ where
       // that no such variable was supplied, and the remedy printed with a budget refusal is a
       // larger ceiling. See `metered_variable_key`.
       let (key, supplied) = match metered_variable_key(spelling, visits) {
-        Admission::Key(name) => (Some(name), ctx.variable(name)),
+        Admission::Key(name) => {
+          let Asks { driver, conditions } = asks;
+          (Some(name), conditions.read(*driver, name, argument))
+        }
         // §6.3's answer for a spelling the driver's key space cannot express: no variable the
         // request could have supplied, so the driver is not asked and the arm below is the one
         // that was always right for it.
-        Admission::Unreadable => (None, None),
+        Admission::Unreadable => (None, Supplied::Nothing),
         // The one exit here that is about this executor rather than about the request, and the
         // only one that may name a ceiling. Reached with bytes of the spelling still unexamined,
         // so there is no finding about the variable yet.
@@ -2645,15 +2731,14 @@ where
         // be quoted — so an arena with no room shortens the message and keeps the diagnosis. The
         // already-admitted name travels as `&str` because the caller has an arena to restore before
         // it can mint an id that survives, and must not re-scan the spelling to intern it.
-        None => Err(Fault {
+        Supplied::Nothing => Err(Fault {
           raw: Raw::DirectiveCondition(ConditionFault::VariableMissing(None)),
           location,
           name: key,
         }),
-        Some(value) if ctx.is_null(&value) => Err(unreadable(ConditionFault::Null)),
-        Some(value) => ctx
-          .as_bool(&value)
-          .ok_or_else(|| unreadable(ConditionFault::NotABoolean)),
+        Supplied::Null => Err(unreadable(ConditionFault::Null)),
+        Supplied::Boolean(is_true) => Ok(is_true),
+        Supplied::Other => Err(unreadable(ConditionFault::NotABoolean)),
       }
     }
     InputValue::Null(_) => Err(unreadable(ConditionFault::Null)),

@@ -31,6 +31,12 @@ impl Groups {
     self.inner.iter_mut()
   }
 
+  /// Makes room for the groups of `fields` selections, one for each at the most.
+  pub(super) fn reserve(&mut self, fields: usize) {
+    let more = fields.saturating_sub(self.inner.len());
+    self.inner.reserve(more);
+  }
+
   #[inline]
   pub(super) fn clear(&mut self) {
     self.inner.clear();

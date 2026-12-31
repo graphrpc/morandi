@@ -21,9 +21,10 @@
 //! machine, the machine depends on this crate, and Cargo refuses a package cycle. `morandi`
 //! re-exports this module whole as `morandi::json`, so no path a consumer writes changed.
 //!
-//! It still does not write a driver's leaf. [`Values`](crate::Values) asks eight structural
-//! questions and none of them is *write this*, so a leaf reaches the writer through the closure
-//! [`write_response_with`] and [`write_request_error_result_with`] take, which the driver supplies.
+//! It still does not write a driver's leaf, which reaches it through the closure that
+//! [`write_response_with`] and [`write_request_error_result_with`] take. A leaf that the executor
+//! has read and [`Values::write_leaf`](crate::Values::write_leaf) has written is no leaf any more,
+//! but a text that is copied.
 //!
 //! **Four items stayed in `morandi`**, beside its `materialized-numbers`: the `WriteJson` trait, for
 //! a value that can write itself; `write_response` and `write_request_error_result`, the two doors
@@ -495,6 +496,13 @@ impl<W: fmt::Write> Json<W> {
     self.out.write_char('"')?;
     cook(&mut self.out, literal)?;
     self.out.write_char('"')?;
+    Ok(())
+  }
+
+  /// Writes what is JSON already.
+  #[inline]
+  fn written(&mut self, text: &str) -> Result<(), Error> {
+    self.out.write_str(text)?;
     Ok(())
   }
 

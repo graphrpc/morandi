@@ -89,7 +89,7 @@ use super::{
   Argument, ArgumentSource, EnumLeaf, Error, Extensions, FieldRequest, Leaf, Node, ReqId,
   ResponseStream, SourceEventError, SourceField, Values,
   collect::{
-    Admission, Allowance, Compared, Fault, InternerMark, Unstored, Visits, collect_fields,
+    Admission, Allowance, Asks, Compared, Fault, InternerMark, Unstored, Visits, collect_fields,
     metered_variable_key, scan_eq,
   },
   error::{
@@ -104,6 +104,7 @@ use super::{
 mod introspect;
 mod plan;
 mod split;
+mod text;
 
 pub use plan::FieldSite;
 use plan::{Class, Collected, PlanMark, Site};
@@ -123,9 +124,9 @@ const DEFAULT_IN_FLIGHT: NonZeroU32 = NonZeroU32::new(256).expect("256 is not ze
 /// genuinely needs more is a service that should say so by raising this. It is a ceiling on a
 /// pathological answer, not a tuning knob — which is why it is generous. A driver whose value type
 /// is large, or that runs where memory is tight, should lower it: the cost of a position is one
-/// slot, which holds the driver's own `V` inline, and 56 bytes for a `V` of one word. Where no two
-/// objects share a selection, it is a row of 48 bytes more for every field and one of 40 for every
-/// object.
+/// slot, which holds the driver's own `V` inline, and 56 bytes for a `V` of one word, or its JSON
+/// where it is written. Where no two objects share a selection, it is a row of 48 bytes more for
+/// every field and one of 40 for every object.
 const DEFAULT_RESPONSE_SLOTS: NonZeroU32 = NonZeroU32::new(1 << 20).expect("2^20 is not zero");
 
 /// Four entries per position, which is generous for a document that merges and unreachable for one
@@ -203,6 +204,17 @@ const DEFAULT_SELECTION_VISITS: NonZeroU32 = NonZeroU32::new(1 << 24).expect("2^
 /// working.
 const DEFAULT_INTERNED_BYTES: NonZeroU32 = NonZeroU32::new(1 << 24).expect("2^24 is not zero");
 
+/// Sixteen megabytes: sixteen bytes for each position that [`DEFAULT_RESPONSE_SLOTS`] admits, which
+/// is what a member of an ordinary response takes with its key.
+const DEFAULT_WRITTEN_BYTES: NonZeroU32 = NonZeroU32::new(1 << 24).expect("2^24 is not zero");
+
+/// How many fields there is room for from the start in the tables that a selection is collected
+/// into.
+///
+/// There are a dozen of them, and each grows by itself: from nothing, five fields move every one of
+/// them once or twice. That is a tenth of what a whole small request takes.
+const FIRST_FIELDS: u32 = 32;
+
 /// Entries in one draft §7.1.7 `extensions` map.
 ///
 /// Small on purpose, and it is not the shape of the other ceilings here. Those bound populations
@@ -277,12 +289,13 @@ const DEFAULT_REQUEST_ERROR_LOCATIONS: NonZeroU32 = NonZeroU32::new(64).expect("
 /// | resource | unit | ceiling | charged where | what would spend it unchecked |
 /// |---|---|---|---|---|
 /// | outstanding work | requests | [`max_in_flight`](Limits::max_in_flight) | `poll_resolve` withholds, and the slab reuses freed entries | — |
-/// | response positions | positions | [`max_response_slots`](Limits::max_response_slots) | `push_child` for an element of a list; `collect_site` or `admit` for the fields of an object, before `place` makes them | — |
+/// | response positions | positions | [`max_response_slots`](Limits::max_response_slots) | `push_child` for an element of a list, and `finish` for one that is done ahead; `collect_site` or `admit` for the fields of an object, before `place` or `fill` gives them to it | counting slots, of which a position that is written has none |
 /// | response metadata | merged selections **and** location spans, counted as one, for every object that has the field; an element of a list counts none of its own | [`max_response_metadata`](Limits::max_response_metadata) | `collect_site` before appending, `admit` for every further object that is made from the same rows, and `fail_at` | a writer appending spans without charging — which `fail_at` did, making the ceiling neither bound it claimed |
 /// | locations that errors list | spans beyond the first of each error | [`max_response_metadata`](Limits::max_response_metadata), counted apart | `record`, which every error passes | an error at every element of a list, each listing every field that merged into the list's: one run in memory, and a driver's length times a document's in the response |
 /// | collection work | selections **examined**, name-table entries **compared**, the fragment index's pass, the directives and arguments a request **writes** at a selection, and the bytes of every name it writes there, as one | [`max_selection_visits`](Limits::max_selection_visits) | `walk` per selection; `Interner::intern` and `Fragments::get` per entry compared, before comparing it; `Fragments::build` per definition and fragment; `included` per directive on a selection it **examines** and `condition_is_true` per argument at a `@skip`/`@include` usage it **compares**, each in front of that one comparison rather than over the list, since both scans short-circuit; `admit` for what collecting a selection again would take, in one piece and before a further object is made from its rows; **`coerce_arguments`** per written argument the scan **examines**, once however many of §6.4.1's `declared` scans reach it, and both readers of a variable **spelling** — `coerce_arguments` and `condition_is_true` — through `metered_variable_key`, a unit at a time as draft §2.1.9's pass examines the bytes; and draft §4's meta walk per schema member a meta list reads and per possible-object word an interface's `possibleTypes` scans, and per pass over the bytes of a `__type` name it decodes and looks up | charging appends instead of visits; charging visits without their lookups, which is a budget on one factor of a product; leaving *any* uncharged way into a name table, which a claim about callers cannot prevent and a signature can; **charging one name where the position reads two**, which is what the argument key's charge did while the variable written for it went to the driver unmeasured; **charging a whole list in front of a scan that short-circuits**, which refuses a valid operation for work the taken branch never performs — a *list* is not the only such scan, and the variable spelling's own admission pass is one, so a charge over its whole length turned an unreadable name into a resource refusal; and §6.4.1's scan, whose *other* factor is the schema's and is bounded at build by [`MAX_FIELD_ARGUMENTS`](morandi_compiler::schema::MAX_FIELD_ARGUMENTS) rather than here; and a meta list that `includeDeprecated` empties, which creates no position for a ceiling to count while reading the schema's whole width — once per alias the client writes |
 /// | collection depth | — | **removed, not bounded** | `walk` runs on an explicit stack | a recursive walk, which a flat fragment chain drove to `SIGABRT` |
 /// | interned text | bytes | [`max_interned_bytes`](Limits::max_interned_bytes) | `Interner::intern` | driver messages, one per failed position, at any length |
+/// | written JSON | bytes | [`max_written_bytes`](Limits::max_written_bytes), which refuses no field: a leaf that finds no room keeps its value | `Text`, before each piece | a leaf's bytes, which are the driver's and of any length |
 /// | draft §7.1.7 `extensions`, and §7.1.6's per-error map | entries **and** key bytes, as two ceilings | [`max_extension_entries`](Limits::max_extension_entries), [`max_extension_key_bytes`](Limits::max_extension_key_bytes) | `Extensions::insert`, before the key is copied; and **each of the three retainers** — [`set_extensions`](Executor::set_extensions), [`RequestErrorResult::set_extensions`](super::RequestErrorResult::set_extensions) and [`handle_field_error_with`](Executor::handle_field_error_with), all of which re-derive an accepted map's allocations from its entries | bounding either alone: one ceiling leaves a single gigabyte key, the other leaves unbounded empty-keyed entries, because a zero-length key is a legal key. And bounding both while retaining the caller's allocation: `remove` refunds the budget and returns no room, so an emptied map reports nothing and holds everything it grew to. And a **second** retainer of the same container that re-checks only the two reported quantities, since §7.1.7 admits the entry in a §7.1.3 result too — and a third, since §7.1.6 admits one on every error |
 /// | draft §7.1.3's driver-supplied request errors | entries, message bytes **and** spans per entry, as three ceilings | [`max_request_errors`](Limits::max_request_errors), [`max_request_error_message_bytes`](Limits::max_request_error_message_bytes), [`max_request_error_locations`](Limits::max_request_error_locations) | [`RequestError::new`](super::RequestError::new) and [`from_diagnose`](super::RequestError::from_diagnose), before the message or a span is copied; and **the result that lists the entry** — [`RequestErrorResult::from_driver`](super::RequestErrorResult::from_driver) and [`push`](super::RequestErrorResult::push), which re-check every quantity the entry reports against the result's own ceilings, the extension pair included for the entry's own §7.1.6 map, and re-derive that map's allocations | bounding the count alone: one message a gigabyte long, or one entry with a million spans. Bounding the lengths alone: an unbounded list of short entries. Trusting the entry's construction: an entry is built under whatever `Limits` the driver passed, so a result that did not re-check would retain what a laxer budget let it grow to. And letting `Vec` double the list's spine: a ceiling of a hundred would hold a hundred and twenty-eight slots |
 /// | error rows | rows | derived: at most one per position | — | a position able to fail twice, or an argument coercion raising more than once |
@@ -327,6 +340,10 @@ const DEFAULT_REQUEST_ERROR_LOCATIONS: NonZeroU32 = NonZeroU32::new(64).expect("
 /// | argument values | one field's arguments | the one offered `FieldRequest`; for a draft §4 meta field, the meta walk's own read | next entry point; the read | `on_entry`, incl. the withhold exit; `retire_arguments` straight after the read | an entry point that skips retirement |
 /// | **object values** (root included) | object positions | `poll_resolve`'s `parent_value`, once per enqueued child | last enqueued child leaves Ready | the `Object` → `Expanded` transition; `discard`; `reset` | an enqueue or departure path that skips the count |
 /// | leaf values | positions | `Response` readers, repeatedly | next `start`/drop | `reset`/drop; `discard` | nothing — they *are* the response |
+/// | written JSON | `max_written_bytes` | `Response` readers, repeatedly | next `start`/drop | `reset`; suffix-`restore` only | nothing: no `V`, no handle |
+/// | what the variables of conditions were | one for each condition that is read while something is written ahead, which costs visits first, so `max_selection_visits` | `Conditions::read`, for a selection that is collected once more | what was written ahead, if it had room; else next `start`/drop | `forget`, in `write` and in `reset` | nothing: no `V`, an address and what stood there |
+/// | values of elements that wait for their list's turn (`State::Late`) | positions | `wake_items`, once | `complete`, when the list has its turn | `complete` takes it; `discard` | a list that is never woken, and is not discarded |
+/// | values of what is being written | one for each list or object that has begun, so positions | `finish`, for each field or element | what it is of is done, or cut | the pop, which leaves an object's in its slot if a field of it waits; `clear` where it is cut, before the call returns | a stack that outlives the call |
 /// | `TypeName` ids | interner ceiling | `Response` readers | next `start`/drop | `reset` | nothing: no `V`, no handle |
 /// | slots, metadata, interned text | their ceilings | tree walks, `Response` | next `start`/drop | `reset`; suffix-`restore` only | a creator that does not ask for its room |
 /// | **what was collected**, as the rows of the plan | at most one site for each position and one collected selection for each object, and the sites' merged fields within `max_response_metadata` | `poll_resolve`, `source_field`, `expand` for every object of the same site and type, and a field error for its message and its locations | next `start`/drop | `reset`; suffix-`restore` only | a row that is kept for longer than what the variables were when it was collected, or than the response keys it names |
@@ -334,7 +351,7 @@ const DEFAULT_REQUEST_ERROR_LOCATIONS: NonZeroU32 = NonZeroU32::new(64).expect("
 /// | **draft §7.1.6 per-error `extensions`** | at most one map per error row, each within the two extension ceilings and re-derived on acceptance as §7.1.7's is — so `max_response_slots × (max_extension_entries + max_extension_key_bytes)`, every factor a ceiling | `Error::extensions` | next `start`/drop | `reset`, which drops them by name; suffix-`restore` with the rows that index them | a `reset` that empties the rows and forgets the maps they index, which hold `V`s no row reaches any more; a `restore` that truncates the rows over maps it leaves behind; and a map retained with the capacity a *different* `Limits` let it grow to |
 /// | draft §7.1.7 `extensions` | its two ceilings, per the row above — **not** the `Option`, which bounds the number of maps and not a map's size, and **not** the entries alone, which bound what the map reports and not the allocations it holds | `Response::extensions` | next `start`/drop | `reset`; `take_extensions` | a `reset` that empties the tables and forgets the held `V`s that are in none of them; and a map retained with the capacity a *different* `Limits` let it grow to |
 /// | in-flight entries | `max_in_flight` | `release` by id | answered, retired, or reset | slab free chain; epoch voids stale ids | an id honoured across epochs |
-/// | visit budget | `max_selection_visits` | `walk` | end of operation | **never** — work done is spent | a refund |
+/// | visit budget | `max_selection_visits` | `walk` | end of operation | **never** — work done is spent; but for `cut`, whose work is done again and charged then, and which happens once | a refund that can be had again |
 /// | collection scratch | `max_response_metadata`, charged before each push | `collect_site`, this call only | cleared at the next collection | cleared, never shrunk — capacity is reused | a staged population charged against a *different* ceiling than the one that refuses it |
 /// | withheld top-level fields (draft §6.2.2) | the root's own children, so `max_response_slots` | `release_serial`, one splice each | the last splice, or the root's discard | `reset`; a discarded root retires the cursor at the next release | a `restore` truncating over the cursor — asserted, because the argument for it is about creation order and a restore is about indices |
 /// | **draft §6.2.3.1's `initialValue`** | one, the root position | [`source_field`](Executor::source_field)'s `parent_value`, any number of times while the stream is `Creating` | the transition out of `Creating` | `reset`, in [`handle_source_stream`](Executor::handle_source_stream), [`unsubscribe`](Executor::unsubscribe) or the next `start` | a `Creating` state with a transition out that does not reset — a subscription is unbounded in time, so a value held from there is held for the client's whole connection |
@@ -375,7 +392,10 @@ const DEFAULT_REQUEST_ERROR_LOCATIONS: NonZeroU32 = NonZeroU32::new(64).expect("
 ///
 /// | buffer | grown at | bounded by |
 /// |---|---|---|
-/// | `slots`, `detached_slots` | `push_child` and `place` (live) and `restore` (detached error path nodes) | [`max_response_slots`](Limits::max_response_slots): `slots.len() + detached_slots.len() <= max_response_slots` |
+/// | `slots`, `detached_slots` | `append` and `place` (live) and `restore` (detached error path nodes) | [`max_response_slots`](Limits::max_response_slots): `slots.len() + detached_slots.len() <= positions <= max_response_slots`, for a run of written members has one slot and is one position or more |
+/// | `text` | `Text::grow` | [`max_written_bytes`](Limits::max_written_bytes) |
+/// | `unfinished` | `write` and `begin`, for each list or object that is done ahead | [`max_response_slots`](Limits::max_response_slots): each of them is a position |
+/// | `conditions` | `Conditions::read`, while something is written ahead | [`max_selection_visits`](Limits::max_selection_visits): each has cost visits before it is read |
 /// | `plan`'s `sites` and `collected` | `collect_site`, a site for each position of the object that it collects for, and one collected selection for the object | [`max_response_slots`](Limits::max_response_slots): there are no more of either than positions |
 /// | `plan`'s `merged`, and `locations` | `collect_site`, and `fail_at` for a lone span | [`max_response_metadata`](Limits::max_response_metadata) |
 /// | `interner` — arena, spans, chain, buckets | `Interner::insert` | [`max_interned_bytes`](Limits::max_interned_bytes): a GraphQL name is at least one byte, so entries cannot outrun the arena, and the bucket table is a power of two at a load factor of a half |
@@ -632,9 +652,10 @@ const DEFAULT_REQUEST_ERROR_LOCATIONS: NonZeroU32 = NonZeroU32::new(64).expect("
 /// runs on an explicit stack, so descending spends heap the visit budget already counts instead of
 /// native frames nothing counted.
 ///
-/// It is enforced where the room is asked for and not where a position is written. An element of a
-/// list asks for its own, in `push_child`. The fields of an object are asked for together, by
-/// `collect_site` or by `admit`, and `place` makes them out of what those two answer.
+/// It is enforced where the room is asked for and not where a position is made. An element of a
+/// list asks for its own, in `push_child` or where it is written. The fields of an object are asked
+/// for together, by `collect_site` or by `admit`, and `place`, `fill` and `finish` make them out of
+/// what those two answer.
 ///
 /// # Why every ceiling is a [`NonZeroU32`]
 ///
@@ -678,6 +699,8 @@ pub struct Limits {
   pub(crate) max_selection_visits: NonZeroU32,
   #[cfg_attr(feature = "serde", serde(default = "default_max_interned_bytes"))]
   pub(crate) max_interned_bytes: NonZeroU32,
+  #[cfg_attr(feature = "serde", serde(default = "default_max_written_bytes"))]
+  pub(crate) max_written_bytes: NonZeroU32,
   #[cfg_attr(feature = "serde", serde(default = "default_max_extension_entries"))]
   pub(crate) max_extension_entries: NonZeroU32,
   #[cfg_attr(feature = "serde", serde(default = "default_max_extension_key_bytes"))]
@@ -696,7 +719,7 @@ pub struct Limits {
   pub(crate) max_request_error_locations: NonZeroU32,
 }
 
-// The ten defaults a deserialised `Limits` falls back to, one per field. Gated on `serde` like the
+// The defaults a deserialised `Limits` falls back to, one per field. Gated on `serde` like the
 // attributes that name them: with the feature off nothing calls them, and an ungated one is
 // `dead_code`, which CI denies.
 
@@ -728,6 +751,12 @@ const fn default_max_selection_visits() -> NonZeroU32 {
 #[inline(always)]
 const fn default_max_interned_bytes() -> NonZeroU32 {
   DEFAULT_INTERNED_BYTES
+}
+
+#[cfg(feature = "serde")]
+#[inline(always)]
+const fn default_max_written_bytes() -> NonZeroU32 {
+  DEFAULT_WRITTEN_BYTES
 }
 
 #[cfg(feature = "serde")]
@@ -779,6 +808,7 @@ impl Limits {
       max_response_metadata: DEFAULT_RESPONSE_METADATA,
       max_selection_visits: DEFAULT_SELECTION_VISITS,
       max_interned_bytes: DEFAULT_INTERNED_BYTES,
+      max_written_bytes: DEFAULT_WRITTEN_BYTES,
       max_extension_entries: DEFAULT_EXTENSION_ENTRIES,
       max_extension_key_bytes: DEFAULT_EXTENSION_KEY_BYTES,
       max_request_errors: DEFAULT_REQUEST_ERRORS,
@@ -846,18 +876,27 @@ impl Limits {
   /// response large*: the position that happens to cross the line is blamed, and a driver reading
   /// the path should treat it as the point of exhaustion rather than the cause.
   ///
-  /// Detached path nodes kept for execution errors raised inside a rolled-back subtree still count
-  /// against this ceiling, so `live slots + detached path nodes <= max_response_slots` holds at all
-  /// times. A rollback returns only the truncated slots that were not detached; once an operation
-  /// has given back more than `max_response_slots` net positions, further lists and object
-  /// expansions are refused on entry with the same `ResponseSlots` budget error, so no more than
-  /// about three times this many positions are built. The fields of an object that were collected
-  /// before one was refused count as given back too. Once more than a whole ceiling has been given
-  /// back, a later sibling may be refused even though it would fit.
+  /// What the driver reads and has written ([`Values::reads`]) is counted like the rest, though it
+  /// has no node of its own. Detached path nodes kept for execution errors raised inside a
+  /// rolled-back subtree still count against this ceiling, so `live slots + detached path nodes <=
+  /// max_response_slots` holds at all times. A rollback returns only the positions that were not
+  /// detached; once an operation has given back more than `max_response_slots` net positions,
+  /// further lists and object expansions are refused on entry with the same `ResponseSlots` budget
+  /// error, so no more than about three times this many positions are built. (Once in an operation,
+  /// what the driver reads can be built up to the ceiling, be found not to fit, and be built again
+  /// in turn.) The fields of an object that were collected before one was refused count as given
+  /// back too. Once more than a whole ceiling has been given back, a later sibling may be refused
+  /// even though it would fit.
+  ///
+  /// **It bounds the longest go as well.** What a driver reads is done in the call in which the turn
+  /// of its object or its list comes, with all that is below it. That is no request, so no budget of
+  /// requests ends it, neither [`max_in_flight`](Limits::max_in_flight) nor one that a driver keeps:
+  /// with the default, one call can write a million positions, which takes tens of milliseconds. A
+  /// thread that serves others beside this operation waits for that long.
   ///
   /// Before any element of a list whose length is known beforehand (driver lists and unfiltered
   /// introspection lists) is inspected or completed, the list's length is checked against the
-  /// remaining slot budget (`max_response_slots` minus live slots and detached error path
+  /// remaining slot budget (`max_response_slots` minus live positions and detached error path
   /// nodes). A list that cannot fit is refused immediately at the list's own position with
   /// `ResponseSlots` without calling [`Values::list_item`] or looking at any element: no element
   /// errors (such as `NullInNonNull` or `NotAList`) are raised, no rollback allowance is spent,
@@ -876,13 +915,14 @@ impl Limits {
   ///
   /// | site | what bounds it |
   /// |---|---|
-  /// | the slot indices in `push_child` and `place`, and the detached path-node index in `restore` | this ceiling (`live + detached <= max_response_slots`) |
+  /// | the slot indices in `append` and `place`, and the detached path-node index in `restore` | this ceiling (`live + detached <= max_response_slots`) |
   /// | the number of a site and of a collected selection in the plan | this ceiling: there are no more of either than positions |
   /// | a list element's `Key::Index` | this ceiling, via a `try_from` on the same decision |
   /// | the two metadata range starts in `collect_site` | [`max_response_metadata`](Limits::max_response_metadata): neither table is longer than the count which the line before found to be below it |
   /// | the in-flight slab index | [`max_in_flight`](Limits::max_in_flight) |
   /// | `fail_at`'s location index | [`max_response_metadata`](Limits::max_response_metadata), which `fail_at` now charges, plus at most one for the root's fallback — and `try_from`-checked besides |
   /// | the interner's arena offset, entry length and id | [`max_interned_bytes`](Limits::max_interned_bytes), and each `try_from`-checked independently of it |
+  /// | the ends of a run of written JSON | [`max_written_bytes`](Limits::max_written_bytes): the text is never longer |
   /// | the per-error map index in `handle_field_error_with` | this ceiling, derived: at most one map per error row and one row per position, so the index is below the slot count and never the `u32::MAX` that means "no map" |
   ///
   /// The row this table used to end on is gone rather than answered: draft §6.1's lookup produced
@@ -1080,6 +1120,19 @@ impl Limits {
     self.max_interned_bytes
   }
 
+  /// How many bytes of the response the executor keeps as JSON.
+  ///
+  /// That is what a driver reads off its parents and has written: see
+  /// [`Values::reads`](super::Values::reads). How much it comes to is the driver's, since a string
+  /// has any length. What was written of an object that is null now counts until the next operation.
+  ///
+  /// **It refuses nothing.** What finds no room is kept as the value that it is, as that of a field
+  /// which is lent, and the response is the same. More than two gibibytes are never kept.
+  #[inline]
+  pub const fn max_written_bytes(&self) -> NonZeroU32 {
+    self.max_written_bytes
+  }
+
   /// How many entries a draft §7.1.7 [`Extensions`] map may hold.
   ///
   /// Charged by `Extensions::insert`, and re-checked by
@@ -1139,11 +1192,11 @@ impl Limits {
   /// driver's own `V` — the same way a `String` leaf of any length reaches the response without a
   /// byte ceiling looking at it, and the same way `start`'s `root` and every
   /// [`handle_resolved`](Executor::handle_resolved) answer do. There is no ceiling that could
-  /// apply: [`Values`](crate::Values) asks eight questions, each discharging a numbered draft §6
-  /// step, and none of them is "how big is this" — measuring one would mean a `V` the executor is
-  /// allowed to interpret, which is the boundary this crate is built not to cross. `max_in_flight`
-  /// and [`max_response_slots`](Limits::max_response_slots) bound how *many* driver values are
-  /// held; nothing bounds one of them, here or anywhere else.
+  /// apply: none of the questions that [`Values`](crate::Values) asks is "how big is this" —
+  /// measuring one would mean a `V` the executor is allowed to interpret, which is the boundary
+  /// this crate is built not to cross. `max_in_flight` and
+  /// [`max_response_slots`](Limits::max_response_slots) bound how *many* driver values are held;
+  /// nothing bounds one of them, here or anywhere else.
   #[inline]
   pub const fn max_extension_key_bytes(&self) -> NonZeroU32 {
     self.max_extension_key_bytes
@@ -1256,6 +1309,14 @@ impl Limits {
     self
   }
 
+  /// The same limits with `max` as their [`max_written_bytes`](Self::max_written_bytes) ceiling.
+  #[inline]
+  #[must_use]
+  pub const fn with_max_written_bytes(mut self, max: NonZeroU32) -> Self {
+    self.max_written_bytes = max;
+    self
+  }
+
   /// The same limits with `max` as their
   /// [`max_extension_entries`](Self::max_extension_entries) ceiling.
   #[inline]
@@ -1327,11 +1388,15 @@ impl Limits {
 /// [`Limits::max_selection_visits`] is the deliberate exception, and the reason states the rule.
 /// It counts *work already done*, not storage still held. A refused walk really did walk, and
 /// giving the budget back would let a client spend it again by faulting on purpose. Restore what a
-/// failure did not keep; never restore what a failure spent.
+/// failure did not keep; never restore what a failure spent. (What [`text`] cuts is no failure: the
+/// same work is done again when its turn comes, and is charged then. An operation is cut once.)
 #[derive(Debug, Clone, Copy)]
 struct Mark {
+  /// [`ExecState::positions`].
+  positions: u64,
   slots: usize,
   detached_slots: usize,
+  text: usize,
   plan: PlanMark,
   locations: usize,
   /// [`ExecState::metadata`].
@@ -1373,8 +1438,8 @@ struct Mark {
 /// while the sentence next to it claimed the whole class.
 ///
 /// So the fields are the ceilings, one for each count, and each is the quantity that its check
-/// compares against rather than a second count of it: `slots.len() + detached_slots.len()` is
-/// what `used_slots` answers, `metadata` is what `metadata_room` tests, `listed` is what `record`
+/// compares against rather than a second count of it: `positions` is what `remaining_slots`
+/// answers from, `metadata` is what `metadata_room` tests, `listed` is what `record`
 /// tests, and the arena's length is what `Interner::intern` tests. Reading the check's own input is
 /// what keeps this from drifting into a second accounting that agrees with itself.
 ///
@@ -1391,7 +1456,7 @@ struct Charges {
   /// Units of [`Limits::max_selection_visits`].
   visits: u32,
   /// Positions, against [`Limits::max_response_slots`].
-  slots: usize,
+  positions: u64,
   /// Merged selections and location spans together, against [`Limits::max_response_metadata`].
   metadata: u64,
   /// What errors list beyond their first location, against the same ceiling.
@@ -1429,6 +1494,12 @@ struct Retained {
   /// Detached error path nodes kept across rollbacks. Charged together with `slots` against
   /// [`Limits::max_response_slots`].
   detached_slots: usize,
+  /// Bytes of JSON. Bounded by [`Limits::max_written_bytes`].
+  text: usize,
+  /// Lists and objects that are being written. Bounded by [`Limits::max_response_slots`].
+  unfinished: usize,
+  /// What conditions have read. Bounded by [`Limits::max_selection_visits`].
+  conditions: usize,
   /// The rows of what was collected. See [`Limits`]'s census for what bounds each table of them.
   plan: plan::PlanCapacity,
   /// Location spans. Bounded by [`Limits::max_response_metadata`].
@@ -2285,7 +2356,9 @@ where
   /// a request already outstanding, or the in-flight ceiling has been reached.
   ///
   /// Draft §6.4.1 runs *here*, before the request is handed out, so an argument the specification
-  /// rejects becomes a field error and its field is never offered at all.
+  /// rejects becomes a field error and its field is never offered at all. Nor is one that the
+  /// driver reads off its parent, unless [`Values::read`](super::Values::read) has no value for it
+  /// or what it has may not stand there: [`Values::reads`](super::Values::reads).
   #[inline]
   pub fn poll_resolve(&mut self, ctx: &mut V) -> Option<FieldRequest<'_, 'h, S, V::Value, H>> {
     let (holder, state) = self.split();
@@ -2311,6 +2384,22 @@ where
         // path that fails a Ready slot pops it first. So the root is a proper ancestor and the
         // parent was flagged with it — its state is already `Null`, holding no value and no count.
         continue;
+      }
+      // Where nothing is read, there are only fields to ask for on the chain.
+      if state.is_reading {
+        if !matches!(state.slots[slot as usize].state, State::Ready) {
+          let ty = state.site(slot).ty;
+          state.wake(holder, ctx, slot, ty);
+          continue;
+        }
+        if let Some(value) = state.read_off(ctx, slot) {
+          // It leaves like a field that was offered, but nobody borrows the parent's value for it.
+          let parent = state.slots[slot as usize].parent;
+          state.child_departed(parent, false);
+          let ty = state.site(slot).ty;
+          state.complete(holder, ctx, slot, ty, value);
+          continue;
+        }
       }
       if state.coerce_arguments(holder, ctx, slot) == Coercion::Coerced {
         break Some(slot);
@@ -2376,6 +2465,9 @@ where
       | State::Null
       | State::Leaf(_)
       | State::TypeName(_)
+      | State::Written(_)
+      | State::Siblings(_)
+      | State::Late(_)
       | State::List
       | State::MetaField(_)
       | State::MetaObject(_)
@@ -3303,7 +3395,7 @@ where
     let (_, state) = self.split_ref();
     Charges {
       visits: state.visits.spent(),
-      slots: state.slots.len() + state.detached_slots.len(),
+      positions: state.positions,
       metadata: state.metadata,
       listed: state.listed,
       interned: state.interner.names().len(),
@@ -3322,6 +3414,9 @@ where
     Retained {
       slots: state.slots.capacity(),
       detached_slots: state.detached_slots.capacity(),
+      text: state.text.capacity(),
+      unfinished: state.unfinished.capacity(),
+      conditions: state.conditions.capacity(),
       plan: state.plan.capacity(),
       locations: state.locations.capacity(),
       interner: state.interner.capacity(),
@@ -3625,6 +3720,20 @@ where
     Ok(source)
   }
 
+  /// Makes room for a small request in the tables that every one adds to, and does nothing where
+  /// the execution before this one has left it.
+  fn reserve(&mut self) {
+    let within = |ceiling: NonZeroU32| FIRST_FIELDS.min(ceiling.get()) as usize;
+    let fields = within(self.limits.max_response_slots);
+    let entries = within(self.limits.max_response_metadata);
+    let names = within(self.limits.max_interned_bytes);
+    self.slots.reserve(fields.div_ceil(4));
+    self.plan.reserve(fields, entries);
+    self.locations.reserve(entries);
+    self.scratch.reserve(entries, names);
+    self.interner.reserve(names);
+  }
+
   /// Pushes the root position over `value` and runs draft §6.3 on `set`, returning how many entries
   /// the collection produced.
   ///
@@ -3650,6 +3759,7 @@ where
     let schema = H::get(holder.schema(TOKEN), TOKEN);
     let root_name = schema.type_def(root_type).name();
     let root_ty = PackedType::named(root_name, root_type);
+    self.reserve();
     self.slots.push(Slot::new(
       NONE,
       // Draft §7.1.2's path of the root is the empty one, so its depth is zero and every depth
@@ -3664,14 +3774,15 @@ where
         pending: 0,
       },
     ));
+    self.positions = 1;
     self.plan.push_site(Site::root(root_ty));
 
     let mark = self.mark(0);
     let collected = self.collect_site(holder, schema, ctx, FieldSite::ROOT, root_type, Some(set));
     let entries = match collected {
-      Ok(collected) => {
+      Ok((collected, entries)) => {
         self.place(0, collected, Entity::Schema);
-        self.plan.collected(collected).entries
+        entries
       }
       // No `collectedFieldsMap` to count: the root's discard flag answers for it, and first.
       Err(fault) => {
@@ -3694,9 +3805,9 @@ where
   ///
   /// Recursive only through its list arm, and therefore bounded by
   /// [`MAX_WRAPPERS`](morandi_compiler::schema::MAX_WRAPPERS) — an object's sub-selections do not
-  /// recurse, they become ready slots and come back through `poll_resolve`. That is what keeps a
-  /// deeply nested query from being a deeply nested call stack, which is the property a Sans-I/O
-  /// machine is supposed to have.
+  /// recurse, they become ready slots and come back through `poll_resolve`, or [`text`] does them
+  /// on a stack of its own. That is what keeps a deeply nested query from being a deeply nested
+  /// call stack, which is the property a Sans-I/O machine is supposed to have.
   #[inline]
   fn complete<'r>(&mut self, holder: &'r H, ctx: &mut V, slot: u32, ty: PackedType, value: V::Value)
   where
@@ -3739,14 +3850,15 @@ where
       // `restore` inside the loop below. Computing this once outside the loop keeps scalar lists
       // free of any per-element rollback check.
       let schema = H::get(holder.schema(TOKEN), TOKEN);
-      let can_rollback =
-        item.nullable().list_item().is_some() || !schema.type_def(item.base_id()).kind().is_leaf();
+      let has_objects = !schema.type_def(item.base_id()).kind().is_leaf();
+      let can_rollback = has_objects || item.nullable().list_item().is_some();
       self.slots[slot as usize].state = State::List;
       // Elements are appended one at a time and a later one can be refused, so the arm is a branch
       // that fails after allocating. Without the rollback an over-budget list nulls itself and goes
       // on holding the positions of the elements already built, so a sibling that fits in the
       // degraded response is refused to pay for a list that is not in it.
       let mark = self.mark(slot);
+      let mut value = value;
       for index in 0..len {
         // Ask the rollback allowance before beginning a later element, never after the last one
         // finishes: a completed list must not be rolled back for an element that does not exist.
@@ -3754,6 +3866,15 @@ where
           self.restore(slot, mark);
           self.fail_response_budget(slot);
           return;
+        }
+        // The first element says whether the driver reads anything of them, if nothing before it
+        // has. The others are completed together then.
+        if has_objects && self.is_reading && !self.is_full {
+          let members = index as u32..len as u32;
+          match self.fill_list(holder, ctx, slot, item, value, members) {
+            Ok(()) => return,
+            Err(list) => value = list,
+          }
         }
         // `len` is the driver's answer about the driver's own value, so it is bounded by nothing
         // the schema or the document says. The budget is asked *before* the element is fetched, so
@@ -3872,12 +3993,7 @@ where
         );
         return;
       }
-      let resolved = schema
-        .sym(name_bytes)
-        .and_then(|sym| schema.type_of_sym(sym))
-        .filter(|&id| schema.type_def(id).kind() == TypeKind::Object)
-        .filter(|&id| schema.is_possible_object(base, id));
-      match resolved {
+      match Self::possible_object(schema, base, name_bytes) {
         // The success path does not intern, and must not. The runtime spelling is wanted for one
         // thing only — quoting it in the error below — so interning it here would put a *storage*
         // ceiling on a path that needs no storage, and an exhausted arena would turn a resolvable
@@ -3944,17 +4060,29 @@ where
       return;
     }
     let site = self.slots[slot as usize].site;
-    let collected = match self.plan.find(site, object_type) {
-      Some(collected) if self.admit(collected) => collected,
-      _ => {
+    let collected = match self.use_again(site, object_type) {
+      Some(collected) => collected,
+      None => {
         let mark = self.mark(slot);
         match self.collect_site(holder, schema, ctx, site, object_type, None) {
-          Ok(collected) => collected,
+          Ok((collected, _)) => collected,
           Err(fault) => return self.fail_collection(slot, mark, fault),
         }
       }
     };
-    self.place(slot, collected, of);
+    if self.plan.collected(collected).read > 0 && !self.is_full {
+      self.fill(holder, ctx, slot, collected);
+    } else {
+      self.place(slot, collected, of);
+    }
+  }
+
+  /// Returns what was collected at `site` for the objects of `object_type`, charged once more.
+  /// `None` where nothing was, or where there is no room for all of it.
+  #[inline]
+  fn use_again(&mut self, site: FieldSite, object_type: TypeId) -> Option<u32> {
+    let collected = self.plan.find(site, object_type)?;
+    self.admit(collected).then_some(collected)
   }
 
   /// Charges one more use of `collected`, answering whether there was room for all of it.
@@ -3975,16 +4103,21 @@ where
     if !room || !self.visits.take(price) {
       return false;
     }
+    self.positions += u64::from(fields.len);
     self.metadata += metadata;
     true
   }
 
   /// Draft §6.3 at `site` for the objects of `object_type`, written down as rows of the plan.
   ///
-  /// It makes no position: it answers what every object of that site and type is made from, and
-  /// [`place`](Self::place) makes one of them. What it charges is that object's share — the visits,
-  /// the metadata entries, and room for the positions that come of it — so the two are one use, and
-  /// [`admit`](Self::admit) charges each later one.
+  /// It gives no object its fields: it answers what every object of that site and type gets them
+  /// from, and [`place`](Self::place) or [`fill`](Self::fill) gives them to one. What it charges is
+  /// that object's share — the visits, the metadata entries and the positions that come of it — so
+  /// the two are one use, and [`admit`](Self::admit) charges each later one.
+  ///
+  /// Beside the number of what was collected it answers how many entries draft §6.3's
+  /// `collectedFieldsMap` had, those included whose field the schema does not define: draft
+  /// §6.2.3.1 step 5 counts them.
   ///
   /// `root_set` is the operation's selection set, for the root, which has no field to take one from.
   ///
@@ -4005,10 +4138,11 @@ where
     site: FieldSite,
     object_type: TypeId,
     root_set: Option<H::Out<'r, SelectionSet<S>>>,
-  ) -> Result<u32, Fault<'r>>
+  ) -> Result<(u32, u32), Fault<'r>>
   where
     'h: 'r,
   {
+    let is_root = root_set.is_some();
     let Site {
       row: field,
       parent,
@@ -4038,7 +4172,10 @@ where
       &mut self.fragments,
       object_type,
       sets,
-      ctx,
+      &mut Asks {
+        driver: ctx,
+        conditions: &mut self.conditions,
+      },
       &mut self.interner,
       &mut self.scratch,
       &mut self.visits,
@@ -4053,7 +4190,7 @@ where
     let entries = self.scratch.groups().len();
     let first_site = self.plan.site_count();
     let room = self.remaining_slots();
-    let mut offered = 0u32;
+    let mut read = 0u32;
     let mut metadata = 0u32;
     for group_index in 0..entries {
       let group = self.scratch.groups()[group_index];
@@ -4079,7 +4216,13 @@ where
       if !self.visits.take_bytes(name.len()) {
         return Err(self.visits.budget_fault(group.first));
       }
-      let Some(sym) = schema.sym(name) else {
+      // A field without an alias is its response key, whose hash the interner has already.
+      let sym = if group.aliased {
+        schema.sym(name)
+      } else {
+        schema.sym_hashed(name, self.interner.hash(group.key))
+      };
+      let Some(sym) = sym else {
         // Draft 5.3.1 makes a field the type does not define a validation failure, so a validated
         // document cannot reach this. Omitting the key is the only response that cannot invent one.
         continue;
@@ -4138,9 +4281,15 @@ where
         // `__schema` and `__type` on the query root type, and every field of a draft §4 meta object:
         // `introspect` answers them from the schema before the call that collected them returns.
         Class::Meta
-      } else {
-        offered += 1;
+      } else if is_root || !schema.inputs(definition.args()).is_empty() || !ctx.reads(row) {
         Class::Offered
+      } else {
+        read += 1;
+        if Self::is_leaf(schema, definition.ty()) {
+          Class::Leaf
+        } else {
+          Class::Read
+        }
       };
       if u64::from(self.plan.site_count() - first_site) >= room {
         return Err(refused(Raw::ResponseBudget(budget(max_slots))));
@@ -4155,37 +4304,36 @@ where
         located,
       ));
     }
-    Ok(self.plan.push_collected(Collected::new(
+    let fields = FlatRun {
+      start: first_site,
+      len: self.plan.site_count() - first_site,
+    };
+    self.positions += u64::from(fields.len);
+    let collected = self.plan.push_collected(Collected::new(
       site,
       object_type,
-      FlatRun {
-        start: first_site,
-        len: self.plan.site_count() - first_site,
-      },
+      fields,
       // More than a `u32` holds is more than `take` ever admits, which refuses `u32::MAX`.
       u32::try_from(self.visits.repeatable() - before).unwrap_or(u32::MAX),
       metadata,
-      offered,
-      entries as u32,
-    )))
+      read,
+    ));
+    self.is_reading |= read > 0;
+    Ok((collected, entries as u32))
   }
 
-  /// Makes the positions of `collected`'s fields under the object at `slot`: one for each, in
-  /// order, and those that the driver is asked for on the ready chain.
+  /// Makes a slot for each of `collected`'s fields under the object at `slot`, in order, and puts
+  /// those that the driver is asked for or reads on the ready chain. Where it reads any,
+  /// [`fill`](Self::fill) does them at once, as long as there is room for what is done ahead.
   ///
   /// It has nothing to refuse, because `collected` is a use that was charged: by
   /// [`collect_site`](Self::collect_site) for the object it was collected for, or by
   /// [`admit`](Self::admit). See [`expand`](Self::expand) for `of`.
-  ///
-  /// With [`push_child`](Self::push_child), which makes one element of a list, this is where every
-  /// position but the root comes from.
   #[inline]
   fn place(&mut self, slot: u32, collected: u32, of: Entity) {
-    let &Collected {
-      fields, offered, ..
-    } = self.plan.collected(collected);
-    debug_assert!(u64::from(fields.len) <= self.remaining_slots());
+    let &Collected { fields, .. } = self.plan.collected(collected);
     debug_assert_eq!(self.slots[slot as usize].first_child, NONE);
+    let mut pending = 0;
     let first = self.slots.len() as u32;
     let end = first + fields.len;
     if first < end {
@@ -4199,7 +4347,7 @@ where
         let index = first + at as u32;
         let key = Key::Field(site.key);
         let state = match site.class {
-          Class::Offered => State::Ready,
+          Class::Offered | Class::Leaf | Class::Read => State::Ready,
           Class::TypeName(name) => State::TypeName(name),
           Class::Meta => State::MetaField(of),
         };
@@ -4208,7 +4356,8 @@ where
           position.next_sibling = index + 1;
         }
         self.slots.push(position);
-        if site.class == Class::Offered {
+        if matches!(site.class, Class::Offered | Class::Leaf | Class::Read) {
+          pending += 1;
           // On the ready chain, behind what is there. `NONE` is no slot.
           match self.slots.get_mut(self.ready_tail as usize) {
             Some(tail) => tail.next_ready = index,
@@ -4218,7 +4367,7 @@ where
         }
       }
     }
-    self.settle_pending(slot, offered);
+    self.settle_pending(slot, pending);
   }
 
   #[cold]
@@ -4907,12 +5056,13 @@ where
   ///
   /// - Every slot this reaches ends `discarded` and holding no value, so *emptying* a slot happens
   ///   at most once in an operation.
-  /// - Nothing is ever added under a discarded slot afterwards. [`place`](Self::place) and
-  ///   [`push_child`](Self::push_child) have three callers, and all are past a `discarded` check —
-  ///   `expand` runs only on a slot `handle_resolved` admitted or a meta object the walk found
-  ///   undiscarded, `complete`'s list arm stops the moment the list is discarded, and draft §4's
-  ///   meta walk fills a list only under an object it has just found undiscarded and stops at its
-  ///   first refusal — so a drained subtree stays drained.
+  /// - Nothing is ever added under a discarded slot afterwards. Whatever adds one is past a
+  ///   `discarded` check — `complete` runs only on a slot `handle_resolved` or `poll_resolve`
+  ///   admitted and, through its list arm, on the elements of a list until that is discarded;
+  ///   `expand` runs only there or on a meta object the walk found undiscarded; what was done ahead
+  ///   and is discarded before its turn is `Null` by then, so there is nothing in it to wake; and
+  ///   draft §4's meta walk fills a list only under an object it has just found undiscarded and
+  ///   stops at its first refusal — so a drained subtree stays drained.
   /// - The descent therefore stops at any child that already carries the flag instead of walking
   ///   into it, and a child it stops at is a maximal discarded root that this call absorbs into a
   ///   larger one. Each call creates exactly one such root, so the stops across the whole operation
@@ -5043,7 +5193,12 @@ where
     // is no longer in the tree, which is this rule's own "nothing kept may make a second operation
     // cheaper than the first" read in the direction where the cost is memory rather than admission.
     self.max_depth = 0;
+    self.positions = 0;
     self.given_back = 0;
+    self.text.clear();
+    self.is_reading = false;
+    self.is_full = false;
+    self.conditions.forget();
     // A selection is collected by what this operation's variables answered, and named by its keys.
     self.plan.clear();
     self.locations.clear();
@@ -5208,19 +5363,33 @@ where
     ty: PackedType,
     state: State<V::Value>,
   ) -> Option<u32> {
-    if self.used_slots() >= u64::from(self.limits.max_response_slots.get()) {
+    if self.remaining_slots() == 0 {
       return None;
     }
+    self.positions += 1;
+    // An element has its list's site, which is what makes an error at `items.1` report
+    // `Query.items` and the field group's locations while its path stays the element's. Draft
+    // §6.4.3's list clause reuses the field's node for exactly that reason.
+    let site = self.slots[parent as usize].site;
+    Some(self.append(parent, key, site, ty.is_non_null(), state))
+  }
+
+  /// Adds a slot under `parent`, behind those that it has. Whoever calls it has counted what the
+  /// slot stands for.
+  #[inline]
+  fn append(
+    &mut self,
+    parent: u32,
+    key: Key,
+    site: FieldSite,
+    non_null: bool,
+    state: State<V::Value>,
+  ) -> u32 {
     let index = self.slots.len() as u32;
     let depth = self.slots[parent as usize].depth + 1;
     if depth > self.max_depth {
       self.max_depth = depth;
     }
-    // An element has its list's site, which is what makes an error at `items.1` report
-    // `Query.items` and the field group's locations while its path stays the element's. Draft
-    // §6.4.3's list clause reuses the field's node for exactly that reason.
-    let site = self.slots[parent as usize].site;
-    let non_null = ty.is_non_null();
     self
       .slots
       .push(Slot::new(parent, depth, key, site, non_null, state));
@@ -5231,20 +5400,13 @@ where
       self.slots[last as usize].next_sibling = index;
     }
     self.slots[parent as usize].last_child = index;
-    Some(index)
-  }
-
-  /// Returns live positions plus detached error path nodes, both charged against
-  /// [`Limits::max_response_slots`].
-  #[inline]
-  fn used_slots(&self) -> u64 {
-    self.slots.len() as u64 + self.detached_slots.len() as u64
+    index
   }
 
   /// Returns how many additional positions fit within [`Limits::max_response_slots`].
   #[inline]
   fn remaining_slots(&self) -> u64 {
-    u64::from(self.limits.max_response_slots.get()).saturating_sub(self.used_slots())
+    u64::from(self.limits.max_response_slots.get()).saturating_sub(self.positions)
   }
 
   /// Returns whether net positions given back by [`restore`](Self::restore) (truncated minus
@@ -5304,8 +5466,10 @@ where
   #[inline]
   fn mark(&self, slot: u32) -> Mark {
     Mark {
+      positions: self.positions,
       slots: self.slots.len(),
       detached_slots: self.detached_slots.len(),
+      text: self.text.len(),
       plan: self.plan.mark(),
       locations: self.locations.len(),
       metadata: self.metadata,
@@ -5389,22 +5553,21 @@ where
         }
       }
     }
-    let detached = self.detached_slots.len().saturating_sub(before_detached);
-    let truncated = self.slots.len().saturating_sub(mark.slots);
+    // Detached path nodes stay charged against `max_response_slots`, so only the positions that
+    // left none behind are given back, to the response budget and to the rollback allowance.
+    let detached = self.detached_slots.len() - mark.detached_slots;
+    let positions = mark.positions + detached as u64;
     debug_assert!(
-      detached <= truncated,
-      "each detached node corresponds to at most one truncated slot"
+      positions <= self.positions,
+      "each detached node corresponds to at most one position that is taken back"
     );
-    // Detached path nodes stay charged against `max_response_slots`, so only slots that were both
-    // truncated and not detached are given back to the response budget and rollback allowance.
-    let returned = truncated.saturating_sub(detached);
-    self.given_back = self
-      .given_back
-      .saturating_add(u64::try_from(returned).unwrap_or(u64::MAX));
+    self.given_back += self.positions.saturating_sub(positions);
+    self.positions = positions;
     self.slots.truncate(mark.slots);
+    self.text.truncate(mark.text);
     debug_assert!(
-      self.used_slots() <= u64::from(self.limits.max_response_slots.get()),
-      "live slots plus detached path nodes must stay within max_response_slots"
+      (self.slots.len() + self.detached_slots.len()) as u64 <= self.positions,
+      "a slot or a detached node that nothing was counted for"
     );
     self.plan.restore(mark.plan);
     if has_errors {
@@ -5767,7 +5930,10 @@ where
 
   #[inline]
   fn enqueue(&mut self, slot: u32) {
-    self.slots[slot as usize].next_ready = NONE;
+    debug_assert!(
+      self.slots[slot as usize].next_ready == NONE && self.ready_tail != slot,
+      "a slot that is on the ready chain is put there once more"
+    );
     if self.ready_tail == NONE {
       self.ready_head = slot;
     } else {
@@ -5826,7 +5992,7 @@ where
       !self
         .slots
         .iter()
-        .any(|slot| matches!(slot.state, State::Object { .. })),
+        .any(|slot| matches!(slot.state, State::Object { .. } | State::Late(_))),
       "a response was delivered with an object value still held: some enqueue or departure path \
        is not accounted"
     );
@@ -5870,6 +6036,7 @@ where
       depth: self.max_depth,
       names: self.interner.names(),
       name_spans: self.interner.spans(),
+      text: self.text.as_str(),
       locations: &self.locations,
       errors: &self.errors,
       error_extensions: &self.error_extensions,
@@ -5980,6 +6147,44 @@ where
     self.plan.site(self.slots[slot as usize].site)
   }
 
+  /// Reads the value of the field at `slot` off its parent, if the driver reads that field. `None`
+  /// where reading it fails as well, and then the driver is asked for it.
+  #[inline]
+  fn read_off(&self, ctx: &mut V, slot: u32) -> Option<V::Value> {
+    let site = self.site(slot);
+    if !matches!(site.class, Class::Read | Class::Leaf) {
+      return None;
+    }
+    match &self.slots[self.slots[slot as usize].parent as usize].state {
+      State::Object { value, .. } => ctx.read(site.row, value),
+      _ => None,
+    }
+  }
+
+  /// Returns the object type that `name` is, where the abstract type `base` can be one.
+  #[inline]
+  fn possible_object(schema: &Schema, base: TypeId, name: &[u8]) -> Option<TypeId> {
+    schema
+      .sym(name)
+      .and_then(|sym| schema.type_of_sym(sym))
+      .filter(|&id| schema.type_def(id).kind() == TypeKind::Object)
+      .filter(|&id| schema.is_possible_object(base, id))
+  }
+
+  /// Whether `ty` is a leaf, and no list of them.
+  #[inline]
+  fn is_leaf(schema: &Schema, ty: PackedType) -> bool {
+    ty.nullable().list_item().is_none() && schema.type_def(ty.base_id()).kind().is_leaf()
+  }
+
+  /// Returns what a leaf of the type `ty` is serialised against.
+  #[inline]
+  fn leaf_of(schema: &Schema, ty: PackedType) -> Leaf<'_> {
+    let base = ty.base_id();
+    Self::leaf(schema, base, schema.type_def(base))
+  }
+
+  /// The same for a type that is known to be the leaf `base`.
   #[inline]
   fn leaf<'r>(schema: &'r Schema, base: TypeId, definition: &TypeDef) -> Leaf<'r> {
     match definition.scalar() {
@@ -6013,6 +6218,7 @@ pub struct Response<'r, V> {
   depth: u32,
   names: &'r str,
   name_spans: &'r [FlatRun],
+  text: &'r str,
   locations: &'r [SimpleSpan],
   errors: &'r [Row],
   /// Draft §7.1.6's per-error maps, which the rows in `errors` index.
@@ -6044,13 +6250,21 @@ impl<'r, V> Response<'r, V> {
   /// for this one — whose `data` is infallible — to answer a request that never ran.
   #[inline]
   pub fn data(&self) -> Node<'r, V> {
-    node(self.schema, self.slots, self.names, self.name_spans, 0)
+    node(
+      self.schema,
+      self.slots,
+      self.names,
+      self.name_spans,
+      self.text,
+      0,
+    )
   }
 
   /// Returns an upper bound on how deep this response is, in draft §7.1.2 path segments.
   ///
   /// `0` for a response whose `data` is a leaf or a `null`: the root has no segment, so it has no
-  /// depth either.
+  /// depth either. What is JSON already, [`Node::Written`](super::Node::Written) and
+  /// [`Node::Siblings`](super::Node::Siblings), is as deep as a leaf in its place.
   ///
   /// # What it is for, which is sizing a buffer and not reporting a statistic
   ///
@@ -6066,7 +6280,7 @@ impl<'r, V> Response<'r, V> {
   ///
   /// # An upper bound, and here is exactly where the slack is
   ///
-  /// Three things put a position in this maximum that a reader will not descend into:
+  /// Four things put a position in this maximum that a reader will not descend into:
   ///
   /// - **A deepest position that is a leaf.** A leaf takes no frame, so a tree whose deepest
   ///   position is a `String` needs `depth()` frames rather than `depth() + 1`. One frame.
@@ -6078,10 +6292,12 @@ impl<'r, V> Response<'r, V> {
   /// - **A list that a ceiling took back.** Its elements and whatever was completed below them are
   ///   truncated away, and this is not lowered with them. An object that was refused has made no
   ///   position, and leaves nothing here.
+  /// - **What was done ahead of its turn and had no room.** It is taken back like such a list, and
+  ///   can be nulled before its turn comes.
   ///
-  /// All three are over-*reservation* and never under-reservation, which is the direction that
+  /// All four are over-*reservation* and never under-reservation, which is the direction that
   /// matters for a caller sizing a buffer from it — a walk can never need more. The first is one
-  /// level. The other two are open-ended, and [`Limits::max_response_slots`] bounds them: all of
+  /// level. The others are open-ended, and [`Limits::max_response_slots`] bounds them: all of
   /// those positions stood under that ceiling at once, so the slack is inside the per-response
   /// memory a deployment has already sized.
   /// Removing it would take a live-position count per depth level, maintained on `push_child` and
@@ -6114,6 +6330,19 @@ impl<'r, V> Response<'r, V> {
   #[inline]
   pub fn error_count(&self) -> usize {
     self.errors.len()
+  }
+
+  /// Returns how many bytes of it the executor has written as JSON already, which is less than what
+  /// the whole response takes.
+  ///
+  /// It goes over all positions for that, as whoever writes the response does.
+  pub fn written_len(&self) -> usize {
+    // Not the length of the text: that keeps what was written of an object that is null now.
+    let written = self.slots.iter().filter_map(|slot| match slot.state {
+      State::Written(run) | State::Siblings(run) => Some(run.len as usize),
+      _ => None,
+    });
+    written.sum()
   }
 
   /// Returns whether any field error was raised.

@@ -13,13 +13,17 @@ use tokora::SimpleSpan;
 
 use crate::{
   Argument, Extensions, Limits, Values,
-  collect::{Fragments, Interner, Scratch, Visits},
+  collect::{Conditions, Fragments, Interner, Scratch, Visits},
   error::Row,
   hold::{Borrowed, Hold, TOKEN},
   response::{DetachedSlot, NONE, Slot},
 };
 
-use super::{Entry, Phase, plan::Plan};
+use super::{
+  Entry, Phase,
+  plan::Plan,
+  text::{Text, Unfinished},
+};
 
 /// Draft §6's executor, for a query, a mutation or a subscription.
 ///
@@ -179,7 +183,13 @@ where
   /// turn by [`Limits::max_response_slots`] like the slab it is a fact about. `Response::depth`
   /// says the same thing to a caller.
   pub(super) max_depth: u32,
-  /// Positions this operation has truncated away through [`restore`](Self::restore), and fields that
+  /// What is spent of [`Limits::max_response_slots`]: the positions of the response, and the nodes
+  /// of `detached_slots`.
+  ///
+  /// Counted, where the lengths of the two tables would do but for one thing: a field that is
+  /// written as JSON has no slot. It is never less than there are slots and nodes.
+  pub(super) positions: u64,
+  /// Positions this operation has taken back through [`restore`](Self::restore), and fields that
   /// were collected for positions which a refusal kept from being made.
   ///
   /// Never lowered while an operation runs and cleared by [`reset`](Self::reset). Once this passes
@@ -187,6 +197,18 @@ where
   /// entry with `ResponseSlots`, keeping total positions built within about three times the
   /// ceiling.
   pub(super) given_back: u64,
+  /// The JSON of what was read off its parent. See `execute::text`.
+  pub(super) text: Text,
+  /// The room for the lists and objects that are being written. Nothing is in it but while they
+  /// are.
+  pub(super) unfinished: Vec<Unfinished<V::Value>>,
+  /// Whether a field was collected that the driver reads.
+  pub(super) is_reading: bool,
+  /// Whether a ceiling had no room for something that was written ahead of its turn. No object and
+  /// no list is any more then.
+  pub(super) is_full: bool,
+  /// What the variables were that conditions have read, for a selection that is collected again.
+  pub(super) conditions: Conditions,
   /// What this execution has collected, which each object of a site and type is made from.
   pub(super) plan: Plan<'h, S, H::Store>,
   /// Draft §7.1.2's `locations`, as runs: one for the merged fields of each site, and one for each
@@ -411,7 +433,13 @@ where
         slots: Vec::new(),
         detached_slots: Vec::new(),
         max_depth: 0,
+        positions: 0,
         given_back: 0,
+        text: Text::new(limits.max_written_bytes.get()),
+        unfinished: Vec::new(),
+        is_reading: false,
+        is_full: false,
+        conditions: Conditions::default(),
         plan: Plan::new(),
         locations: Vec::new(),
         metadata: 0,
