@@ -8,6 +8,7 @@ members = [
   "tests/morandi-noatomic",
   "morandi-parser",
   "morandi-compiler",
+  "morandi-client",
   "morandi-codegen",
   "morandi-cli",
   "tests/morandi-codegen-fixture",

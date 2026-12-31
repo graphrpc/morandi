@@ -91,6 +91,8 @@ MEMBERS = ("morandi-lexer", "morandi-parser", "morandi-compiler", "morandi-proto
 # empty reason; the planner's C4 admits an unmounted member's features, and its C6 refuses an entry
 # that is mounted. An unmounted member has no pair, no probe and no leg.
 UNMOUNTED = {
+  "morandi-client": "what a client's code stands on: an operation, its request and answer, and the "
+  "JSON of a lowered schema; it is not published, and the facade does not depend on it",
   "morandi-codegen": "a generator that a build script runs; it is not published, and the facade does "
   "not depend on it. Its one feature, `resolver`, adds what it writes for `morandi-resolver`: every "
   "other switch of it is a runtime option",
