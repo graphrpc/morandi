@@ -152,8 +152,8 @@ fn each_value_enum_is_the_size_of_its_largest_payload() {
 #[test]
 fn each_item_carrier_is_the_size_its_fields_make() {
   use super::{
-    DocumentItem, EnumTypeDefinition, FieldDefinition, InterfaceTypeDefinition,
-    ScalarTypeDefinition, TypeDefinition, TypeSystemItem, UnionTypeDefinition,
+    DocumentItem, EnumTypeDefinition, FieldDefinition, InterfaceTypeDefinition, PackageItem,
+    ScalarTypeDefinition, TypeDefinition, UnionTypeDefinition,
   };
 
   assert_eq!(
@@ -172,7 +172,7 @@ fn each_item_carrier_is_the_size_its_fields_make() {
       ),
       (
         "type-system item",
-        core::mem::size_of::<TypeSystemItem<&str>>()
+        core::mem::size_of::<PackageItem<&str>>()
       ),
       ("document item", core::mem::size_of::<DocumentItem<&str>>()),
     ],

@@ -66,7 +66,7 @@ use std::{
 use rowan::{GreenNodeBuilder, Language};
 use morandi::parser::{
   graphqlx::{
-    ast::{Document, ExecutableDocument, TypeSystemDocument, TypeSystemItem},
+    ast::{Document, ExecutableDocument, PackageItem, TypeSystemDocument},
     error::GraphqlxErrors,
     kinds::{GraphQLxLang, SyntaxKind as K},
     lossless::{
@@ -493,12 +493,12 @@ fn the_type_system_projection_equals_the_parse_over_the_shared_corpus() {
 /// A worklist, as the projection's own module walk is.
 fn items_at_every_depth(document: &TypeSystemDocument<&str>) -> u32 {
   let mut count = 0u32;
-  let mut pending: Vec<&[TypeSystemItem<&str>]> = Vec::new();
-  let mut current: &[TypeSystemItem<&str>] = document.definitions();
+  let mut pending: Vec<&[PackageItem<&str>]> = Vec::new();
+  let mut current: &[PackageItem<&str>] = document.definitions();
   loop {
     for item in current {
       count = count.saturating_add(1);
-      if let TypeSystemItem::Mod(module) = item {
+      if let PackageItem::Mod(module) = item {
         pending.push(module.items());
       }
     }
@@ -6468,7 +6468,7 @@ fn a_module_holding_a_kind_outside_the_space_is_one_skipped_element() {
     assert_eq!(document.definitions().len(), definitions, "{src}");
     for item in document.definitions() {
       assert!(
-        matches!(item, TypeSystemItem::Mod(module) if module.items().is_empty()),
+        matches!(item, PackageItem::Mod(module) if module.items().is_empty()),
         "{src}: the module around the refused one kept an item"
       );
     }

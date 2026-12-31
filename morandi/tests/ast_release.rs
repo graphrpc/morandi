@@ -288,10 +288,10 @@ fn a_deep_mod_definition_is_released() {
         span(),
         None,
         x::Name::new(span(), "nest"),
-        Vec::from([x::TypeSystemItem::Mod(module)]).into(),
+        Vec::from([x::PackageItem::Mod(module)]).into(),
       );
     }
-    release(x::TypeSystemItem::Mod(module));
+    release(x::PackageItem::Mod(module));
   });
 }
 
@@ -453,7 +453,7 @@ fn a_constants_deep_value_is_released() {
       graphqlx_leaf(),
       x::DefaultInputValue::new(span(), list_chain()),
     );
-    release(x::TypeSystemItem::Const(Box::new(constant)));
+    release(x::PackageItem::Const(Box::new(constant)));
   });
 }
 
@@ -554,35 +554,64 @@ fn a_deep_inline_fragment_selection_set_is_released() {
   });
 }
 
+/// Selections `DEPTH` deep: a field in an inline fragment in an inline fragment.
 #[cfg(feature = "graphqlx")]
-#[test]
-fn a_deep_graphqlx_selection_set_is_released() {
-  on_a_small_stack(|| {
-    let mut set = x::SelectionSet::new(
+fn graphqlx_selection_chain() -> x::SelectionSet<&'static str> {
+  let mut set = x::SelectionSet::new(
+    span(),
+    Vec::from([x::Selection::Field(x::Field::new(
       span(),
-      Vec::from([x::Selection::Field(x::Field::new(
+      None,
+      x::Name::new(span(), "leaf"),
+      None,
+      None,
+      None,
+    ))])
+    .into(),
+  );
+  for _ in 0..DEPTH {
+    set = x::SelectionSet::new(
+      span(),
+      Vec::from([x::Selection::InlineFragment(x::InlineFragment::new(
         span(),
         None,
-        x::Name::new(span(), "leaf"),
         None,
-        None,
-        None,
+        set,
       ))])
       .into(),
     );
-    for _ in 0..DEPTH {
-      set = x::SelectionSet::new(
+  }
+  set
+}
+
+#[cfg(feature = "graphqlx")]
+#[test]
+fn a_deep_graphqlx_selection_set_is_released() {
+  on_a_small_stack(|| release(graphqlx_selection_chain()));
+}
+
+/// An operation is an item of a package's document, and of a module there. The item drops it where
+/// it stands, and the selections' own loop releases them, however deep both nest.
+#[cfg(feature = "graphqlx")]
+#[test]
+fn a_deep_operation_in_deep_modules_is_released() {
+  on_a_small_stack(|| {
+    let operation = x::OperationDefinition::Shorthand(graphqlx_selection_chain());
+    let mut item: x::PackageItem<&str> =
+      x::PackageItem::Executable(Box::new(x::DescribedExecutableDefinition::new(
         span(),
-        Vec::from([x::Selection::InlineFragment(x::InlineFragment::new(
-          span(),
-          None,
-          None,
-          set,
-        ))])
-        .into(),
-      );
+        None,
+        x::ExecutableDefinition::Operation(operation),
+      )));
+    for _ in 0..DEPTH {
+      item = x::PackageItem::Mod(x::ModDefinition::new(
+        span(),
+        None,
+        x::Name::new(span(), "nest"),
+        Vec::from([item]).into(),
+      ));
     }
-    release(set);
+    release(item);
   });
 }
 

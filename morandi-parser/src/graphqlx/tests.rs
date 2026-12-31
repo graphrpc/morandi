@@ -550,7 +550,7 @@ fn a_field_writes_a_default_between_its_type_and_its_directives() {
 fn sdl_scalar<'a>(
   document: &ast::TypeSystemDocument<&'a str>,
 ) -> ast::ScalarTypeDefinition<&'a str> {
-  let ast::TypeSystemItem::Definition(described) = &document.definitions()[0] else {
+  let ast::PackageItem::Definition(described) = &document.definitions()[0] else {
     panic!("the first item is a definition");
   };
   let ast::TypeSystemDefinition::Type(ast::TypeDefinition::Scalar(scalar)) = described.node()
@@ -585,7 +585,7 @@ fn four_definitions_write_a_default_at_their_end() {
 
   let definition = |text: &'static str| {
     let document = drive_str(ast::TypeSystemDocument::graphqlx, text).expect(text);
-    let ast::TypeSystemItem::Definition(described) = &document.definitions()[0] else {
+    let ast::PackageItem::Definition(described) = &document.definitions()[0] else {
       panic!("{text}: the first item is a definition");
     };
     let ast::TypeSystemDefinition::Type(definition) = described.node() else {
@@ -644,7 +644,7 @@ fn four_definitions_write_a_default_at_their_end() {
 fn a_unions_members_are_types() {
   let document = drive_str(ast::TypeSystemDocument::graphqlx, "union U = A | [B] | C!")
     .expect("a union of types");
-  let ast::TypeSystemItem::Definition(described) = &document.definitions()[0] else {
+  let ast::PackageItem::Definition(described) = &document.definitions()[0] else {
     panic!("the first item is a definition");
   };
   let ast::TypeSystemDefinition::Type(ast::TypeDefinition::Union(union)) = described.node() else {
@@ -691,14 +691,14 @@ fn a_constant_is_an_item() {
     "const KB: u32 = 1024\n\"d\" const HOME: Link = Url(\"x\")",
   )
   .expect("two constants");
-  let ast::TypeSystemItem::Const(constant) = &document.definitions()[0] else {
+  let ast::PackageItem::Const(constant) = &document.definitions()[0] else {
     panic!("the first item is a constant");
   };
   assert_eq!(*constant.name().as_span(), SimpleSpan::new(6, 8));
   assert!(constant.description().is_none());
   assert_eq!(*constant.span(), SimpleSpan::new(0, 20));
   assert_eq!(*constant.value().span(), SimpleSpan::new(14, 20));
-  let ast::TypeSystemItem::Const(described) = &document.definitions()[1] else {
+  let ast::PackageItem::Const(described) = &document.definitions()[1] else {
     panic!("the second item is a constant");
   };
   assert!(described.description().is_some());
@@ -788,7 +788,7 @@ fn a_type_definition_is_an_alias_behind_an_equal() {
   )
   .expect("two aliases and an object");
   let definition = |at: usize| {
-    let ast::TypeSystemItem::Definition(described) = &document.definitions()[at] else {
+    let ast::PackageItem::Definition(described) = &document.definitions()[at] else {
       panic!("item {at} is a definition");
     };
     let ast::TypeSystemDefinition::Type(definition) = described.node() else {
@@ -1718,7 +1718,7 @@ fn use_trees_cover_roots_paths_sources_globs_groups_and_aliases() {
 #[test]
 fn inline_modules_hold_type_system_items_and_their_own_description() {
   fn check_module<S: AsRef<[u8]>>(document: ast::TypeSystemDocument<S>) {
-    let [ast::TypeSystemItem::Mod(module)] = document.definitions() else {
+    let [ast::PackageItem::Mod(module)] = document.definitions() else {
       panic!("expected one module");
     };
     // The description is the module's own, and the span starts at it.
@@ -1728,7 +1728,7 @@ fn inline_modules_hold_type_system_items_and_their_own_description() {
     let items = module.items();
     assert_eq!(items.len(), 4);
     assert!(items[0].is_use());
-    let ast::TypeSystemItem::Mod(nested) = &items[1] else {
+    let ast::PackageItem::Mod(nested) = &items[1] else {
       panic!("expected a nested module");
     };
     // An empty module is a namespace.
@@ -1978,7 +1978,7 @@ fn a_scalar_ends_on_its_where_clause_and_the_next_entry_is_its_own() {
   fn check_regression<S: AsRef<[u8]>>(document: ast::TypeSystemDocument<S>) {
     let definitions = document.definitions();
     assert_eq!(definitions.len(), 2);
-    let ast::TypeSystemItem::Definition(described) = &definitions[0] else {
+    let ast::PackageItem::Definition(described) = &definitions[0] else {
       panic!("expected the scalar first");
     };
     let ast::TypeSystemDefinition::Type(ast::TypeDefinition::Scalar(scalar)) = described.node()

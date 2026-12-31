@@ -44,7 +44,7 @@ mod lossless {
     lexer::limits::LosslessLimits,
     parser::graphqlx::{
       Lossless, Recovery, Syntactic,
-      ast::{TypeSystemDocument, TypeSystemItem},
+      ast::{PackageItem, TypeSystemDocument},
       error::GraphqlxError,
       kinds::SyntaxKind as K,
       lossless::{
@@ -144,9 +144,9 @@ mod lossless {
   }
 
   /// The items of the module `item` is.
-  fn items<'d, 'a>(item: &'d TypeSystemItem<&'a str>) -> &'d [TypeSystemItem<&'a str>] {
+  fn items<'d, 'a>(item: &'d PackageItem<&'a str>) -> &'d [PackageItem<&'a str>] {
     match item {
-      TypeSystemItem::Mod(module) => module.items(),
+      PackageItem::Mod(module) => module.items(),
       _ => panic!("the item is no module"),
     }
   }
@@ -167,7 +167,7 @@ mod lossless {
     assert_eq!(definitions.len(), 1);
     let inside = items(&definitions[0]);
     assert_eq!(inside.len(), 1);
-    assert!(matches!(inside[0], TypeSystemItem::Definition(_)));
+    assert!(matches!(inside[0], PackageItem::Definition(_)));
     assert_eq!(answer.recovery.projected(), 2);
     assert!(!answer.recovery.is_complete());
   }
@@ -837,10 +837,10 @@ mod lossless {
   const WITNESS: &str = "mod m { scalar A @d((( } mod n { ))) scalar B }";
 
   /// The text each of `items` spans in `text`.
-  fn spelled<'t>(text: &'t str, items: &[TypeSystemItem<&str>]) -> Vec<&'t str> {
+  fn spelled<'t>(text: &'t str, items: &[PackageItem<&str>]) -> Vec<&'t str> {
     items
       .iter()
-      .map(|item: &TypeSystemItem<&str>| &text[item.span().start()..item.span().end()])
+      .map(|item: &PackageItem<&str>| &text[item.span().start()..item.span().end()])
       .collect()
   }
 

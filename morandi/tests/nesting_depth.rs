@@ -1759,7 +1759,7 @@ fn braceless_mods(count: usize) -> String {
 /// frame.
 #[cfg(feature = "graphqlx")]
 fn syntactic_mod_depth(document: &morandi::parser::graphqlx::ast::Document<&str>) -> usize {
-  use morandi::parser::graphqlx::ast::{DocumentItem, ModDefinition, TypeSystemItem};
+  use morandi::parser::graphqlx::ast::{DocumentItem, ModDefinition, PackageItem};
 
   let mut pending: Vec<(&ModDefinition<&str>, usize)> = document
     .definitions()
@@ -1773,7 +1773,7 @@ fn syntactic_mod_depth(document: &morandi::parser::graphqlx::ast::Document<&str>
   while let Some((module, depth)) = pending.pop() {
     deepest = deepest.max(depth);
     pending.extend(module.items().iter().filter_map(|item| match item {
-      TypeSystemItem::Mod(inner) => Some((inner, depth + 1)),
+      PackageItem::Mod(inner) => Some((inner, depth + 1)),
       _ => None,
     }));
   }

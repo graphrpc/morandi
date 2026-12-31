@@ -76,6 +76,72 @@ fn over_str() -> Outline {
   outline!(DOC)
 }
 
+/// A package's file: a type, an operation, and a module that holds a fragment.
+const PACKAGE: &str =
+  "type A { a: Int }\nquery Q { a }\nmod inner { fragment F on A { a } type B }";
+
+/// The syntactic layer reads a package's file whole over text and over bytes, and counts an
+/// operation and a fragment among its items; as a type-system document it refuses the text.
+#[test]
+fn a_packages_file_in_the_syntactic_layer() {
+  let syntactic = Syntactic::new();
+  let inherent = syntactic
+    .package_document(PACKAGE, &mut ())
+    .expect("the syntactic layer reads a package's file");
+  let through = Layer::package_document(&syntactic, PACKAGE.as_bytes(), &mut ())
+    .expect("the syntactic layer reads its bytes");
+  for (items, recovery, valid, errors) in [
+    (
+      inherent.document().definitions().len(),
+      inherent.recovery(),
+      inherent.is_valid(),
+      inherent.error_count(),
+    ),
+    (
+      through.document().definitions().len(),
+      through.recovery(),
+      through.is_valid(),
+      through.error_count(),
+    ),
+  ] {
+    assert_eq!((items, recovery), (3, Recovery::new(5, 0)));
+    assert!(valid && errors == 0);
+  }
+  assert!(syntactic.type_system_document(PACKAGE, &mut ()).is_err());
+
+  let mut lent = 0;
+  let refused = syntactic.package_document(
+    "type A { a: Int } { a }",
+    &mut from_fn(|_| {
+      lent += 1;
+      ControlFlow::Continue(())
+    }),
+  );
+  assert!(refused.is_err());
+  assert_eq!(lent, 1);
+}
+
+/// The lossless layer reads the types of a package's file, and tells of what else is there as it
+/// does in a type-system document.
+#[cfg(all(feature = "rowan_0_17", feature = "std"))]
+#[test]
+fn a_packages_file_in_the_lossless_layer() {
+  let lossless = Lossless::new();
+  let types = lossless
+    .package_document(DOC, &mut ())
+    .expect("the lossless layer reads a package's file");
+  assert!(types.is_valid() && types.document().definitions().len() == 2);
+
+  let package = lossless
+    .package_document(PACKAGE, &mut ())
+    .expect("the lossless layer answers what it can");
+  let as_types = Layer::type_system_document(&lossless, PACKAGE, &mut ())
+    .expect("the lossless layer answers what it can");
+  assert!(!package.is_valid());
+  assert_eq!(package.error_count(), as_types.error_count());
+  assert_eq!(package.document(), as_types.document());
+}
+
 /// The syntactic layer over each source its lexer reads, each under the feature that brings its
 /// type: the answer has the outline the same bytes give as `str`.
 mod every_source_gives_the_outline_str_gives {

@@ -112,7 +112,7 @@ fn type_system_document_preserves_use_items_generic_paths_and_descriptions() {
   .expect("type-system document");
   assert_eq!(document.definitions().len(), 2);
   assert!(document.definitions()[0].is_use());
-  let ast::TypeSystemItem::Definition(definition) = &document.definitions()[1] else {
+  let ast::PackageItem::Definition(definition) = &document.definitions()[1] else {
     panic!("expected described type definition");
   };
   assert!(definition.description().is_some());
@@ -465,5 +465,184 @@ fn a_rejected_phase_names_the_production_it_expected() {
   ] {
     assert_eq!(code, kind.code(), "{what}");
     assert_eq!(rendered, expected, "{what}");
+  }
+}
+
+/// What a root says of a text: that it reads it, or where it refuses it and what it wants there.
+type Verdict = Result<(), (usize, Expectation)>;
+
+fn verdict<Output>(read: Result<Output, GraphqlxErrors<&str>>) -> Verdict {
+  read.map(drop).map_err(|errors| {
+    let error = errors.into_iter().next().expect("a refusal has an error");
+    let at = error.span().start();
+    match error.into_data() {
+      ErrorData::UnexpectedToken(unexpected) => (at, *unexpected.expected()),
+      other => panic!("not an unexpected token: {other:?}"),
+    }
+  })
+}
+
+/// The three roots over one text each: a request's, a type system's, and a package's, which reads
+/// what the second does and each operation and fragment that its keyword begins.
+#[test]
+fn a_packages_root_reads_the_type_system_and_operations_beside_it() {
+  const REQUEST: Expectation = Expectation::Production("a use item or an executable definition");
+  const TYPES: Expectation =
+    Expectation::Production("a use item, a module, a type-system definition or an extension");
+  const DESCRIBED: Expectation = Expectation::Production("a type-system definition");
+  let rows: &[(&str, Verdict, Verdict, Verdict)] = &[
+    ("use ~::a::{B}", Ok(()), Ok(()), Ok(())),
+    ("type A", Err((0, REQUEST)), Ok(()), Ok(())),
+    ("const N: i32 = 1", Err((0, REQUEST)), Ok(()), Ok(())),
+    ("query Q { a }", Ok(()), Err((0, TYPES)), Ok(())),
+    ("mutation { a }", Ok(()), Err((0, TYPES)), Ok(())),
+    (
+      "subscription S<T> where T: B { a }",
+      Ok(()),
+      Err((0, TYPES)),
+      Ok(()),
+    ),
+    (
+      "fragment<U> F<U> on P<U> { a }",
+      Ok(()),
+      Err((0, TYPES)),
+      Ok(()),
+    ),
+    ("\"d\" query Q { a }", Ok(()), Err((4, DESCRIBED)), Ok(())),
+    (
+      "type A query Q { a } type B",
+      Err((0, REQUEST)),
+      Err((7, TYPES)),
+      Ok(()),
+    ),
+    (
+      "mod m { fragment F on T { a } }",
+      Err((0, REQUEST)),
+      Err((8, TYPES)),
+      Ok(()),
+    ),
+    // Behind a value and behind a clause, whose ends the next item's keyword is.
+    (
+      "const P: C = RED query Q { a }",
+      Err((0, REQUEST)),
+      Err((17, TYPES)),
+      Ok(()),
+    ),
+    (
+      "type A<T> = T where T: B fragment<U> F on C { a }",
+      Err((0, REQUEST)),
+      Err((37, Expectation::Colon)),
+      Ok(()),
+    ),
+  ];
+  for &(text, request, types, package) in rows {
+    assert_eq!(
+      verdict(drive_str(syntactic::executable_document, text)),
+      request,
+      "{text}"
+    );
+    assert_eq!(
+      verdict(drive_str(syntactic::type_system_document, text)),
+      types,
+      "{text}"
+    );
+    assert_eq!(
+      verdict(drive_str(syntactic::package_document, text)),
+      package,
+      "{text}"
+    );
+    let bytes = drive_slice(syntactic::package_document, text.as_bytes());
+    assert_eq!(bytes.is_ok(), package.is_ok(), "{text}");
+  }
+}
+
+/// A `{` in an item's place is refused at a package's root with what is missing, a name; and behind
+/// a value that a typed object could go on with it is refused as a type system's root refuses it,
+/// against the block that is wanted there.
+#[test]
+fn a_packages_root_reads_no_shorthand() {
+  for (text, at, wanted) in [
+    ("{ a }", 0, Expectation::NamedOperation),
+    ("type A { a: Int } { a }", 18, Expectation::NamedOperation),
+    ("\"d\" { a }", 4, Expectation::NamedOperation),
+    ("mod m { { a } }", 8, Expectation::NamedOperation),
+    (
+      "const P: Point = Point { x: 1 }",
+      23,
+      Expectation::BlockAtItemEnd,
+    ),
+    (
+      "mod m { const P: Point = Point { x: 1 } }",
+      31,
+      Expectation::BlockAtItemEnd,
+    ),
+  ] {
+    let read = drive_str(syntactic::package_document, text);
+    assert_eq!(verdict(read), Err((at, wanted)), "{text}");
+  }
+  let error = drive_str(syntactic::package_document, "{ a }")
+    .expect_err("a shorthand has no name")
+    .into_iter()
+    .next()
+    .expect("typed error");
+  assert_eq!(
+    std::format!("{error}"),
+    "unexpected `{`, expected an operation with a name, `query Name { … }`, since a program calls it \
+     by that"
+  );
+}
+
+/// An operation or a fragment is an item with its description in its span, in the document and in a
+/// module alike, in the order of the text.
+#[test]
+fn a_packages_operations_and_fragments_are_items() {
+  let text = "type A { a: Int }\n\"Asks.\" query Q { a }\nmod m { fragment F on A { a } }";
+  let document = drive_str(syntactic::package_document, text).expect("a package's document");
+  let [types, query, module] = document.definitions() else {
+    panic!("three items: {document:?}");
+  };
+  assert!(types.is_definition());
+  let described = query.unwrap_executable_ref();
+  assert!(described.description().is_some());
+  assert!(described.node().is_operation());
+  assert_eq!(query.span(), described.span());
+  assert_eq!(
+    &text[query.span().start()..query.span().end()],
+    "\"Asks.\" query Q { a }"
+  );
+  let [fragment] = module.unwrap_mod_ref().items() else {
+    panic!("one item: {module:?}");
+  };
+  assert!(fragment.unwrap_executable_ref().node().is_fragment());
+}
+
+/// A package's document without operations and fragments is the type-system document of its text.
+#[test]
+fn a_packages_root_reads_a_type_system_as_that_root_does() {
+  for text in [
+    include_str!("../../../../tests/fixtures/parser/graphqlx/ok/0001_use_group.graphqlx"),
+    include_str!("../../../../tests/fixtures/parser/graphqlx/ok/0006_where_clause_simple.graphqlx"),
+    include_str!(
+      "../../../../tests/fixtures/parser/graphqlx/ok/0011_interface_with_generics.graphqlx"
+    ),
+    "mod a { mod b { type T } } extend type T @d const X: i32 = const { 1 + 2 }",
+    "type",
+    "type A {",
+    "",
+    "extend query Q { a }",
+  ] {
+    let (types, package) = (
+      drive_str(syntactic::type_system_document, text),
+      drive_str(syntactic::package_document, text),
+    );
+    match (types, package) {
+      (Ok(types), Ok(package)) => assert_eq!(types, package, "{text}"),
+      (Err(types), Err(package)) => {
+        let spans = [&types, &package]
+          .map(|errors| errors.iter().map(|error| error.span()).collect::<Vec<_>>());
+        assert_eq!(spans[0], spans[1], "{text}");
+      }
+      (types, package) => panic!("{text}: {types:?} and {package:?}"),
+    }
   }
 }

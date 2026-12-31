@@ -219,7 +219,17 @@ const SOURCES_WITH_NO_KIND: &[(&str, &str)] = &[
   ),
   (
     "TypeSystemItem",
-    "the same dispatcher for TypeSystemDocument",
+    "the `type_system_item` production, the same dispatcher for TypeSystemDocument",
+  ),
+  (
+    "PackageItem",
+    "what `type_system_item` and `package_item` give; a choice, and the winner is the child of the \
+     document or the module",
+  ),
+  (
+    "PackageDocument",
+    "a package's file, a TypeSystemDocument in which operations and fragments may stand; the \
+     lossless layer reads the type system alone in one",
   ),
   // ---- a schema position is a parse-time flavour, as constness is: each production builds the
   // node its constant twin builds ----
