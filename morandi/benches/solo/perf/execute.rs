@@ -71,7 +71,7 @@
 //! differs from one process to the next, and a count would read that difference.
 
 #[cfg(morandi_perf_owned_rows)]
-use std::sync::Arc;
+use std::{fmt, sync::Arc};
 use std::{fmt::Write as _, hint::black_box};
 
 use bytes_1::Bytes;
@@ -81,7 +81,7 @@ use morandi::{
   proto::{
     FieldRequest, Limits, Owned, SourceField,
     coerce::{Build, Input, Literal, Refusal},
-    json::{DEFAULT_MAX_DEPTH, read as read_json},
+    json::{self, DEFAULT_MAX_DEPTH, Json, read as read_json},
     session::{
       FieldCx, Flow, OpRequest, OperationKinds, Output, Resolution, Resolve, Session,
       SessionLimits, SourceCx, Space as SessionSpace,
@@ -2648,6 +2648,10 @@ mod owned {
 
     fn coerce_leaf(&mut self, value: Value, leaf: Leaf<'_>) -> Option<Value> {
       <Self as Values>::coerce_leaf(self, value, leaf)
+    }
+
+    fn write_leaf<W: fmt::Write>(&self, _: &Value, json: &mut Json<W>) -> Result<(), json::Error> {
+      json.null()
     }
   }
 

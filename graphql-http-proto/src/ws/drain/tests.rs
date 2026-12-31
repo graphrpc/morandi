@@ -79,7 +79,7 @@ fn accept_socket_does_not_rescan_deferred_messages() {
 
   use crate::{
     Action, App, Authorized, ClassConfig, Connection, Now, Principal, SchemaClass, SchemaSet,
-    Ticket, Transmit, WriteLeaf,
+    Ticket, Transmit,
   };
 
   #[derive(Clone)]
@@ -130,8 +130,7 @@ fn accept_socket_does_not_rescan_deferred_messages() {
     fn coerce_leaf(&mut self, _: (), _: Leaf<'_>) -> Option<()> {
       Some(())
     }
-  }
-  impl WriteLeaf for EmptySpace {
+
     fn write_leaf<W: fmt::Write>(&self, _: &(), json: &mut Json<W>) -> Result<(), JsonError> {
       json.null()
     }
@@ -231,7 +230,7 @@ fn deferred_pings_keep_memory_bounded_by_ceiling() {
 
   use crate::{
     Action, App, Authorized, ClassConfig, Connection, Now, Principal, SchemaClass, SchemaSet,
-    Ticket, Transmit, WriteLeaf,
+    Ticket, Transmit,
   };
 
   #[derive(Clone)]
@@ -282,8 +281,7 @@ fn deferred_pings_keep_memory_bounded_by_ceiling() {
     fn coerce_leaf(&mut self, _: (), _: Leaf<'_>) -> Option<()> {
       Some(())
     }
-  }
-  impl WriteLeaf for EmptySpace {
+
     fn write_leaf<W: fmt::Write>(&self, _: &(), json: &mut Json<W>) -> Result<(), JsonError> {
       json.null()
     }

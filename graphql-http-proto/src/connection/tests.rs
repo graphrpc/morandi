@@ -129,7 +129,7 @@ fn ws_discarded_and_silent_outputs_do_not_retain_oversized_scratch() {
 
   use crate::{
     Action, App, Authorized, ClassConfig, Handler, LimitKind, Principal, RequestContext,
-    SchemaClass, Ticket, WriteLeaf,
+    SchemaClass, Ticket,
   };
 
   enum WsApp {}
@@ -225,9 +225,7 @@ fn ws_discarded_and_silent_outputs_do_not_retain_oversized_scratch() {
     fn coerce_leaf(&mut self, value: Val, _: Leaf<'_>) -> Option<Val> {
       Some(value)
     }
-  }
 
-  impl WriteLeaf for WsSpace {
     fn write_leaf<W: fmt::Write>(&self, value: &Val, json: &mut Json<W>) -> Result<(), JsonError> {
       self.writes.fetch_add(1, Ordering::Relaxed);
       match value {
@@ -474,7 +472,7 @@ fn batch_ws_complete_forward_and_outlive_avoid_quadratic_scans() {
 
   use crate::{
     Action, App, Authorized, ClassConfig, Connection, Handler, Options, Principal, RequestContext,
-    SchemaClass, SchemaSet, Ticket, Transmit, WriteLeaf,
+    SchemaClass, SchemaSet, Ticket, Transmit,
   };
 
   #[derive(Clone)]
@@ -527,8 +525,7 @@ fn batch_ws_complete_forward_and_outlive_avoid_quadratic_scans() {
     fn coerce_leaf(&mut self, _: (), _: Leaf<'_>) -> Option<()> {
       Some(())
     }
-  }
-  impl WriteLeaf for BatchSpace {
+
     fn write_leaf<W: fmt::Write>(&self, _: &(), json: &mut Json<W>) -> Result<(), JsonError> {
       json.null()
     }
@@ -742,8 +739,7 @@ fn pre_ack_deferred_pings_avoid_quadratic_reparsing() {
     fn coerce_leaf(&mut self, _: (), _: morandi_proto::Leaf<'_>) -> Option<()> {
       Some(())
     }
-  }
-  impl crate::WriteLeaf for Space {
+
     fn write_leaf<W: core::fmt::Write>(
       &self,
       _: &(),
@@ -837,7 +833,7 @@ fn sse_unwritable_fallback_over_limit_emits_response_bytes_limit_hit() {
 
   use crate::{
     Action, App, Authorized, ClassConfig, Connection, Event, Handler, LimitKind, Options,
-    Principal, RequestContext, SchemaClass, SchemaSet, Ticket, Transmit, WriteLeaf,
+    Principal, RequestContext, SchemaClass, SchemaSet, Ticket, Transmit,
   };
 
   #[derive(Clone)]
@@ -888,8 +884,7 @@ fn sse_unwritable_fallback_over_limit_emits_response_bytes_limit_hit() {
     fn coerce_leaf(&mut self, _: (), _: Leaf<'_>) -> Option<()> {
       Some(())
     }
-  }
-  impl WriteLeaf for NanSpace {
+
     fn write_leaf<W: fmt::Write>(&self, _: &(), json: &mut Json<W>) -> Result<(), JsonError> {
       json.double(f64::NAN)
     }
@@ -988,7 +983,7 @@ fn complete_in_later_read_under_backpressure_cancels_before_source_opens() {
 
   use crate::{
     Action, App, Authorized, ClassConfig, Connection, EndReason, Handler, Options, Principal,
-    RequestContext, SchemaClass, SchemaSet, Ticket, Transmit, WriteLeaf,
+    RequestContext, SchemaClass, SchemaSet, Ticket, Transmit,
   };
 
   #[derive(Clone)]
@@ -1039,8 +1034,7 @@ fn complete_in_later_read_under_backpressure_cancels_before_source_opens() {
     fn coerce_leaf(&mut self, _: (), _: Leaf<'_>) -> Option<()> {
       Some(())
     }
-  }
-  impl WriteLeaf for SubSpace {
+
     fn write_leaf<W: fmt::Write>(&self, _: &(), json: &mut Json<W>) -> Result<(), JsonError> {
       json.null()
     }

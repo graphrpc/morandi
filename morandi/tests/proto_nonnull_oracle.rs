@@ -878,6 +878,7 @@ fn render(node: &Node<'_, Val>) -> String {
     Node::Str(_) | Node::Bool(_) | Node::Enum(_) => {
       panic!("the ported corpus selects no introspection field, and got {node:?}")
     }
+    Node::Written(_) | Node::Siblings(_) => panic!("this driver is lent every field"),
     Node::List(children) => {
       let mut out = String::from("[");
       for (index, (_, child)) in children.clone().enumerate() {

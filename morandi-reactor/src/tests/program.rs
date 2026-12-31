@@ -38,6 +38,26 @@ async fn a_thousand_answers_are_one_level() {
   assert_eq!(grove.book().lives, 0);
 }
 
+/// What is read off its parent is asked of nobody. So a thousand such fields are in the response
+/// behind the step that gave their parents, where a pass asks for 128 of any other and comes back.
+#[tokio::test(start_paused = true)]
+async fn what_is_read_costs_no_call() {
+  let polls = async |field: &str| {
+    let mut path = Path::new(&program(&Grove::default()), &Pool::new(u64::MAX));
+    let query = format!("{{ trees(from: 0, count: 1000) {{ {field} }} }}");
+    path.pipe().send(&post(&query));
+    let mut polls = 0;
+    while path.pipe().text().is_empty() {
+      polls += usize::from(path.poll());
+      yield_now().await;
+    }
+    assert_eq!(body(&path).matches(field).count(), 1_000);
+    polls
+  };
+  let (read, asked) = (polls("id").await, polls("view").await);
+  assert!(read + 1_000 / 128 <= asked, "{read} polls, and {asked}");
+}
+
 /// A pass takes 128 answers. If the last of them ends a round and begins another, the host hears of
 /// the end before it is asked for more. Otherwise it would take the first 128 fields of the new
 /// round for all of them, and make two calls.

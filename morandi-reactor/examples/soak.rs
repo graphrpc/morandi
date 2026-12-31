@@ -36,7 +36,7 @@ use morandi_reactor::{
   Options, Owned, Representation, RequestContext, Server, ServerEvent, SourceAnswer, SourceCx,
   SourceField, UploadError, UploadHandle, Uploads,
   agnostic_net::tokio::TcpListener,
-  graphql_http_proto::{ClassConfig, Principal, RoutePath, SchemaClass, SchemaSet, WriteLeaf},
+  graphql_http_proto::{ClassConfig, Principal, RoutePath, SchemaClass, SchemaSet},
   morandi_proto::{
     ArgumentSourceRef, Arguments, Leaf,
     coerce::{Build, Input, InputKind, Literal, Refusal},
@@ -200,9 +200,7 @@ impl Space for Store {
   fn coerce_leaf(&mut self, value: Value, _: Leaf<'_>) -> Option<Value> {
     Some(value)
   }
-}
 
-impl WriteLeaf for Store {
   fn write_leaf<W: std::fmt::Write>(
     &self,
     value: &Value,

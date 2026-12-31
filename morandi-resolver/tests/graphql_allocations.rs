@@ -138,9 +138,10 @@ fn a_call_costs_the_same_for_any_number_of_parents() {
   }
   // The key of its field, two lists that are gathered, and the call: its future, the parents that
   // it lends, the resolver's future, the list of its answers, their owner, the list of their
-  // values, and its place among the calls that are out.
+  // values, and its place among the calls that are out. Stars are read, and need two that a level
+  // does not: the text that they are written into, and a list of what is unfinished in it.
   let level = cost(&program, 16, "stock") - cost(&program, 16, "stars");
-  assert_eq!(level, 10);
+  assert_eq!(level, 10 - 2);
 }
 
 /// A document is parsed and validated once, and no operation of it does so again: it costs the same

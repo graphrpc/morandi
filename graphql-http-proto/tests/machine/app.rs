@@ -9,7 +9,7 @@ use std::{
 use bytes_1::Bytes;
 use graphql_http_proto::{
   App, ClassConfig, Handler, LateHeaders, Principal, RequestContext, ResponseHeaderError,
-  ResponseHeaders, SchemaClass, SchemaSet, Ticket, UploadId, WriteLeaf,
+  ResponseHeaders, SchemaClass, SchemaSet, Ticket, UploadId,
 };
 use morandi_proto::{
   ArgumentSourceRef, FieldRequest, Leaf, Owned, SourceField,
@@ -239,9 +239,7 @@ impl Space for TestSpace {
   fn coerce_leaf(&mut self, value: TestValue, _: Leaf<'_>) -> Option<TestValue> {
     Some(value)
   }
-}
 
-impl WriteLeaf for TestSpace {
   fn write_leaf<W: fmt::Write>(&self, value: &TestValue, json: &mut Json<W>) -> Result<(), Error> {
     match value {
       TestValue::Null => json.null(),

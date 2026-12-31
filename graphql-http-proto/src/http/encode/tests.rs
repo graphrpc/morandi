@@ -32,6 +32,19 @@ fn a_result_may_be_as_long_as_the_limit() {
   assert_eq!(scratch.take(), b"c");
 }
 
+/// Whoever writes a leaf may take no notice that a piece of it was refused, and go on.
+#[test]
+fn a_result_that_misses_a_piece_is_too_large() {
+  let mut scratch = scratch(5);
+  let written = scratch.fill(|out| {
+    let _ = out.write_str("ababab");
+    out.write_str("ab")?;
+    Ok(())
+  });
+  assert_eq!(written, Written::TooLarge);
+  assert!(scratch.octets.is_empty());
+}
+
 #[test]
 fn a_result_without_a_json_form_is_not_too_large() {
   let mut scratch = scratch(5);

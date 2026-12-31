@@ -8,7 +8,7 @@
 //!
 //! # Under Miri
 //!
-//! All four tests here carry `#[cfg_attr(miri, ignore)]`, for their kind: each asserts a property
+//! Four tests here carry `#[cfg_attr(miri, ignore)]`, for their kind: each asserts a property
 //! of the hash's output — distinct values, bucket spread, a probe ceiling, lengths kept apart — and
 //! [`hash_bytes`] is plain arithmetic in a crate that forbids `unsafe`, so the question Miri
 //! answers has nothing here to find. `hash_bytes` itself stays interpreted: every schema the
@@ -26,7 +26,7 @@
 
 use std::{string::String, vec, vec::Vec};
 
-use super::{NameIndex, bucket, hash_bytes, is_name};
+use super::{NameIndex, bucket, hash_bytes, is_name, tail_word};
 
 /// The alphabets a generated alias is actually spelled in.
 const RADICES: [&[u8]; 4] = [
@@ -286,5 +286,18 @@ fn the_tail_length_is_part_of_the_key() {
       "{len} and {} `a`s hash alike",
       len + 1
     );
+  }
+}
+
+/// The word that ends a name is its last bytes as they stand, the first of them lowest, and zeros
+/// above, whichever of the two ways reads them.
+#[test]
+fn the_tail_is_a_word_of_its_bytes() {
+  let name = b"\x81bcdef\xff";
+  for len in 0..=name.len() {
+    let tail = &name[..len];
+    let mut word = [0; 8];
+    word[..len].copy_from_slice(tail);
+    assert_eq!(tail_word(tail), u64::from_le_bytes(word), "{len} bytes");
   }
 }

@@ -4,14 +4,15 @@ use std::task::{Context, Poll, Waker};
 
 use super::shop::{Running, asked, open};
 
-/// Every field here is answered at once, and there are more of them than one poll answers.
+/// Every function here answers at once, and there are more of them to be asked than one poll asks.
 #[test]
 fn a_large_answer_lets_others_run() {
   let (_, program) = open();
   let ids = vec![r#""a""#; 3_000].join(",");
-  let query = format!("{{ products(ids: [{ids}]) {{ id price {{ cents }} }} }}");
+  let pictures = "a: picture(size: 1) b: picture(size: 2) c: picture(size: 3)";
+  let query = format!("{{ products(ids: [{ids}]) {{ price {{ cents }} {pictures} }} }}");
   let mut running = Running::new(asked(&program, &query));
-  // Its one call and 9,000 fields: 4,096 in each of two polls, and what is left in the third.
+  // Its one call and 9,000 pictures: 4,096 in each of two polls, and what is left in the third.
   let mut polls = 0;
   let response = loop {
     polls += 1;
@@ -22,7 +23,7 @@ fn a_large_answer_lets_others_run() {
   };
   assert_eq!(polls, 3);
   assert!(!response.has_errors());
-  assert_eq!(response.as_str().matches("250").count(), 3_000);
+  assert_eq!(response.as_str().matches(r#""c":"/a/3""#).count(), 3_000);
 }
 
 /// It is never ready again, and runs nothing twice.

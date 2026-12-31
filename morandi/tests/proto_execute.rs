@@ -381,6 +381,7 @@ fn render(node: &Node<'_, J>) -> String {
     Node::Leaf(_) => "<unserialised>".to_owned(),
     Node::TypeName(name) | Node::Str(name) | Node::Enum(name) => format!("\"{name}\""),
     Node::Bool(flag) => flag.to_string(),
+    Node::Written(_) | Node::Siblings(_) => panic!("this driver is lent every field"),
     Node::List(children) => {
       let mut out = String::from("[");
       for (index, (_, child)) in children.clone().enumerate() {

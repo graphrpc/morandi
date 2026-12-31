@@ -5,7 +5,7 @@ use ::fulmar::proto::h1::{Connection, General, Item, Server};
 use morandi_proto::json::{DEFAULT_MAX_DEPTH, read};
 
 use super::{SchemaClass, Ticket};
-use crate::{Action, App, AuthInput, InitPayload, Principal, RequestHead, WriteLeaf};
+use crate::{Action, App, AuthInput, InitPayload, Principal, RequestHead};
 
 fn assert_copy_send_sync<T: Copy + Clone + Send + Sync>() {}
 fn assert_ticket_traits<T: Copy + Clone + PartialEq + Eq + Debug + Send + Sync>() {}
@@ -74,9 +74,7 @@ impl morandi_proto::session::Space for TestSpace {
   fn coerce_leaf(&mut self, _: Self::Value, _: morandi_proto::Leaf<'_>) -> Option<Self::Value> {
     Some(())
   }
-}
 
-impl WriteLeaf for TestSpace {
   fn write_leaf<W: core::fmt::Write>(
     &self,
     _: &Self::Value,

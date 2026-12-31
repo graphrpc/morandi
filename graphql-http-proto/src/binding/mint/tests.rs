@@ -31,7 +31,7 @@ use super::{
 };
 use crate::{
   Action, App, AuthInput, Challenge, Denial, DropReason, Event, ExchangeId, Handler, Instant, Now,
-  PartId, Principal, RequestHead, UploadId, UploadTable, WriteLeaf,
+  PartId, Principal, RequestHead, UploadId, UploadTable,
   request::{Decoded, VariablesAt},
   response_headers::Slot,
 };
@@ -130,9 +130,7 @@ impl Space for TestSpace {
   fn coerce_leaf(&mut self, value: Val, _: Leaf<'_>) -> Option<Val> {
     Some(value)
   }
-}
 
-impl WriteLeaf for TestSpace {
   fn write_leaf<W: core::fmt::Write>(
     &self,
     value: &Val,

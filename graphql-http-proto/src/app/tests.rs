@@ -8,7 +8,7 @@ use morandi_proto::{
   session::Space,
 };
 
-use super::{App, Challenge, Denial, InvalidChallenge, Principal, WriteLeaf};
+use super::{App, Challenge, Denial, InvalidChallenge, Principal};
 use crate::SchemaClass;
 
 #[test]
@@ -143,9 +143,7 @@ impl Space for MockSpace {
   fn coerce_leaf(&mut self, value: Self::Value, _: Leaf<'_>) -> Option<Self::Value> {
     Some(value)
   }
-}
 
-impl WriteLeaf for MockSpace {
   fn write_leaf<W: fmt::Write>(
     &self,
     value: &Self::Value,

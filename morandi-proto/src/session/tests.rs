@@ -1,7 +1,7 @@
 //! Unit tests for `morandi_proto::session`: opening operations, admission order, reservation
 //! cleanup, `OpSpace`, and round-robin execution.
 
-use core::num::NonZeroU32;
+use core::{fmt, num::NonZeroU32};
 use std::{
   boxed::Box,
   collections::{BTreeMap, VecDeque},
@@ -143,6 +143,10 @@ impl Space for TestSpace {
   fn coerce_leaf(&mut self, value: Val, _: Leaf<'_>) -> Option<Val> {
     self.value_calls += 1;
     Some(value)
+  }
+
+  fn write_leaf<W: fmt::Write>(&self, _: &Val, _: &mut Json<W>) -> Result<(), JsonError> {
+    unreachable!("these tests read their responses as values")
   }
 }
 
@@ -2489,6 +2493,13 @@ fn failed_output_lends_space_for_handle_backed_extensions() {
     fn coerce_leaf(&mut self, value: Handle, _: Leaf<'_>) -> Option<Handle> {
       Some(value)
     }
+    fn write_leaf<W: fmt::Write>(
+      &self,
+      value: &Handle,
+      json: &mut Json<W>,
+    ) -> Result<(), JsonError> {
+      json.string(&self.strings[value.0])
+    }
   }
 
   let schema = build_schema("type Query { ok: String } type Subscription { ticks: String }");
@@ -3226,6 +3237,13 @@ fn delivered_outputs_release_values_and_extensions_immediately() {
     fn coerce_leaf(&mut self, value: LeaseVal, _: Leaf<'_>) -> Option<LeaseVal> {
       Some(value)
     }
+    fn write_leaf<W: fmt::Write>(
+      &self,
+      value: &LeaseVal,
+      json: &mut Json<W>,
+    ) -> Result<(), JsonError> {
+      write_lease_val(value, json)
+    }
   }
 
   fn write_lease_val<W: core::fmt::Write>(
@@ -3650,6 +3668,13 @@ fn pending_source_open_and_terminal_states_release_leases_immediately() {
     }
     fn coerce_leaf(&mut self, value: VarLeaseVal, _: Leaf<'_>) -> Option<VarLeaseVal> {
       Some(value)
+    }
+    fn write_leaf<W: fmt::Write>(
+      &self,
+      value: &VarLeaseVal,
+      json: &mut Json<W>,
+    ) -> Result<(), JsonError> {
+      write_var_lease_val(value, json)
     }
   }
 
@@ -5056,6 +5081,9 @@ fn cancel_after_poll_resolve_unwind_emits_ended_and_frees_slot_and_key() {
     }
     fn coerce_leaf(&mut self, value: DropVal, _: Leaf<'_>) -> Option<DropVal> {
       Some(value)
+    }
+    fn write_leaf<W: fmt::Write>(&self, _: &DropVal, _: &mut Json<W>) -> Result<(), JsonError> {
+      unreachable!("no field of this operation is answered")
     }
   }
 

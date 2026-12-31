@@ -19,7 +19,7 @@ use super::{
   Action, AuthInput, Body, DownloadError, DownloadMethod, EndReason, InitPayload, Representation,
   SpoolError, UploadContentType, UploadError,
 };
-use crate::{App, ExchangeId, PartId, Principal, RequestHead, SchemaClass, UploadId, WriteLeaf};
+use crate::{App, ExchangeId, PartId, Principal, RequestHead, SchemaClass, UploadId};
 
 struct TestApp;
 
@@ -77,9 +77,7 @@ impl Space for TestSpace {
   fn coerce_leaf(&mut self, _: Self::Value, _: Leaf<'_>) -> Option<Self::Value> {
     Some(())
   }
-}
 
-impl WriteLeaf for TestSpace {
   fn write_leaf<W: fmt::Write>(
     &self,
     _: &Self::Value,

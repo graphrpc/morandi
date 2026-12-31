@@ -752,7 +752,7 @@ fn a_second_operation_charges_what_the_first_did() {
     "the fixture has to cost something: {first:?}"
   );
   assert!(
-    first.slots > 0,
+    first.positions > 0,
     "no position was created, so the slots row cannot tell two operations apart: {first:?}"
   );
   assert!(
@@ -2481,6 +2481,7 @@ fn a_withheld_top_level_field_is_in_the_tree_and_reads_as_null() {
     &state.slots,
     state.interner.names(),
     state.interner.spans(),
+    state.text.as_str(),
     ROOT,
   ) else {
     panic!("the root is an object")
@@ -4685,7 +4686,7 @@ fn a_field_error_in_an_event_does_not_end_the_response_stream() {
     "an execution error is carried by the event, not by the stream"
   );
   let clean = drive_event(&mut executor, &mut space);
-  assert!(clean.slots > 0, "and the next event executes normally");
+  assert!(clean.positions > 0, "and the next event executes normally");
 }
 
 /// Reporting the source stream releases everything draft §6.2.3.1 was holding.
@@ -5005,10 +5006,19 @@ fn no_buffer_a_subscription_retains_grows_with_the_stream() {
   let held = executor.retained();
   let ceiling = |bound: u64| -> u64 { 2 * bound.max(4) };
   for (what, capacity, bound) in [
-    // `push_child` and `place`, which make every position, past a check of the position ceiling.
+    // `append` and `place`, which make every slot, for positions that were counted against the
+    // position ceiling.
     ("slots", held.slots, u64::from(SLOTS)),
     // Detached error path nodes kept across rollbacks, charged against the same ceiling.
     ("detached_slots", held.detached_slots, u64::from(SLOTS)),
+    // `Text::grow`, and `begin`, which counts a position for each of them. This driver is lent
+    // everything; `execute::text::tests` has one that is not.
+    (
+      "text",
+      held.text,
+      u64::from(limits.max_written_bytes().get()),
+    ),
+    ("unfinished", held.unfinished, u64::from(SLOTS)),
     // `collect_site`, which asks for the position of the object it collects for before each site,
     // so there are no more sites than positions.
     ("plan.sites", held.plan.sites, u64::from(SLOTS)),
