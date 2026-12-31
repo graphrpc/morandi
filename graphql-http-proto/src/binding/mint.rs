@@ -258,6 +258,17 @@ impl<P> Authorized<P> {
     self.expires = Some(expiry);
     self
   }
+
+  /// The same answer, whose principal is what `map` makes of this one's. The credential ends when it
+  /// did. It is for a layer between an application and the machine that carries something beside the
+  /// principal.
+  pub fn map_principal<Q>(self, map: impl FnOnce(P) -> Q) -> Authorized<Q> {
+    let Self { principal, expires } = self;
+    Authorized {
+      principal: map(principal),
+      expires,
+    }
+  }
 }
 
 /// Prints no principal, which is the application's to print.

@@ -6,6 +6,7 @@ use std::{
   boxed::Box,
   collections::{BTreeMap, HashMap},
   error::Error,
+  sync::Arc,
   vec::Vec,
 };
 
@@ -15,7 +16,7 @@ use morandi_proto::{
   session::{FieldCx, FieldError, Resolution, Resolve, ResolveToken, SourceCx, Space},
 };
 
-use super::{Parts, Program, value::Datum, written::arguments};
+use super::{Lends, Parts, Program, value::Datum, written::arguments};
 use crate::{
   Boxed, Cx, Failure, Fields, Held, Holds, Kind, Object, Resolver, Utf8Bytes, Value, Want,
   caught::{caught, dropped},
@@ -41,6 +42,8 @@ pub struct Rounds<R: Resolver, K: Kind> {
   program: Program<R, K>,
   /// The context that the caller gave. No resolver is lent it.
   given: Held<R::Context, K>,
+  /// What the transport has beside the calls.
+  parts: Lends,
   /// The context of the view of the data that what is lent now belongs to.
   view: Option<Held<R::Context, K>>,
   positions: Positions<K>,
@@ -123,11 +126,14 @@ struct Gathered<R: Resolver, K: Kind> {
 }
 
 impl<R: Resolver, K: Kind> Rounds<R, K> {
-  /// Nothing is asked yet.
-  pub fn new(program: Program<R, K>, given: Held<R::Context, K>) -> Self {
+  /// Nothing is asked yet. `parts` is what the transport has beside the calls, or `None` where it has
+  /// nothing.
+  pub fn new(program: Program<R, K>, given: Held<R::Context, K>, parts: Option<Lends>) -> Self {
+    let parts = parts.unwrap_or_else(|| program.parts().everything.clone());
     Self {
       program,
       given,
+      parts,
       view: None,
       positions: Positions::default(),
       gathered: Vec::new(),
@@ -243,7 +249,12 @@ impl<R: Resolver, K: Kind> Rounds<R, K> {
         continue;
       }
       let program = self.program.parts();
-      let call = program.call(level.context, level.parents, level.written);
+      let call = program.call(
+        level.context,
+        Arc::clone(&self.parts),
+        level.parents,
+        level.written,
+      );
       let Some(future) = program.table.rows.call(level.row, call) else {
         continue;
       };
@@ -339,7 +350,7 @@ impl<R: Resolver, K: Holds<R::Context>> Rounds<R, K> {
     match rows.asked(row) {
       // What most fields are: read off their parent, and nothing is remembered of them.
       Some(Asked::AtOnce) => {
-        let cx = Cx::new(view.get(), &Everything, Want::new(&Everything));
+        let cx = Cx::new(view.get(), &*self.parts, Want::new(&Everything));
         let (resolver, none) = (program.resolver.get(), &program.none);
         let answer = rows.read(row, resolver, parent, none, &mut Read::Not, cx);
         answer.map(Some)
@@ -348,7 +359,7 @@ impl<R: Resolver, K: Holds<R::Context>> Rounds<R, K> {
         let position = self.positions.of(program, cx.variables(), field)?;
         let written = position.written.as_ref().map_err(Failure::clone)?;
         let read = &mut position.read.0;
-        let cx = Cx::new(view.get(), &Everything, Want::new(&Everything));
+        let cx = Cx::new(view.get(), &*self.parts, Want::new(&Everything));
         let answer = rows.read(row, program.resolver.get(), parent, written, read, cx);
         answer.map(Some)
       }
@@ -404,7 +415,7 @@ impl<R: Resolver, K: Holds<R::Context>> Rounds<R, K> {
       written => arguments(&program.table.schema, written, variables)?,
     };
     let context = Held::new(program.resolver.get().begin(self.given.get()));
-    let call = program.call(context, Vec::new(), written);
+    let call = program.call(context, Arc::clone(&self.parts), Vec::new(), written);
     let rows = &program.table.rows;
     // `Answers::check` has seen to it that a source answers the field.
     rows.open(row, call).ok_or_else(Failure::unknown)

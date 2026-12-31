@@ -1,15 +1,20 @@
 //! A document that a program has checked, and that is asked again and again.
 
-use core::{error::Error, fmt, ops::ControlFlow};
-use std::sync::Arc;
+use core::{
+  error::Error,
+  fmt::{self, Write as _},
+  ops::ControlFlow,
+};
+use std::{string::String, sync::Arc};
 
-use morandi_proto::RequestErrors;
+use morandi_proto::{RequestErrors, json::Lines};
 use morandi_compiler::{
   graphql::{Diagnostic, Scratch, Sink, validate_executable},
-  schema::Schema,
+  schema::{Schema, diagnostic::Diagnose},
 };
 use morandi_parser::{
   graphql::{Syntactic, ast::ExecutableDocument},
+  layer::Report,
   lexer::tokora::utils::IntoComponents as _,
 };
 
@@ -112,6 +117,87 @@ impl<R: Resolver, K: Kind> Program<R, K> {
     Ok(Document::new(self.clone(), document, text))
   }
 }
+
+/// The schema that `text` states, in GraphQL's language for schemas: what [`Answers::check`] compares
+/// answers with. A build writes such a text beside the types of a schema.
+///
+/// [`Answers::check`]: crate::Answers::check
+///
+/// ```
+/// use morandi_resolver::graphql::schema;
+///
+/// let shop = schema("type Query { name: String! }").unwrap();
+/// assert!(shop.root(morandi_compiler::schema::RootOperation::Query).is_some());
+///
+/// let wrong = schema("type Query { name: Text! }").unwrap_err();
+/// assert!(wrong.to_string().starts_with("1:"), "{wrong}");
+/// ```
+///
+/// # Errors
+///
+/// [`SchemaError`]: it does not parse, or it is no schema.
+pub fn schema(text: &str) -> Result<Arc<Schema>, SchemaError> {
+  let mut errors = Found {
+    lines: Lines::of(text),
+    errors: String::new(),
+  };
+  let Ok(parsed) = Syntactic::new().type_system_document(text, &mut errors) else {
+    return Err(SchemaError(errors.errors));
+  };
+  match Schema::build(parsed.document()) {
+    Ok(schema) => Ok(Arc::new(schema)),
+    Err(refused) => {
+      for error in refused.errors() {
+        errors.add(error.span().start(), error);
+      }
+      Err(SchemaError(errors.errors))
+    }
+  }
+}
+
+/// What is wrong with a schema's text: a line for each error, which begins with its line and column.
+struct Found<'t> {
+  lines: Lines<'t>,
+  errors: String,
+}
+
+impl Found<'_> {
+  fn add(&mut self, at: usize, error: &(impl fmt::Display + ?Sized)) {
+    if !self.errors.is_empty() {
+      self.errors.push('\n');
+    }
+    if let Some((line, column)) = self.lines.at(at) {
+      let _ = write!(self.errors, "{line}:{column}: ");
+    }
+    let _ = write!(self.errors, "{error}");
+  }
+}
+
+impl<E: Diagnose + ?Sized> Report<E> for Found<'_> {
+  fn error(&mut self, error: &E) -> ControlFlow<()> {
+    let at = error.primary().span().map_or(0, |span| span.start());
+    self.add(at, error);
+    ControlFlow::Continue(())
+  }
+}
+
+/// Why a text is no schema: all that the parser or the check of it has found.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SchemaError(String);
+
+impl fmt::Display for SchemaError {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_str(&self.0)
+  }
+}
+
+impl fmt::Debug for SchemaError {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_str(&self.0)
+  }
+}
+
+impl Error for SchemaError {}
 
 /// The request errors that a validator finds, which read as text beside a schema alone.
 struct Violations<'l, V> {

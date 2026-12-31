@@ -64,11 +64,11 @@ use morandi_compiler::schema::RootOperation;
 
 use crate::{
   Answers, Fields, Held, Holds, Kind, Mismatches, Object, Resolver, Root, Shared,
-  resolver::Everything,
+  resolver::{Everything, Parts as Transport},
   table::{Call, Table as Rows, check::Served},
 };
 
-pub use document::{Document, PrepareError};
+pub use document::{Document, PrepareError, SchemaError, schema};
 pub use morandi_proto::{Limits, cost::CostPolicy, json};
 pub use operation::{Operation, Response, Responses};
 pub use morandi_compiler::{graphql::Budget, schema::Schema};
@@ -175,6 +175,8 @@ struct Parts<R: Resolver, K: Kind> {
   budget: Budget,
   limits: Limits,
   cost: Arc<PreparedCost>,
+  /// How many operations a WebSocket runs at once, where the program says so.
+  per_socket: Option<NonZeroU32>,
   /// The rows of the fields that a mutation begins with.
   writes: Range<u32>,
   /// What stands for the object of a root.
@@ -195,6 +197,7 @@ impl<R: Resolver, K: Holds<R> + Holds<Root>> Program<R, K> {
       budget: Budget::default(),
       limits: Limits::new().with_max_in_flight(LEVEL),
       cost: Arc::new(cost),
+      per_socket: None,
       writes,
       root: Object::named(Held::new(Root), "the root"),
       none: Fields::from_iter([]),
@@ -208,6 +211,7 @@ impl<R: Resolver, K: Kind> Parts<R, K> {
   fn call(
     &self,
     context: Held<R::Context, K>,
+    parts: Lends,
     parents: Vec<Object<K>>,
     written: Fields<K>,
   ) -> Call<R, K> {
@@ -217,10 +221,13 @@ impl<R: Resolver, K: Kind> Parts<R, K> {
       parents,
       written,
       want: self.everything.clone(),
-      parts: self.everything.clone(),
+      parts,
     }
   }
 }
+
+/// What a transport has beside the calls of one operation.
+type Lends = Arc<dyn Transport + Send + Sync>;
 
 /// How many parents a call has at most, where a program says nothing.
 const LEVEL: NonZeroU32 = NonZeroU32::MIN.saturating_add(4_095);
@@ -259,6 +266,13 @@ impl<R: Resolver, K: Kind> Program<R, K> {
     self.changed(|parts| parts.cost = Arc::new(cost))
   }
 
+  /// The same with at most `max` operations at once on one WebSocket, where a server serves it. Without
+  /// this it is the server's own number, 32. An operation in process is on none.
+  #[must_use]
+  pub fn with_subscriptions_per_socket(self, max: NonZeroU32) -> Self {
+    self.changed(|parts| parts.per_socket = Some(max))
+  }
+
   /// The schema that its table agrees with.
   pub fn schema(&self) -> &Arc<Schema> {
     &self.0.table.schema
@@ -289,6 +303,7 @@ impl<R: Resolver, K: Kind> Clone for Parts<R, K> {
       budget: self.budget,
       limits: self.limits,
       cost: Arc::clone(&self.cost),
+      per_socket: self.per_socket,
       writes: self.writes.clone(),
       root: self.root.clone(),
       none: self.none.clone(),

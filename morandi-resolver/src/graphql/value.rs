@@ -1,11 +1,11 @@
 //! The values of an operation: what a resolver answered, and what a client wrote.
 
 use core::fmt;
-use std::{format, vec::Vec};
+use std::{boxed::Box, format, vec::Vec};
 
 use morandi_proto::{
   EnumLeaf, Leaf,
-  coerce::{Build, Input, Literal, Refusal},
+  coerce::{Build, Input, InputKind, Literal, Refusal},
   json::{self, Json},
   session,
 };
@@ -48,7 +48,11 @@ pub struct Space<R: Resolver, K: Kind> {
   resolver: Held<R, K>,
   /// The context that the caller gave, for a report.
   context: Held<R::Context, K>,
+  files: Option<Files<K>>,
 }
+
+/// The files of a request, each by the number that stands for it in the variables.
+pub type Files<K> = Box<dyn Fn(u32) -> Option<Written<K>> + Send + Sync>;
 
 impl<R: Resolver, K: Kind> Space<R, K> {
   /// That of one operation of `program`, which `context` asks.
@@ -66,7 +70,14 @@ impl<R: Resolver, K: Kind> Space<R, K> {
       table,
       resolver,
       context,
+      files: None,
     }
+  }
+
+  /// The same for a request that brought `files`.
+  pub fn with_files(mut self, files: Files<K>) -> Self {
+    self.files = Some(files);
+    self
   }
 
   /// Refuses what a client wrote for the scalar `name` of the schema's own, where something that
@@ -92,7 +103,15 @@ impl<R: Resolver, K: Kind> Build for Space<R, K> {
   writes!();
 
   fn custom_scalar(&mut self, name: &str, input: &impl Input) -> Result<Datum<K>, Refusal> {
-    self.accepted(name, written::of_input(input)?)
+    // What a transport puts in the place of a file, and only as the whole of a scalar. A client writes
+    // JSON, and cannot.
+    let written = match (input.kind(), &self.files) {
+      (InputKind::Opaque(number), Some(files)) => {
+        files(number).ok_or_else(|| Refusal::new("there is no file here"))?
+      }
+      _ => written::of_input(input)?,
+    };
+    self.accepted(name, written)
   }
 
   fn custom_scalar_literal(

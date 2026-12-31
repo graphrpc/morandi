@@ -174,6 +174,7 @@ impl<A: App> Connection<A> {
           run: Running { op, kind, source },
         };
         let is_stream = matches!(exchange.asks.media(), Media::EventStream(_));
+        self.let_form_in();
         if self.answer_precondition(EndReason::Closed) {
           return;
         }

@@ -2790,6 +2790,7 @@ impl ErrorSink {
     self.list.push(error);
   }
 
+  #[allow(clippy::too_many_arguments)]
   fn push_related_coord(
     &mut self,
     interner: &Interner,

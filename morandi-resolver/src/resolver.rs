@@ -45,6 +45,12 @@ mod tests;
 /// let visitor = std::sync::Arc::new(Visitor { name: "Ada".into() });
 /// assert_eq!(Shop.greeting(Cx::of(&visitor)).unwrap(), "hello Ada");
 /// ```
+///
+/// # Panics
+///
+/// One in a resolver is caught, and costs its answer alone. A destructor of the application's, its
+/// [`Context`](Self::Context)'s among them, must not panic: the process may end then, as anywhere in Rust
+/// where a destructor panics while another panic unwinds.
 pub trait Resolver: 'static {
   /// Who asks, and whatever else the resolvers of one view of the data share, as a snapshot of the
   /// database is.
@@ -178,7 +184,7 @@ impl<R: Resolver + ?Sized, W> fmt::Debug for Cx<'_, R, W> {
 ///
 /// It is `Sync` in every kind of program. A [`Cx`] is one type for all of them, and in a shared one
 /// it goes with a future from thread to thread.
-pub(crate) trait Parts: Sync {
+pub trait Parts: Sync {
   /// Fills `part` if there is one. It is an `Option<P>`, for the type `P` that a resolver asks for.
   fn part(&self, part: &mut dyn Any);
 }

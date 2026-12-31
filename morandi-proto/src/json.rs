@@ -195,6 +195,8 @@ use morandi_lexer::string_value_pieces_from_str;
 pub use reader::{
   DEFAULT_MAX_DEPTH, Elements, Members, Number, ReadError, ReadErrorKind, Tape, Value, read,
 };
+#[doc(hidden)]
+pub use response::Lines;
 pub use response::{write_request_error_result_with, write_response_with};
 
 mod reader;

@@ -81,6 +81,10 @@ pub enum DropReason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Event {
+  /// The connection reads nothing more until its driver has memory for it, as
+  /// [`Connection::waits_for_memory`](crate::Connection::waits_for_memory) says. Once as each wait
+  /// begins. Where it is a WebSocket's and lasts too long, [`LimitHit`](Self::LimitHit) follows.
+  WaitsForMemory,
   /// An HTTP exchange finished with HTTP status code `status`.
   ///
   /// For an event stream that is when it ends, by its last event or early. An exchange that is cut

@@ -115,6 +115,9 @@ impl<A: App> Connection<A> {
     if waits != self.keeps.waits {
       // The clocks that accuse the client stop here, or start anew.
       self.turn(now, |connection| connection.keeps.waits = waits);
+      if waits {
+        self.events.push_back(Event::WaitsForMemory);
+      }
     }
     self.settle_input(lent);
   }
@@ -174,6 +177,19 @@ impl<A: App> Connection<A> {
     Some((begun, octets.saturating_add(self.input.len())))
   }
 
+  /// Gives its leave to a request whose operation begins to run, if it is a form: that is not cut short
+  /// for want of the rest. It is good for the rest also where that is dropped, since the operation can
+  /// answer before any of it came, and before a pass has ended.
+  pub(crate) fn let_form_in(&mut self) {
+    let is_form = self
+      .phase
+      .exchange()
+      .is_some_and(|exchange| exchange.form().is_some());
+    if let Some(http) = self.phase.http().filter(|_| is_form) {
+      self.keeps.allowed = Some(Begun::Request(http.heads()));
+    }
+  }
+
   /// Asks `memory` for what the connection holds now. An error is the need that was refused.
   ///
   /// The leave is one request's or one message's, from its first octet to its last. What stands
@@ -205,11 +221,8 @@ impl<A: App> Connection<A> {
       .saturating_add(octets)
       .saturating_sub(self.input.len())
       .saturating_add(room);
-    // An operation that runs is not cut short for the rest of its form.
-    let is_of_a_form =
-      exchange.is_some_and(|exchange| exchange.has_more_to_come() && exchange.runs_a_form());
     let is_closing = self.phase.socket().is_some_and(Socket::is_closing);
-    let goes_on = self.keeps.allowed == Some(begun) || is_of_a_form || is_closing;
+    let goes_on = self.keeps.allowed == Some(begun) || is_closing;
     if !goes_on {
       // What the one before had goes back first, to whoever waits for it.
       let _ = memory.keep(settled, Need::GoOn);

@@ -200,11 +200,7 @@ fn is_safe_rustdoc(src: &str) -> bool {
         link_type,
         dest_url,
         ..
-      }) => {
-        if !is_safe_link(link_type, &dest_url) {
-          return false;
-        }
-      }
+      }) if !is_safe_link(link_type, &dest_url) => return false,
       _ => {}
     }
   }

@@ -818,6 +818,24 @@ pub(super) struct Locations<'d> {
   checkpoints: Vec<Checkpoint>,
 }
 
+/// The lines and columns of a text, for whoever tells of an error in one outside of a response.
+#[doc(hidden)]
+pub struct Lines<'d>(Locations<'d>);
+
+impl<'d> Lines<'d> {
+  /// Reads none of `text` yet.
+  pub const fn of(text: &'d str) -> Self {
+    Self(Locations::new(text))
+  }
+
+  /// The line and the column of a byte offset, each from 1, as a response states them, or `None` where
+  /// there is no memory for them.
+  pub fn at(&mut self, offset: usize) -> Option<(i64, i64)> {
+    let LineColumn { line, column } = self.0.resolve(offset).ok()?;
+    Some((line, column))
+  }
+}
+
 impl<'d> Locations<'d> {
   /// Prepares to resolve positions against `document`, reading none of it.
   pub(super) const fn new(document: &'d str) -> Self {

@@ -199,7 +199,7 @@ impl<R: Resolver, K: Holds<R::Context>> Operation<R, K> {
     })?;
     Ok(Running {
       session,
-      rounds: Rounds::new(checked.program.clone(), self.context.clone()),
+      rounds: Rounds::new(checked.program.clone(), self.context.clone(), None),
       out: FuturesUnordered::new(),
       source: Feed(Source::None),
       op,
