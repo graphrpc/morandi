@@ -171,8 +171,10 @@ pub fn type_system_definition_or_extension<'inp, C: GraphqlxContext<'inp>>(
 /// definition or an extension — told by its first token. Descriptions can only precede modules and
 /// definitions, never `use` items or extensions.
 ///
-/// The same entry is a module's item, so a module's body is a run of these. `use` items and
-/// modules are GraphQLx extensions. See the
+/// The same entry is a module's item, so a module's body is a run of these.
+/// [`PackageItem::graphqlx`] parses a package's item (operations and fragments included); callers
+/// that want type-system items alone call this function. `use` items and modules are GraphQLx
+/// extensions. See the
 /// [GraphQL Type System Definition specification](https://spec.graphql.org/draft/#TypeSystemDefinition)
 /// and [Type System Extension specification](https://spec.graphql.org/draft/#TypeSystemExtension).
 pub fn type_system_item<'inp, C: GraphqlxContext<'inp>>(
@@ -252,6 +254,10 @@ fn item_at<'inp, C: GraphqlxContext<'inp>>(
 
 /// Parses a nonempty GraphQLx type-system document.
 ///
+/// [`PackageDocument`] (and its alias [`TypeSystemDocument`]) parses a whole package's document,
+/// operations and fragments included, through `graphqlx`. Callers that want the type system alone
+/// call this function.
+///
 /// `use` items, inline modules, generic headers, rooted paths, and `where`
 /// clauses are GraphQLx extensions.
 ///
@@ -315,21 +321,28 @@ graphqlx_api! {
   /// and [Type System Extension specification](https://spec.graphql.org/draft/#TypeSystemExtension).
   S in A, TypeSystemDefinitionOrExtension<S, SimpleSpan, A>, type_system_definition_or_extension;
 
-  /// Parses a nonempty GraphQLx type-system document.
+  /// Parses a nonempty GraphQLx package document: the type system, and operations and fragments
+  /// beside it, in its modules too.
+  ///
+  /// [`TypeSystemDocument`] is a type alias for [`PackageDocument`], so its `graphqlx` method reads
+  /// the whole package as well. Callers that want the type system alone call
+  /// [`type_system_document`].
   ///
   /// `use` items, inline modules, generic headers, rooted paths, and `where`
   /// clauses are GraphQLx extensions.
   ///
   /// See the [GraphQL Document specification](https://spec.graphql.org/draft/#Document).
-  S in A, TypeSystemDocument<S, SimpleSpan, A>, type_system_document;
+  S in A, PackageDocument<S, SimpleSpan, A>, package_document;
 
-  /// Parses one GraphQLx type-system document entry: a `use` item, an inline module, a type-system
-  /// definition or an extension.
+  /// Parses one GraphQLx package item: a `use` item, an inline module, a constant, a type-system
+  /// definition or extension, or a keyworded operation or fragment.
+  ///
+  /// Callers that want type-system items alone call [`type_system_item`].
   ///
   /// `use` items and inline modules are GraphQLx extensions.
   ///
   /// See the [GraphQL Document specification](https://spec.graphql.org/draft/#Document).
-  S in A, PackageItem<S, SimpleSpan, A>, type_system_item;
+  S in A, PackageItem<S, SimpleSpan, A>, package_item;
 
   /// Parses a GraphQLx inline module, `Description? mod Name { ModItem* }`.
   ///

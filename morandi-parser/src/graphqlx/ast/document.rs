@@ -585,6 +585,11 @@ pub type PackageDocument<
 > = crate::executable::Document<PackageItem<S, Span, A, Ty>, Span, Container>;
 
 /// A GraphQLx type-system document: a [`PackageDocument`] with no operation and no fragment in it.
+///
+/// Because this is a type alias for [`PackageDocument`], `TypeSystemDocument::graphqlx` parses a
+/// whole package's document (operations and fragments included). Callers that want the type system
+/// alone call [`type_system_document`](crate::graphqlx::syntactic::type_system_document) (or
+/// [`type_system_item`](crate::graphqlx::syntactic::definition::type_system_item) for one item).
 pub type TypeSystemDocument<
   S,
   Span = SimpleSpan,
