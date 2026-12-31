@@ -11,8 +11,8 @@
 //!   any module could open a second session beside the connection's, with operation ids of its own.
 //!   They are named only in [`BINDING_FILES`], apart from [`EXEMPT`].
 //! - **No answer made up.** `Authorized` has a public constructor and public fields, because the
-//!   application fills it in. The machine writes one out in [`ANSWER_NEW`] alone, and names no
-//!   function of it anywhere.
+//!   application fills it in. The machine writes one out in [`ANSWER_BUILT_BY`] alone, names no
+//!   function of it anywhere, and makes none of another by [`ANSWER_MAP`].
 //! - **None derived.** A `Clone` or a `Default` that is derived builds one too, and no file spells
 //!   how. So no `derive` stands on `Authorized`, nor on `Ops`.
 //! - **One place that redeems an answer.** Only [`REDEEMED_BY`], where the application's answers
@@ -46,6 +46,10 @@
 //! about `Authorized` alone: it builds none, takes none apart, touches neither of its fields,
 //! `principal` and `expires`, on any value, and does not call [`ANSWER_SETTER`]. The session's
 //! types, `authenticated` and `Ops` are the machine's, and their rules stay with its tree.
+//!
+//! In one place, [`ANSWER_MAPPED_BY`], it calls [`ANSWER_MAP`]: a server of a program puts its class
+//! and its share beside the context that the application has answered with. The expiry goes through
+//! the machine's own code there, and that the context does too is a reader's to see.
 //!
 //! None of these names `Authorized`, so the census cannot see them, and a reader of the driver has
 //! to:
@@ -117,6 +121,14 @@ const ANSWER_FIELDS: &[&str] = &["principal", "expires"];
 /// The method that sets the second of them.
 const ANSWER_SETTER: &str = "with_expiry";
 
+/// The method that makes an answer of another.
+const ANSWER_MAP: &str = "map_principal";
+
+/// The one function of the driver that calls it, and the file that it is in: another `Door` can stand
+/// in another.
+const ANSWER_MAPPED_BY: &str = "impl Front for Door::fn authenticate";
+const ANSWER_MAPPED_IN: &str = "resolver.rs";
+
 /// The files that are `binding`, its tests aside. A file that joins it is a change to this list.
 const BINDING_FILES: &[&str] = &["binding/mod.rs", "binding/mint.rs"];
 
@@ -142,13 +154,18 @@ const BUILT_BY: &[&str] = &["impl Connection::fn new", "impl Connection::fn refu
 /// The one function that writes an `Ops` out field by field.
 const OPS_NEW: &str = "impl Ops::fn new";
 
-/// The one function that writes an `Authorized` out field by field. Only the application calls it.
-const ANSWER_NEW: &str = "impl Authorized::fn new";
+/// The two functions that write an `Authorized` out field by field. The application calls the first,
+/// and [`ANSWER_MAPPED_BY`] the second.
+const ANSWER_BUILT_BY: &[&str] = &[
+  "impl Authorized::fn new",
+  "impl Authorized::fn map_principal",
+];
 
 /// What the rules above watch. Each is declared once, under `binding`, or a rule watches nothing.
 const DECLARED: &[&str] = &[
   "struct Authorized",
-  ANSWER_NEW,
+  ANSWER_BUILT_BY[0],
+  ANSWER_BUILT_BY[1],
   "fn authenticated",
   "struct Ops",
   OPS_NEW,
@@ -510,13 +527,24 @@ impl Walk<'_> {
     }
   }
 
-  /// A method is called in the driver that changes an answer, whatever the value is.
+  /// A method is called that changes an answer, whatever the value is. The machine maps none at all.
   fn answer_method(&mut self, rule: &'static str, name: &str, line: usize) {
     if self.tree == Tree::Driver && name == ANSWER_SETTER {
       self.refuse(
         rule,
         line,
         format!("`{name}` is called here, and an answer is the application's to change"),
+      );
+    }
+    let may = self.tree == Tree::Driver
+      && rule != "macro"
+      && self.file == ANSWER_MAPPED_IN
+      && self.owner() == ANSWER_MAPPED_BY;
+    if name == ANSWER_MAP && !may {
+      self.refuse(
+        rule,
+        line,
+        format!("`{name}` is called here, and only `{ANSWER_MAPPED_BY}` of the driver's `{ANSWER_MAPPED_IN}` may"),
       );
     }
   }
@@ -697,11 +725,13 @@ impl<'ast> Visit<'ast> for Walk<'_> {
   fn visit_expr_struct(&mut self, literal: &'ast ExprStruct) {
     let line = literal.path.span().start().line;
     match self.meant(last(&literal.path)).as_deref() {
-      Some("Authorized") if !self.inside || self.owner() != ANSWER_NEW => self.refuse(
-        "answer",
-        line,
-        format!("an `Authorized` is written out here, and only `{ANSWER_NEW}` does that"),
-      ),
+      Some("Authorized") if !self.inside || one_of(ANSWER_BUILT_BY, &self.owner()).is_none() => {
+        self.refuse(
+          "answer",
+          line,
+          format!("an `Authorized` is written out here, and only {ANSWER_BUILT_BY:?} do that"),
+        )
+      }
       Some("Ops") if self.tree == Tree::Machine && (!self.inside || self.owner() != OPS_NEW) => {
         self.refuse(
           "ops",
@@ -858,6 +888,11 @@ const BASE: &[(&str, &str)] = &[
         self.expires = Some(expiry);
         self
       }
+
+      pub fn map_principal<Q>(self, map: impl FnOnce(P) -> Q) -> Authorized<Q> {
+        let Self { principal, expires } = self;
+        Authorized { principal: map(principal), expires }
+      }
     }
 
     pub(crate) fn authenticated<P>(
@@ -958,7 +993,8 @@ macro_rules! mints {
       "use morandi_proto::{Owned, session::{OpRequest, Session}};\n",
       $answer,
       " pub struct Authorized<P> { pub principal: P }\n",
-      "impl<P> Authorized<P> { pub fn new(principal: P) -> Self { Self { principal } } }\n",
+      "impl<P> Authorized<P> { pub fn new(principal: P) -> Self { Self { principal } }\n",
+      "pub fn map_principal<Q>(self, q: Q) -> Authorized<Q> { Authorized { principal: q } } }\n",
       "pub(crate) fn authenticated() {}\n",
       $ops,
       " pub(crate) struct Ops;\n",
@@ -1054,6 +1090,18 @@ const PLANTS: &[Plant] = &[
     file: "http/post.rs",
     text: "fn admits<P>() -> Admits<P> { crate::binding::Authorized::new }",
     rule: "answer",
+  },
+  Plant {
+    what: "an answer made of another, by the machine",
+    file: "http/post.rs",
+    text: "fn swap<P>(a: Authorized<P>, other: P) -> Authorized<P> { a.map_principal(|_| other) }",
+    rule: "answer",
+  },
+  Plant {
+    what: "an answer made of another in a macro, by the machine",
+    file: "http/post.rs",
+    text: "fn swap<P>(a: Authorized<P>, other: P) { dbg!(a.map_principal(|_| other)); }",
+    rule: "macro",
   },
   Plant {
     what: "an answer that is there by default",
@@ -1187,7 +1235,10 @@ const PLANTS: &[Plant] = &[
     file: "binding/mint.rs",
     text: "use morandi_proto::{Owned, session::{OpRequest, Session}};
       pub struct Authorized<P> { pub principal: P }
-      impl<P> Authorized<P> { pub fn new(principal: P) -> Self { Self { principal } } }
+      impl<P> Authorized<P> {
+        pub fn new(principal: P) -> Self { Self { principal } }
+        pub fn map_principal<Q>(self, q: Q) -> Authorized<Q> { Authorized { principal: q } }
+      }
       pub(crate) struct Ops;
       impl Ops { fn new() -> Self { Self } }",
     rule: "declared",
@@ -1272,6 +1323,16 @@ const DRIVER_BASE: &[(&str, &str)] = &[
     "#,
   ),
   (
+    "resolver.rs",
+    r#"
+    impl<R: Site> Front<Served<R>> for Door<R> {
+      fn authenticate(&self, answer: Authorized<R::Context>) -> Authorized<Caller<R::Context>> {
+        answer.map_principal(|context| Caller { context, class: self.class })
+      }
+    }
+    "#,
+  ),
+  (
     "tests/app.rs",
     r#"
     fn admit() -> Authorized<Member> { Authorized::new(Member).with_expiry(LATER) }
@@ -1308,6 +1369,34 @@ const DRIVER_PLANTS: &[Plant] = &[
     what: "an expiry put on an answer in a macro",
     file: "admit.rs",
     text: "fn extend<P>(a: Authorized<P>, e: Expiry) { dbg!(a.with_expiry(e)); }",
+    rule: "macro",
+  },
+  Plant {
+    what: "another principal put into an answer, where nothing may",
+    file: "admit.rs",
+    text: "fn swap<P>(a: Authorized<P>, other: P) -> Authorized<P> { a.map_principal(|_| other) }",
+    rule: "answer",
+  },
+  Plant {
+    what: "another principal put into an answer, beside the place that may",
+    file: "resolver.rs",
+    text: "impl<R> Front<Served<R>> for Door<R> {
+      fn open(&self, a: Authorized<R>, other: R) { hand_on(a.map_principal(|_| other)); }
+    }",
+    rule: "answer",
+  },
+  Plant {
+    what: "another principal put into an answer, by a second type of the name that may",
+    file: "admit.rs",
+    text: "impl<R> Front<Served<R>> for Door<R> {
+      fn authenticate(&self, a: Authorized<R>, other: R) { hand_on(a.map_principal(|_| other)); }
+    }",
+    rule: "answer",
+  },
+  Plant {
+    what: "another principal put into an answer in a macro",
+    file: "admit.rs",
+    text: "fn swap<P>(a: Authorized<P>, other: P) { dbg!(a.map_principal(|_| other)); }",
     rule: "macro",
   },
   Plant {
@@ -1407,7 +1496,7 @@ const DRIVER_PLANTS: &[Plant] = &[
 pub(crate) fn selftest() -> Result<usize, Vec<String>> {
   let mut problems = Vec::new();
   prove(Tree::Machine, BASE, 5, PLANTS, &mut problems);
-  prove(Tree::Driver, DRIVER_BASE, 3, DRIVER_PLANTS, &mut problems);
+  prove(Tree::Driver, DRIVER_BASE, 4, DRIVER_PLANTS, &mut problems);
 
   let uncalled = read(Tree::Machine, &planted(BASE, "connection.rs", None), 4);
   if !uncalled.findings.is_empty() {

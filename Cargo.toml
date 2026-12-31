@@ -16,6 +16,7 @@ members = [
   "morandi-reactor",
   "morandi-resolver",
   "tests/morandi-resolver-shop",
+  "tests/morandi-site-shop",
   "tests/morandi-smoke",
 ]
 

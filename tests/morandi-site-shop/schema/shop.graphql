@@ -1,0 +1,14 @@
+type Query {
+  product(id: ID!): Product
+}
+
+type Mutation {
+  setPicture(product: ID!, file: Upload!): Product!
+}
+
+type Product {
+  id: ID!
+  pictureOctets: Int!
+}
+
+scalar Upload @extern(lang: "rust", type: "morandi_reactor::UploadHandle")

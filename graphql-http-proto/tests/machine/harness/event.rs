@@ -6,6 +6,7 @@ use graphql_http_proto::{self as machine, DropReason, ExchangeId, LimitKind, Sta
 /// it can come to say more.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Event {
+  WaitsForMemory,
   ExchangeDone {
     exchange: ExchangeId,
     status: u16,
@@ -36,6 +37,7 @@ pub enum Event {
 impl From<machine::Event> for Event {
   fn from(event: machine::Event) -> Self {
     match event {
+      machine::Event::WaitsForMemory => Self::WaitsForMemory,
       machine::Event::ExchangeDone {
         exchange, status, ..
       } => Self::ExchangeDone { exchange, status },

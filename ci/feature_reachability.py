@@ -218,6 +218,8 @@ EXEMPT_MEMBERS = {
   "asserts, so there is no edge for a feature to travel",
   "morandi-resolver-shop": "implements the traits that `morandi-codegen` writes for a schema, and asks "
   "them queries (`publish = false`); declares no Cargo feature",
+  "morandi-site-shop": "the shop of `morandi-reactor`'s README, compiled and run (`publish = false`); "
+  "declares no Cargo feature",
   "morandi-smoke": "consumes `morandi` the way a dependent does and is `publish = false`; it is the "
   "far side of this gate, not a member with a surface to forward",
   "source-census": "reads `morandi`'s source as text and links nothing in this workspace",

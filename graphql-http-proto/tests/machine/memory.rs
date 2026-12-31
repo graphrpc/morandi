@@ -198,6 +198,35 @@ fn a_form_that_runs_goes_on() {
   assert_eq!(harness.raised(NO_MEMORY), 0);
 }
 
+/// The operation of a form answers before its file has come, and the rest is dropped. That was let in
+/// with the operation, though nobody was asked before that ran: neither where it answers behind the
+/// pass that began it, nor where it does in the very same one.
+#[test]
+fn a_form_that_is_answered_early_is_let_in() {
+  for (query, answers_later) in [(forms::QUERY, true), ("{ hello }", false)] {
+    let operations = forms::operations(query, r#"{"f":null}"#);
+    let content = forms::body(&operations, forms::MAP, "");
+    let file = forms::part("name=\"0\"; filename=\"a.txt\"", &[], &"x".repeat(9_000));
+    let text = forms::post(&content.replace(forms::END, &(file + forms::END)));
+    let (first, rest) = text.split_at(text.find("xxx").unwrap());
+    let mut harness = with(Purse::new(0));
+    harness.authenticate_at_once(Class::Operator);
+    harness.feed(first.as_bytes());
+    assert_eq!(harness.begun(), 1);
+    if answers_later {
+      harness.answer("upload", TestValue::Text("early".into()));
+    }
+    assert!(harness.take_output().starts_with("HTTP/1.1 200 OK"));
+    for some in rest.as_bytes().chunks(1_000) {
+      harness.feed(some);
+      assert!(!harness.connection_waits());
+    }
+    assert_eq!(harness.purse().refused, []);
+    assert_eq!(harness.purse().out, 0);
+    assert_eq!(harness.take_output(), "");
+  }
+}
+
 /// What was allowed to begin goes on to its end, though none of it was held for a while: its head
 /// came whole, and the pool is full before the first octet of its content.
 #[test]
@@ -388,12 +417,23 @@ fn a_socket_waits_for_memory() {
   assert_eq!(harness.transport(), TransportState::Open);
   assert!(!harness.read_buffer_open());
   harness.feed(rest);
+  harness.tick();
   assert_eq!(harness.ws_frames(), []);
+  let told = |harness: &Harness| {
+    let events = harness.events().iter();
+    events
+      .filter(|event| **event == Event::WaitsForMemory)
+      .count()
+  };
+  assert_eq!(told(&harness), 1, "it is told once, as the wait begins");
   // Room for one buffer lets one in, though a part of its message is held beside that.
   harness.purse().limit = FIRST;
   harness.tick();
   assert_eq!(harness.ws_frames().len(), 1, "the ping has its pong");
   assert_eq!(harness.purse().out, 0);
+  harness.purse().limit = 0;
+  harness.feed(some);
+  assert_eq!(told(&harness), 2);
 }
 
 /// One that was allowed to begin and is refused then has no way to go on.

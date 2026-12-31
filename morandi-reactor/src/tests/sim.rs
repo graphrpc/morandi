@@ -6,7 +6,8 @@
 //! within a bounded time. A connection is polled when it was woken and not before, so a wake that was
 //! lost is a connection that hangs, and the number that shows it is in the message.
 //!
-//! What a client reads is compared with what the same program answers in process, without a server.
+//! What a client reads is compared with what the same program answers in process, without a server. A
+//! file has its weight for an answer.
 
 use core::{fmt, time::Duration};
 use std::{
@@ -106,11 +107,53 @@ fn expected(program: &Program<Grove>, query: &str) -> Vec<String> {
   responses.map(Response::into_string).collect()
 }
 
+/// What one request over HTTP asks.
+#[derive(Debug)]
+enum Ask {
+  Query(String),
+  /// To weigh a file of so many octets.
+  File(usize),
+}
+
+impl Ask {
+  fn request(&self) -> Vec<u8> {
+    let weight = match self {
+      Self::Query(query) => return post(query).into_bytes(),
+      Self::File(weight) => *weight,
+    };
+    let part = |name: &str, content: &str| {
+      format!("--b\r\nContent-Disposition: form-data; name={name}\r\n\r\n{content}\r\n")
+    };
+    let query = "mutation ($file: Upload!) { weigh(file: $file) }";
+    let operations = format!(r#"{{"query":"{query}","variables":{{"file":null}}}}"#);
+    let body = [
+      part("operations", &operations),
+      part("map", r#"{"0":["variables.file"]}"#),
+      part("0; filename=x", &"x".repeat(weight)),
+      "--b--\r\n".to_owned(),
+    ]
+    .concat();
+    let length = body.len();
+    format!(
+      "POST /graphql HTTP/1.1\r\nHost: x\r\nContent-Type: multipart/form-data; boundary=b\r\n\
+       GraphQL-Require-Preflight: 1\r\nContent-Length: {length}\r\n\r\n{body}"
+    )
+    .into_bytes()
+  }
+
+  fn expected(&self, program: &Program<Grove>) -> Vec<String> {
+    match self {
+      Self::Query(query) => expected(program, query),
+      Self::File(weight) => vec![format!(r#"{{"data":{{"weigh":{weight}}}}}"#)],
+    }
+  }
+}
+
 /// How a client talks.
 #[derive(Debug)]
 enum Talk {
   /// One request behind another, on one connection.
-  Http(Vec<String>),
+  Http(Vec<Ask>),
   /// One stream of events.
   Stream(String),
   /// Operations on a WebSocket, each under its place as an id.
@@ -149,7 +192,13 @@ impl fmt::Debug for Client {
 impl Client {
   fn new(dice: &mut Dice, path: Path) -> Self {
     let talk = match dice.roll(3) {
-      0 => Talk::Http((0..=dice.roll(4)).map(|_| dice.query()).collect()),
+      0 => {
+        let asks = (0..=dice.roll(4)).map(|_| match dice.roll(4) {
+          0 => Ask::File(dice.roll(40_000)),
+          _ => Ask::Query(dice.query()),
+        });
+        Talk::Http(asks.collect())
+      }
       1 => Talk::Stream(dice.subscription()),
       _ => {
         let asks = (0..=dice.roll(5)).map(|_| match dice.roll(2) {
@@ -161,10 +210,7 @@ impl Client {
     };
     let mut behind = VecDeque::new();
     let unsent = match &talk {
-      Talk::Http(queries) => queries
-        .iter()
-        .flat_map(|query| post(query).into_bytes())
-        .collect(),
+      Talk::Http(asks) => asks.iter().flat_map(Ask::request).collect(),
       Talk::Stream(query) => post_with(query, "Accept: text/event-stream\r\n").into_bytes(),
       Talk::Socket(queries) => {
         behind.push_back(("\r\n\r\n", ws_text(r#"{"type":"connection_init"}"#)));
@@ -213,6 +259,9 @@ impl Client {
 
   /// The bodies of the responses that came whole, and whether it was turned away behind them.
   fn bodies(&self) -> (Vec<String>, bool) {
+    let Talk::Http(asks) = &self.talk else {
+      return (Vec::new(), false);
+    };
     let received = self.path.pipe().received.clone();
     let mut rest = &received[..];
     let mut bodies = Vec::new();
@@ -224,6 +273,14 @@ impl Client {
       // Whole, with errors beside its data, or with errors alone.
       let is_answered = ["200", "294", "422"].contains(&&head[9..12]);
       assert!(is_answered, "{head}");
+      // Its own header, and no other request's.
+      let weight = head.split("X-Weight: ").nth(1);
+      let weight = weight.map(|weight| weight.lines().next().unwrap().parse().unwrap());
+      let asked = match asks[bodies.len()] {
+        Ask::Query(_) => None,
+        Ask::File(weight) => Some(weight),
+      };
+      assert_eq!(weight, asked, "{head}");
       let length = head.split("Content-Length: ").nth(1).unwrap();
       let length: usize = length.lines().next().unwrap().parse().unwrap();
       let Some(body) = rest.get(end + 4..end + 4 + length) else {
@@ -282,13 +339,10 @@ impl Client {
       got.len() == wanted.len()
     };
     match &self.talk {
-      Talk::Http(queries) => {
+      Talk::Http(asks) => {
         let (bodies, is_refused) = self.bodies();
         assert!(may_refuse || !is_refused, "seed {seed}: there was memory");
-        let wanted: Vec<_> = queries
-          .iter()
-          .flat_map(|query| expected(program, query))
-          .collect();
+        let wanted: Vec<_> = asks.iter().flat_map(|ask| ask.expected(program)).collect();
         same(&bodies, &wanted) || is_refused
       }
       Talk::Stream(query) => {
@@ -356,6 +410,8 @@ struct Seen {
   /// How often one waited for memory as it was polled.
   waited: usize,
   whole: usize,
+  /// Files whose weight was told.
+  files: usize,
 }
 
 async fn run(seed: u64, seen: &mut Seen) {
@@ -444,7 +500,13 @@ async fn run(seed: u64, seen: &mut Seen) {
     client.path.settle().await;
     if client.is_gone {
       seen.gone += 1;
-    } else if matches!(client.talk, Talk::Http(_)) && client.bodies().1 {
+      continue;
+    }
+    if let Talk::Http(asks) = &client.talk {
+      let answered = asks.iter().take(client.bodies().0.len());
+      seen.files += answered.filter(|ask| matches!(ask, Ask::File(_))).count();
+    }
+    if client.bodies().1 {
       seen.refused += 1;
       seen.behind += usize::from(!client.bodies().0.is_empty());
     } else {
@@ -473,10 +535,12 @@ async fn whatever_happens_each_client_has_its_answers() {
     behind,
     waited,
     whole,
+    files,
   } = seen;
   // What the first numbers throw is known. Others may throw less of one kind.
   assert!(
-    first != 1 || (gone > 20 && refused > 40 && behind > 5 && waited > 100 && whole > 300),
-    "{gone} left, {refused} were refused, {behind} of them behind another, {waited} waited, {whole} have all"
+    first != 1
+      || (gone > 20 && refused > 40 && behind > 5 && waited > 100 && whole > 300 && files > 50),
+    "{gone} left, {refused} were refused, {behind} of them behind another, {waited} waited, {whole} have all, {files} files"
   );
 }

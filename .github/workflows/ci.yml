@@ -1850,14 +1850,15 @@ jobs:
         #     a `cfg_attr` on it
         # `morandi-reactor/tokio` is named because the crate's tests need a runtime: with none they
         # are compiled out, and this leg would stay green over a crate it never ran. Those of TLS
-        # need `morandi-reactor/tls` too.
+        # need `morandi-reactor/tls` too, and those of a program behind the server `resolver` and
+        # both runtimes.
         #
         # Adding a coded fence behind a feature this list does not name, or a fence that must fail
         # because a feature is off, means this step needs a second leg; do not rely on the
         # smoke member's edge to carry it.
         run: |
           cargo llvm-cov --no-default-features \
-            --features std,graphql,graphqlx,validator,analysis,rowan_0_17,parser,materialized-numbers,morandi/bytes_1,morandi-reactor/tokio,morandi-reactor/tls \
+            --features std,graphql,graphqlx,validator,analysis,rowan_0_17,parser,materialized-numbers,morandi/bytes_1,morandi-reactor/tokio,morandi-reactor/smol,morandi-reactor/resolver,morandi-reactor/tls \
             --doctests --workspace \
             --cobertura --output-path cobertura.xml
       - name: Upload to codecov.io

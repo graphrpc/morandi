@@ -5,7 +5,7 @@ use futures_channel::oneshot;
 use tokio::task::yield_now;
 
 use super::{
-  grove::{Grove, Path, do_a_job, program},
+  grove::{Grove, Path, do_a_job, drop_the_jobs, program},
   post, post_with,
 };
 use crate::memory::Pool;
@@ -118,6 +118,44 @@ async fn a_panic_at_the_first_poll_is_of_its_call() {
   assert_eq!(body.matches("internal error").count(), 2, "{body}");
   assert!(!body.contains("secret"), "{body}");
   assert_eq!(grove.book().lives, 0);
+}
+
+/// Nobody will ever do it. Whoever waits is told so, as for one that panicked.
+#[tokio::test(start_paused = true)]
+async fn a_call_that_the_runtime_drops_has_no_answer() {
+  let grove = Grove::default();
+  let query = "{ trees(from: 1, count: 2) { blocks ready } }";
+  let mut path = asked(&grove, query).await;
+  assert_eq!(path.pipe().text(), "");
+  drop_the_jobs();
+  path.settle().await;
+  let body = body(&path);
+  assert_eq!(body.matches("internal error").count(), 1, "{body}");
+  assert_eq!(grove.book().lives, 0);
+}
+
+/// Its client goes while its next event waits for a thread. The task that waits for that event has not
+/// heard of it when a thread is free, and yet nobody asks the source any more.
+#[tokio::test(start_paused = true)]
+async fn an_event_that_nobody_wants_is_not_begun() {
+  let grove = Grove::default();
+  let mut path = Path::new(&program(&grove), &Pool::new(u64::MAX));
+  path
+    .pipe()
+    .send(&streams("subscription { counts(count: 9) }"));
+  path.settle().await;
+  for _ in ["it opens", "an event"] {
+    assert!(do_a_job(|_| 0));
+    path.settle().await;
+  }
+  assert_eq!(events(&path), [r#"{"data":{"counts":0}}"#]);
+  assert_eq!(grove.book().calls, [("counts", 1)]);
+  path.pipe().reset();
+  // Nothing else of the runtime runs from here on.
+  while path.poll() {}
+  assert!(path.is_over());
+  assert!(do_a_job(|_| 0), "a thread is free");
+  assert_eq!(grove.book().calls, [("counts", 1)]);
 }
 
 /// The other call has answered, and its fields are asked for, while the thread is held.
@@ -318,19 +356,21 @@ async fn each_event_reads_in_a_view_of_its_own() {
 async fn a_call_ends_with_its_last_parent() {
   let grove = Grove::default();
   grove.book().holds = true;
-  let query = "{ one(id: 1) { late must } trees(from: 1, count: 1) { blocks } }";
+  let (opens, gate) = oneshot::channel();
+  grove.book().gate = Some(gate);
+  let query = "{ one(id: 1) { late must } trees(from: 1, count: 1) { rest(count: 1) { id } } }";
   let mut path = asked(&grove, query).await;
-  assert_eq!(grove.book().lives, 1, "`late` is out");
+  assert_eq!(grove.book().lives, 2, "`late` and `rest` are out");
   assert!(do_a_job(|_| 0));
   assert_eq!(grove.book().calls.last(), Some(&("must", 1)));
   path.settle().await;
-  assert_eq!(grove.book().lives, 0);
+  assert_eq!(grove.book().lives, 1, "`rest` alone");
   assert_eq!(path.pipe().text(), "", "the operation runs");
-  assert!(do_a_job(|_| 0));
+  opens.send(()).unwrap();
   path.settle().await;
   let body = body(&path);
   assert!(
-    body.ends_with(r#""data":{"one":null,"trees":[{"blocks":2}]}}"#),
+    body.ends_with(r#""data":{"one":null,"trees":[{"rest":[{"id":1}]}]}}"#),
     "{body}"
   );
 }

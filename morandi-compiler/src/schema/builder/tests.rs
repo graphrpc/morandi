@@ -28,6 +28,8 @@ use morandi_parser::graphql::{
 };
 
 use super::*;
+#[cfg(not(feature = "std"))]
+use std::string::ToString as _;
 
 /// `type Query { ok: Int }` and friends, through the same door `Schema::build` uses.
 fn parse(sdl: &str) -> TypeSystemDocument<&str> {

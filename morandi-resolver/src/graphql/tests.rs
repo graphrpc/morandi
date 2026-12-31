@@ -660,3 +660,26 @@ fn a_table_of_a_shared_program_crosses_threads() {
   const fn crosses<T: Send + Sync>() {}
   crosses::<Table<Clerk, Shared>>();
 }
+
+/// Each error of a schema's text says where it is, whether the text does not parse or states nothing
+/// that can be served.
+#[test]
+fn a_schema_that_is_wrong_says_where() {
+  let wrong = |text: &str| super::schema(text).unwrap_err().to_string();
+  let missing = wrong("type Query {\n  one: One!\n  two: Two!\n}");
+  let at: Vec<_> = missing
+    .lines()
+    .filter_map(|line| line.split_once(": "))
+    .collect();
+  for (line, name) in [("2:", "One"), ("3:", "Two")] {
+    let is_it = |(at, said): &(&str, &str)| at.starts_with(line) && said.contains(name);
+    assert!(at.iter().any(is_it), "{missing}");
+  }
+  let torn = wrong("type Query {\n  one: }\n");
+  assert!(torn.starts_with("2:8: "), "{torn}");
+  // A carriage return ends a line too, by itself or in front of a line feed.
+  for ends in ["\r", "\r\n"] {
+    let torn = wrong(&format!("type Query {{{ends}  one: }}{ends}"));
+    assert!(torn.starts_with("2:8: "), "{torn}");
+  }
+}

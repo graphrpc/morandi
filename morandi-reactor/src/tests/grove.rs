@@ -32,12 +32,13 @@ use tokio::time::sleep;
 
 use super::pipe::{Near, Pipe};
 use crate::{
-  AuthRequest, ConnectionId, Download, DownloadRequest, ServerEvent, ShutdownTrigger,
+  AuthRequest, ConnectionId, Download, DownloadRequest, ResponseHeaders, ServerEvent,
+  ShutdownTrigger, UploadHandle,
   adapter::{Adapter, ForFiles},
   admission::{Admission, Admitted},
   clock::Clock,
   conn::Conn,
-  fields::by_program::{ByProgram, Caller, Served},
+  fields::by_program::{AtMost, ByProgram, Caller, Served},
   handler::Front,
   memory::Pool,
   revoke::Revocation,
@@ -48,7 +49,8 @@ use crate::{
 
 const SDL: &str = "
   type Query { trees(from: Int!, count: Int!): [Tree!]!  one(id: Int!): Tree  quick: Int!  pair: [Tree]! }
-  type Mutation { plant(id: Int!): Tree }
+  scalar Upload
+  type Mutation { plant(id: Int!): Tree  weigh(file: Upload!): Int! }
   type Subscription { grows(from: Int!, count: Int!): Tree  counts(count: Int!): Int! }
   type Tree {
     id: Int!
@@ -87,6 +89,11 @@ struct Count {
   count: i32,
 }
 arguments!(Count { count: "count" });
+
+struct OneFile {
+  file: UploadHandle,
+}
+arguments!(OneFile { file: "file" });
 
 /// What has happened in a grove, and the dice that say how long each thing takes.
 #[derive(Default)]
@@ -161,6 +168,22 @@ impl Grove {
       13 => Err(Failure::internal(std::io::Error::other("a secret"))),
       id => Ok((id != 4).then_some(Tree(id))),
     }
+  }
+
+  /// Counts the octets of a file, and says how many in a header too.
+  async fn weigh(&self, file: &UploadHandle, cx: Cx<'_, Self>) -> Result<i32, Failure> {
+    let _call = self.note("weigh", 1);
+    self.wait().await;
+    let mut file = file.attach().map_err(Failure::internal)?;
+    let mut weight = 0;
+    while let Some(octets) = file.next().await {
+      weight += octets.map_err(Failure::internal)?.len();
+      self.wait().await;
+    }
+    let headers = cx.part::<ResponseHeaders>().expect("it came over HTTP");
+    // The client may be gone.
+    let _ = headers.insert("X-Weight", weight.to_string());
+    Ok(i32::try_from(weight).unwrap())
   }
 
   async fn late(&self, trees: Level<'_, Tree>) -> Result<Each<i32>, Failure> {
@@ -268,10 +291,16 @@ pub(crate) fn program(grove: &Grove) -> Program<Grove> {
   );
   let mutation = object(
     "Mutation",
-    [(
-      "plant",
-      root(|grove: &Grove, args: &Id, _| pin(grove.one(args.id))),
-    )],
+    [
+      (
+        "plant",
+        root(|grove: &Grove, args: &Id, _| pin(grove.one(args.id))),
+      ),
+      (
+        "weigh",
+        root(|grove: &Grove, args: &OneFile, cx| pin(grove.weigh(&args.file, cx))),
+      ),
+    ],
   );
   let subscription = object(
     "Subscription",
@@ -282,8 +311,13 @@ pub(crate) fn program(grove: &Grove) -> Program<Grove> {
       ),
       (
         "counts",
-        blocking_source(|_: &Grove, args: &Count, _| {
-          Ok::<_, Failure>((0..args.count).map(Ok::<_, Failure>))
+        blocking_source(|grove: &Grove, args: &Count, _| {
+          let grove = grove.clone();
+          let one = move |at| {
+            drop(grove.note("counts", 1));
+            Ok::<_, Failure>(at)
+          };
+          Ok::<_, Failure>((0..args.count).map(one))
         }),
       ),
     ],
@@ -381,6 +415,11 @@ pub(crate) fn do_a_job(pick: impl FnOnce(usize) -> usize) -> bool {
   job.map(|job| job()).is_some()
 }
 
+/// Drops all that blocks undone, as a runtime that stops does.
+pub(crate) fn drop_the_jobs() {
+  drop(JOBS.take());
+}
+
 /// Everybody may come in. Every other one is told so at once, and the rest a moment later.
 pub(crate) struct Gate {
   class: SchemaClass,
@@ -454,18 +493,27 @@ impl Path {
       .with_cost(bounds.cost);
     let mut set = SchemaSet::new();
     let class = set.insert(class);
-    let resolved = crate::Options::new().resolve().unwrap();
+    // There is no disk here, so no file is ever put there.
+    let machine =
+      graphql_http_proto::Options::new().with_upload_wait_spool(Duration::from_secs(3_600));
+    let options = crate::Options::new().with_machine(machine);
+    let resolved = options.resolve().unwrap();
     let peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 1);
     let Admitted::Serve(permit) = Arc::new(Admission::new(&resolved)).admit(peer.ip()) else {
       panic!("there is no place");
     };
     let (running, _) = running();
+    let place = Arc::new(permit);
+    let at_most = AtMost {
+      calls: resolved.max_blocking_calls,
+      sources: resolved.max_blocking_sources,
+    };
     let files = ForFiles {
       spool: None,
-      place: Arc::new(permit),
+      place: Arc::clone(&place),
       memory: Arc::clone(pool),
       running: running.clone(),
-      credit: NonZeroU32::MIN,
+      credit: NonZeroU32::new(1_000).unwrap(),
       copy_buffer: NonZeroU32::MIN,
     };
     let (revoking, revocations) = mpsc::unbounded();
@@ -478,7 +526,7 @@ impl Path {
         asked: AtomicUsize::new(0),
         ticket: Arc::clone(&ticket),
       }),
-      ByProgram::new(program.clone(), enqueue, running),
+      ByProgram::new(program.clone(), enqueue, at_most, place, running),
       Some(ConnectionId::FIRST),
       peer,
       revocations,
