@@ -7,7 +7,6 @@ repository.workspace = true
 homepage.workspace = true
 license.workspace = true
 description = "The morandi-codegen command: writes what a manifest names, checks it, or explains its errors"
-publish = false
 
 # Its crate name is the library's, `morandi_codegen`, so it is not documented beside it.
 [[bin]]
@@ -16,7 +15,7 @@ path = "src/main.rs"
 doc = false
 
 [dependencies]
-morandi-codegen = { path = "../morandi-codegen" }
+morandi-codegen = { path = "../morandi-codegen", version = "0.0.1" }
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 serde = { workspace = true, features = ["std"] }
 serde_json = "1"

@@ -3,7 +3,6 @@
 The `morandi-codegen` command. It writes the Rust and lowered GraphQL SDL files that
 [`morandi-codegen`](../morandi-codegen) produces from GraphQL and GraphQLx schemas, for a project that
 checks the files in and reads them in review, in place of generating them from a `build.rs`.
-`publish = false` for now.
 
 ```sh
 morandi-codegen generate          # writes every output the manifest names

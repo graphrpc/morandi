@@ -1,8 +1,5 @@
 [package]
 name = "graphql-http-proto"
-# Not published yet. `morandi` mounts it as `morandi::http`, so `morandi` cannot be published either until
-# this crate is.
-publish = false
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

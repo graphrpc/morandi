@@ -4,8 +4,7 @@ A GraphQL server over tokio or smol: queries and mutations over HTTP, subscripti
 and over WebSockets. The protocols are `graphql-http-proto`'s, a state machine that does no I/O.
 This crate joins it to sockets, through `agnostic-net` and `agnostic-lite`.
 
-**Neither it nor the crates beside it are on crates.io yet.** Until then a `path` to a checkout names them,
-as below.
+Every interface can still change.
 
 A request can bring files, which resolvers read as streams, and the application can serve files
 beside its GraphQL endpoint.
@@ -19,8 +18,8 @@ shop that takes pictures and tells who listens of each:
 ```toml
 # Cargo.toml
 [dependencies]
-morandi-resolver = { path = "../morandi/morandi-resolver", features = ["graphql"] }
-morandi-reactor = { path = "../morandi/morandi-reactor", features = ["resolver"] }
+morandi-resolver = { version = "0.0.1", features = ["graphql"] }
+morandi-reactor = { version = "0.0.1", features = ["resolver"] }
 futures-util = "0.3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync"] }
 # What the generated types are made of.
@@ -28,7 +27,7 @@ packvec = "0.3"
 vitrina = "0.1.6"
 
 [build-dependencies]
-morandi-codegen = { path = "../morandi/morandi-codegen", features = ["resolver"] }
+morandi-codegen = { version = "0.0.1", features = ["resolver"] }
 ```
 
 `schema/shop.graphql`:

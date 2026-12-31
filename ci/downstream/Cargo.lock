@@ -143,23 +143,12 @@ dependencies = [
 
 [[package]]
 name = "graphql-http-proto"
-version = "0.0.0"
+version = "0.0.1"
 dependencies = [
  "fulmar",
+ "morandi-compiler",
+ "morandi-parser",
  "morandi-proto",
- "morandi-compiler",
- "morandi-parser",
-]
-
-[[package]]
-name = "morandi-proto"
-version = "0.0.0"
-dependencies = [
- "derive_more",
- "portable-atomic",
- "morandi-compiler",
- "morandi-parser",
- "tokora",
 ]
 
 [[package]]
@@ -258,6 +247,70 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "126f73dfb99154710d304067dfe1eacc32890a4b013c3d7274e5aed5882369f8"
 
 [[package]]
+name = "morandi"
+version = "0.0.1"
+dependencies = [
+ "morandi-compiler",
+ "morandi-lexer",
+ "tokora",
+]
+
+[[package]]
+name = "morandi-compiler"
+version = "0.0.1"
+dependencies = [
+ "derive_more",
+ "morandi-parser",
+ "tokora",
+]
+
+[[package]]
+name = "morandi-downstream"
+version = "0.0.0"
+dependencies = [
+ "bytes",
+ "graphql-http-proto",
+ "morandi",
+ "morandi-compiler",
+ "morandi-lexer",
+ "morandi-parser",
+ "morandi-proto",
+]
+
+[[package]]
+name = "morandi-lexer"
+version = "0.0.1"
+dependencies = [
+ "derive_more",
+ "memspan",
+ "paste",
+ "thiserror",
+ "tokora",
+]
+
+[[package]]
+name = "morandi-parser"
+version = "0.0.1"
+dependencies = [
+ "ascii",
+ "derive_more",
+ "morandi-lexer",
+ "paste",
+ "tokora",
+]
+
+[[package]]
+name = "morandi-proto"
+version = "0.0.1"
+dependencies = [
+ "derive_more",
+ "morandi-compiler",
+ "morandi-parser",
+ "portable-atomic",
+ "tokora",
+]
+
+[[package]]
 name = "paste"
 version = "1.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -346,59 +399,6 @@ dependencies = [
  "cfg-if",
  "cpufeatures",
  "digest",
-]
-
-[[package]]
-name = "morandi"
-version = "0.0.0"
-dependencies = [
- "morandi-compiler",
- "morandi-lexer",
- "tokora",
-]
-
-[[package]]
-name = "morandi-compiler"
-version = "0.0.0"
-dependencies = [
- "derive_more",
- "morandi-parser",
- "tokora",
-]
-
-[[package]]
-name = "morandi-downstream"
-version = "0.0.0"
-dependencies = [
- "bytes",
- "graphql-http-proto",
- "morandi-proto",
- "morandi",
- "morandi-compiler",
- "morandi-lexer",
- "morandi-parser",
-]
-
-[[package]]
-name = "morandi-lexer"
-version = "0.0.0"
-dependencies = [
- "derive_more",
- "memspan",
- "paste",
- "thiserror",
- "tokora",
-]
-
-[[package]]
-name = "morandi-parser"
-version = "0.0.0"
-dependencies = [
- "ascii",
- "derive_more",
- "paste",
- "morandi-lexer",
- "tokora",
 ]
 
 [[package]]
