@@ -1,9 +1,6 @@
 //! One part of a form, on disk.
 
-use core::{
-  convert::Infallible,
-  sync::atomic::{AtomicBool, AtomicU64, Ordering},
-};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::{
   boxed::Box,
   fs::{self, File, OpenOptions},
@@ -13,11 +10,10 @@ use std::{
 };
 
 use bytes_1::Bytes;
-use futures_channel::mpsc;
 use graphql_http_proto::SpoolError;
 
 use super::{Spool, Stuck};
-use crate::{admission::Permit, pieces};
+use crate::{admission::Permit, pieces, running::Running};
 
 /// One part's file, by its path. Its drop deletes the file, gives back what was taken for it, and
 /// then lets go of its connection's place.
@@ -49,14 +45,14 @@ pub(crate) struct SpoolFile {
   spool: Arc<Spool>,
   /// Dropped last so `Server::serve` unblocks only after `SpoolFile::drop` has deleted the file or
   /// recorded a failed deletion in `spool`.
-  _running: mpsc::Sender<Infallible>,
+  _running: Running,
 }
 
 impl SpoolFile {
   pub(super) fn new(
     spool: Arc<Spool>,
     place: Arc<Permit>,
-    running: mpsc::Sender<Infallible>,
+    running: Running,
     key: Box<[u8]>,
     path: PathBuf,
     first: u64,

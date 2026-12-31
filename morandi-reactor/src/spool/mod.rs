@@ -8,7 +8,6 @@ mod ledger;
 mod queue;
 
 use core::{
-  convert::Infallible,
   hash::{BuildHasher as _, Hasher as _},
   sync::atomic::{AtomicBool, Ordering},
 };
@@ -35,7 +34,7 @@ pub(crate) use file::SpoolFile;
 use ledger::Ledger;
 pub(crate) use queue::{Queue, work};
 
-use crate::admission::Permit;
+use crate::{admission::Permit, running::Running};
 
 /// How many names are tried for the directory.
 const NAMES: usize = 8;
@@ -238,7 +237,7 @@ pub(crate) struct Spools {
   place: Arc<Permit>,
   /// The server's shutdown guard, cloned into each file so `serve` waits for every file drop
   /// before final cleanup.
-  running: mpsc::Sender<Infallible>,
+  running: Running,
   /// The connection's number, for the names of its files.
   connection: u64,
   parts: HashMap<PartId, Part>,
@@ -256,7 +255,7 @@ impl Spools {
   pub(crate) fn new(
     spool: Option<Arc<Spool>>,
     place: Arc<Permit>,
-    running: mpsc::Sender<Infallible>,
+    running: Running,
     connection: u64,
   ) -> Self {
     Self {
