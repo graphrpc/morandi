@@ -28,7 +28,7 @@ prettyplease = { version = "0.3", features = ["verbatim"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 heck = "0.5"
 # rustc's lexer as published by rust-analyzer (`ra-ap-rustc_lexer` 0.192.0).
-ra-ap-rustc_lexer = "=0.192.0"
+ra-ap-rustc_lexer = "=0.193.0"
 # The version rustc 1.100.1's `rustc_parse` uses.
 rustc-literal-escaper = "=0.0.8"
 # `is_nfc`, the check of rustc 1.100.1's NFC normalization of identifiers. Its manifest declares
