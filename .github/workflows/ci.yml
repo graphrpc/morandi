@@ -508,12 +508,14 @@ jobs:
       # workspace happens to contain, and a member added and not cross-compiled is exactly the
       # green-over-nothing this step exists to refuse. Updating both halves in one diff is the
       # decision being recorded.
-      - name: the publishable members are the ones this matrix builds
+      # Of these the matrix builds the five that need no sockets, threads or files of the host: the
+      # server, the generator and its command, the resolvers and the client are built where they run.
+      - name: the publishable members are the ones that are known here
         run: |
           PUBLISHABLE="$(cargo metadata --no-deps --format-version 1 \
             | python3 -c 'import json,sys; print(",".join(sorted(p["name"] for p in json.load(sys.stdin)["packages"] if p.get("publish") != [])))')"
           echo "publishable members: $PUBLISHABLE"
-          if [ "$PUBLISHABLE" != "morandi-proto,morandi,morandi-compiler,morandi-lexer,morandi-parser" ]; then
+          if [ "$PUBLISHABLE" != "graphql-http-proto,morandi,morandi-cli,morandi-client,morandi-codegen,morandi-compiler,morandi-lexer,morandi-parser,morandi-proto,morandi-reactor,morandi-resolver" ]; then
             echo "::error::this matrix cross-compiles '-p morandi -p morandi-lexer -p morandi-parser -p morandi-compiler -p morandi-proto', but the publishable members are now: $PUBLISHABLE"
             echo "::error::add the new one to the build below, or mark it publish = false if it does not ship"
             exit 1
