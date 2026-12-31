@@ -6,14 +6,20 @@ pub(crate) mod app;
 mod downloads;
 mod ends;
 pub(crate) mod forms;
+#[cfg(feature = "resolver")]
+mod grove;
 mod headers;
 pub(crate) mod office;
 mod pace;
 pub(crate) mod pipe;
+#[cfg(feature = "resolver")]
+mod program;
 mod questions;
 mod rig;
 pub(crate) mod schema;
 mod serve;
+#[cfg(feature = "resolver")]
+mod sim;
 pub(crate) mod site;
 mod uploads;
 

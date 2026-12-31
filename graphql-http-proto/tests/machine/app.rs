@@ -8,8 +8,8 @@ use std::{
 
 use bytes_1::Bytes;
 use graphql_http_proto::{
-  App, ClassConfig, Handler, Principal, RequestContext, ResponseHeaderError, ResponseHeaders,
-  SchemaClass, SchemaSet, Ticket, UploadId, WriteLeaf,
+  App, ClassConfig, Handler, LateHeaders, Principal, RequestContext, ResponseHeaderError,
+  ResponseHeaders, SchemaClass, SchemaSet, Ticket, UploadId, WriteLeaf,
 };
 use morandi_proto::{
   ArgumentSourceRef, FieldRequest, Leaf, Owned, SourceField,
@@ -324,6 +324,8 @@ pub struct TestHandler {
   /// What each operation that began had for the headers of its response, for a row that adds them
   /// as a resolver does that answers later.
   pub headers: Option<Vec<Result<ResponseHeaders, ResponseHeaderError>>>,
+  /// The same for code that asks later, of the last operation that began.
+  pub late: Option<LateHeaders<TestApp>>,
   /// Each operation that asked for a field or a source, once.
   #[allow(dead_code, reason = "the fuzz targets alone read it")]
   pub ran: Vec<OpId>,
@@ -458,6 +460,7 @@ impl Handler<TestApp> for TestHandler {
       );
     }
     self.begun += 1;
+    self.late = Some(cx.late_headers());
     if let Some(headers) = &mut self.headers {
       headers.push(cx.response_headers());
     }

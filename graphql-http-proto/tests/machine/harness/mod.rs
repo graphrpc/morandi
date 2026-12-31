@@ -9,6 +9,7 @@ mod ends;
 mod event;
 mod headers;
 mod probe;
+mod purse;
 mod socket;
 mod source;
 mod spools;
@@ -26,12 +27,13 @@ pub use answers::{Seen, Who, who, who_until};
 use clock::{TestClock, millis};
 pub use downloads::{DownloadScript, Reads};
 pub use event::Event;
+pub use purse::Purse;
 pub use socket::{Frame, closes, done, failed, next, subscribe, tick, ws_frame, ws_text};
 pub use source::ticks;
 pub use spools::SpoolMode;
 pub use uploads::Reader;
 
-use crate::app::{Classes, TestApp, TestHandler};
+use crate::app::{Class, Classes, TestApp, TestHandler};
 
 /// How many fields one poll may lend.
 const BUDGET: usize = 32;
@@ -48,6 +50,12 @@ pub struct Harness {
   /// What the client sent and the connection had no room for yet, as it would wait in the socket.
   unread: Vec<u8>,
   output: Vec<u8>,
+  /// What the connection may keep, and the buffer that it is lent for each pass, where a row has a
+  /// limit for that.
+  purse: Option<Purse>,
+  lent: Vec<u8>,
+  /// What the application answers in the very pass that it is asked in, where a row says so.
+  at_once: Option<Class>,
   events: Vec<Event>,
   seen: Vec<Seen>,
   /// The questions that are open, the oldest first.
@@ -89,6 +97,9 @@ impl Harness {
       allowance: 0,
       unread: Vec::new(),
       output: Vec::new(),
+      purse: None,
+      lent: Vec::new(),
+      at_once: None,
       events: Vec::new(),
       seen: Vec::new(),
       open: VecDeque::new(),
@@ -158,6 +169,13 @@ impl Harness {
         polls += 1;
         assert!(polls < 10_000, "a poll never does what it is wanted for");
       }
+      if let Some(class) = self.at_once
+        && let Some(ticket) = self.open.pop_front()
+      {
+        let answer = who(class);
+        self.tell_who(ticket, answer);
+        continue;
+      }
       // Whatever became of the client, the application and the disk go on.
       if self.serve_source() || self.serve_download() || self.serve_upload() || self.serve_spool() {
         continue;
@@ -205,7 +223,11 @@ impl Harness {
     if self.unread.is_empty() {
       return false;
     }
-    let Some(buffer) = self.connection.read_buffer() else {
+    let buffer = match self.purse {
+      Some(_) => self.connection.read_buffer_in(&mut self.lent),
+      None => self.connection.read_buffer(),
+    };
+    let Some(buffer) = buffer else {
       return false;
     };
     let n = buffer.len().min(self.unread.len());
@@ -222,8 +244,9 @@ impl Harness {
     loop {
       let read = self.read();
       self.turn();
+      let asks_again = self.end_pass();
       self.assert_quiet();
-      if !read && (self.unread.is_empty() || !self.read_buffer_open()) {
+      if !read && !asks_again && (self.unread.is_empty() || !self.read_buffer_open()) {
         return;
       }
     }
@@ -328,6 +351,44 @@ impl Harness {
     self.run();
   }
 
+  /// Ends the pass, if a purse says what the connection may keep. Answers whether it was refused
+  /// and may not be the next time.
+  fn end_pass(&mut self) -> bool {
+    let Some(purse) = &mut self.purse else {
+      return false;
+    };
+    self
+      .connection
+      .end_pass(self.clock.now(), &mut self.lent, purse);
+    let asks_again = purse.goes_on() && self.connection.waits_for_memory();
+    assert!(!self.lent.is_empty(), "the buffer was not given back");
+    self.assert_invariants();
+    self.turn();
+    asks_again
+  }
+
+  /// Lends the connection a buffer of `octets` for each pass from here on, and has `purse` say what
+  /// it may keep.
+  pub fn set_purse(&mut self, octets: usize, purse: Purse) {
+    // Whoever had it before has left something in it.
+    self.lent = vec![b'x'; octets];
+    self.purse = Some(purse);
+  }
+
+  /// Every question is answered by one of `class` from here on, before the pass ends.
+  pub fn authenticate_at_once(&mut self, class: Class) {
+    self.at_once = Some(class);
+  }
+
+  /// Whether the connection reads nothing for want of memory.
+  pub fn connection_waits(&self) -> bool {
+    self.connection.waits_for_memory()
+  }
+
+  pub fn purse(&mut self) -> &mut Purse {
+    self.purse.as_mut().unwrap()
+  }
+
   /// All that was written.
   pub fn output(&self) -> &[u8] {
     &self.output
@@ -348,6 +409,9 @@ impl Harness {
 
   pub fn read_buffer_open(&mut self) -> bool {
     let wants_read = self.connection.wants_read();
+    if self.purse.is_some() {
+      return wants_read;
+    }
     assert_eq!(wants_read, self.connection.read_buffer().is_some());
     wants_read
   }

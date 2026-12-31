@@ -47,6 +47,7 @@ fn the_defaults_are_the_expected_values() {
 
   // Timers and minimum rates.
   assert_eq!(opts.init_timeout(), Duration::from_secs(3));
+  assert_eq!(opts.memory_timeout(), Duration::from_secs(30));
   assert_eq!(opts.header_timeout(), Duration::from_secs(10));
   assert_eq!(opts.idle_timeout(), Duration::from_secs(60));
   assert_eq!(opts.body_idle_timeout(), Duration::from_secs(30));

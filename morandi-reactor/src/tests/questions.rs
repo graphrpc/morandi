@@ -11,7 +11,6 @@ use std::{
 };
 
 use agnostic_lite::tokio::TokioRuntime;
-use futures_channel::mpsc;
 use graphql_http_proto::{Connection, Instant, Now, Options, Ticket};
 
 use super::{
@@ -25,6 +24,7 @@ use crate::{
   adapter::{Adapter, ForFiles},
   admission::{Admission, Admitted},
   conn::host::{Done, Host as _, answer},
+  fields::by_handler::ByHandler,
   revoke::Row,
 };
 
@@ -45,7 +45,7 @@ fn asks(name: &str, query: &str) -> String {
 /// A machine and its adapter, which nothing polls but the test.
 struct Bench {
   machine: Connection<TestApp>,
-  adapter: Adapter<TestApp, Office, TokioRuntime>,
+  adapter: Adapter<TestApp, Office, ByHandler<TestApp, Office, TokioRuntime>, TokioRuntime>,
   office: Office,
   revoker: Revoker,
   _row: Row,
@@ -67,11 +67,12 @@ impl Bench {
     let Admitted::Serve(permit) = Arc::new(Admission::new(&options)).admit(PEER.ip()) else {
       panic!("there is no place");
     };
-    let (running, _) = mpsc::channel(0);
+    let (running, _) = crate::running::running();
     let files = ForFiles {
       spool: None,
       place: Arc::new(permit),
-      running,
+      memory: crate::memory::Pool::new(u64::MAX),
+      running: running.clone(),
       credit: NonZeroU32::MIN,
       copy_buffer: NonZeroU32::MIN,
     };
@@ -82,7 +83,14 @@ impl Bench {
     let handler = Arc::new(office.clone());
     Self {
       machine,
-      adapter: Adapter::new(handler, Some(CONNECTION), PEER, revocations, files),
+      adapter: Adapter::new(
+        Arc::clone(&handler),
+        ByHandler::new(handler, running),
+        Some(CONNECTION),
+        PEER,
+        revocations,
+        files,
+      ),
       office,
       revoker,
       _row: row,

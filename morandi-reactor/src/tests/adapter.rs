@@ -483,7 +483,7 @@ fn subscribe(id: &str, query: &str) -> Vec<u8> {
 }
 
 /// A masked text frame of the client's, of less than 65,536 octets.
-fn message(text: &str) -> Vec<u8> {
+pub(crate) fn message(text: &str) -> Vec<u8> {
   let mask = [0x37, 0xfa, 0x21, 0x3d];
   let length = u16::try_from(text.len()).unwrap();
   let mut frame = vec![0x81];

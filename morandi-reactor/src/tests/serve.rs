@@ -23,6 +23,7 @@ use crate::{
   clock::Clock,
   conn::{Conn, host::Host},
   shutdown,
+  stop::Stop,
   wire::Wire,
 };
 
@@ -61,9 +62,16 @@ async fn a_socket_is_served() {
     let (_trigger, shutdown) = shutdown();
     let wire = agnostic_net::tokio::TcpStream::from(socket);
     let (script, _) = Script::new();
-    Conn::new(machine, script, wire, clock, shutdown)
-      .serve(())
-      .await;
+    Conn::new(
+      machine,
+      script,
+      wire,
+      clock,
+      Stop::new(shutdown),
+      crate::memory::Pool::new(u64::MAX).share(),
+    )
+    .serve(())
+    .await;
   };
   let (text, ()) = tokio::join!(client, server);
   assert!(text.ends_with(HELLO), "{text}");
@@ -281,6 +289,70 @@ async fn draining_finishes_what_runs() {
   let pipe = rig.pipe();
   assert!(pipe.text().contains("\r\nConnection: close\r\n"));
   assert!(pipe.is_closed && pipe.is_dropped);
+}
+
+/// One grace is the whole server's. A connection whose task runs late has what is left of it.
+#[tokio::test(start_paused = true)]
+async fn a_late_connection_has_no_grace_of_its_own() {
+  for (late, is_over) in [(99, false), (100, true), (200, true)] {
+    let mut rig = Rig::new(Options::new());
+    rig.pipe().send(&post("{ slow }"));
+    assert!(!rig.run(10).await);
+    rig.shut_down(100);
+    rig.hear_the_stop();
+    pass_by(late).await;
+    assert_eq!(rig.poll(), is_over, "{late} ms");
+    if !is_over {
+      assert!(rig.run(2).await, "a grace of its own");
+    }
+    assert_eq!(rig.desk().ended, [EndReason::Closed]);
+  }
+}
+
+/// What lies in the socket as the server stops was sent before its client could know. The first
+/// request of it is answered, and none is read behind that. With no grace nothing begins.
+#[tokio::test(start_paused = true)]
+async fn what_was_sent_before_the_stop_is_answered() {
+  for (grace, answers) in [(10_000, 1), (0, 0)] {
+    let mut rig = Rig::new(Options::new());
+    assert!(!rig.run(10).await);
+    rig.pipe().send(&post("{ hello }").repeat(2));
+    rig.shut_down(grace);
+    assert!(rig.run(10).await);
+    let text = rig.pipe().text();
+    assert_eq!(rig.desk().fields, answers);
+    assert_eq!(text.matches("HTTP/1.1 200 OK").count(), answers, "{text}");
+    assert_eq!(text.matches("Connection: close").count(), answers, "{text}");
+  }
+}
+
+/// A client that keeps this side from closing, as one can over TLS, has five seconds, and no more
+/// than the server.
+#[tokio::test(start_paused = true)]
+async fn the_close_of_a_socket_ends_with_the_server() {
+  let closing = || {
+    let rig = Rig::new(Options::new());
+    rig.pipe().close_never_ends = true;
+    rig
+      .pipe()
+      .send(&post_with("{ hello }", "Connection: close\r\n"));
+    rig
+  };
+  let mut rig = closing();
+  assert!(!rig.run(4_990).await);
+  assert_answered(&rig, HELLO);
+  assert!(rig.run(20).await);
+
+  // The stop comes in the middle of the wait, and before it, while its client takes nothing.
+  for (before, full) in [(10, 0), (0, 50)] {
+    let mut rig = closing();
+    let room = tokio::time::Instant::now() + core::time::Duration::from_millis(full);
+    rig.pipe().full_until = Some(room);
+    assert!(!rig.run(before).await);
+    rig.shut_down(100);
+    assert!(!rig.run(98).await);
+    assert!(rig.run(4).await);
+  }
 }
 
 #[tokio::test(start_paused = true)]

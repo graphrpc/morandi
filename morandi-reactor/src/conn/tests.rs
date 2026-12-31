@@ -8,7 +8,9 @@ use graphql_http_proto::{Body, Connection, Options, Representation, RoutePath, T
 use super::{Conn, End, Half, host::SpliceError, is_quiet};
 use crate::{
   clock::Clock,
+  memory::Pool,
   shutdown,
+  stop::Stop,
   tests::{app::Script, pipe::Near, schema::schemas},
 };
 
@@ -66,7 +68,14 @@ async fn a_splice_that_gives_nothing() {
     let (script, desk) = Script::new();
     let (near, pipe) = Near::<{ usize::MAX }>::new();
     let (_trigger, shutdown) = shutdown();
-    let mut conn = Conn::new(machine, script, near, clock, shutdown);
+    let mut conn = Conn::new(
+      machine,
+      script,
+      near,
+      clock,
+      Stop::new(shutdown),
+      Pool::new(u64::MAX).share(),
+    );
     let mut cx = Context::from_waker(noop_waker_ref());
     desk.lock().unwrap().splice = error;
     let request = "GET /files/a HTTP/1.1\r\nHost: x\r\n\r\n";

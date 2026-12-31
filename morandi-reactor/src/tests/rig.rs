@@ -1,7 +1,8 @@
 //! One connection in the hands of a test.
 
 use core::{
-  future::poll_fn,
+  future::{Future as _, poll_fn},
+  pin::Pin,
   sync::atomic::{AtomicUsize, Ordering},
   task::{Context, Poll, Waker},
   time::Duration,
@@ -20,7 +21,7 @@ use super::{
   pipe::{Near, Pipe},
   schema::{TestApp, schemas},
 };
-use crate::{ShutdownTrigger, clock::Clock, conn::Conn, shutdown};
+use crate::{ShutdownTrigger, clock::Clock, conn::Conn, memory::Pool, shutdown, stop::Stop};
 
 /// Counts how often a task was woken.
 #[derive(Default)]
@@ -42,6 +43,8 @@ pub(crate) struct RigOf<const MAX: usize> {
   /// Dropped, it tells the loop nothing.
   pub(crate) trigger: Option<ShutdownTrigger>,
   wakes: Arc<Wakes>,
+  /// The server's own.
+  stop: Stop<TokioRuntime>,
 }
 
 impl<const MAX: usize> RigOf<MAX> {
@@ -62,12 +65,21 @@ impl<const MAX: usize> RigOf<MAX> {
     let (script, desk) = Script::new();
     let (near, pipe) = Near::new();
     let (trigger, shutdown) = shutdown();
+    let stop = Stop::new(shutdown);
     Self {
-      conn: Conn::new(machine, script, near, clock, shutdown),
+      conn: Conn::new(
+        machine,
+        script,
+        near,
+        clock,
+        stop.clone(),
+        Pool::new(u64::MAX).share(),
+      ),
       desk,
       pipe,
       trigger: Some(trigger),
       wakes: Arc::default(),
+      stop,
     }
   }
 
@@ -83,6 +95,12 @@ impl<const MAX: usize> RigOf<MAX> {
   pub(crate) fn shut_down(&mut self, ms: u64) {
     let trigger = self.trigger.take().expect("it was told once");
     trigger.trigger(Duration::from_millis(ms));
+  }
+
+  /// The server hears of the stop, as it does while a task runs late.
+  pub(crate) fn hear_the_stop(&mut self) {
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(Pin::new(&mut self.stop).poll(&mut cx).is_ready());
   }
 
   /// Polls the task once. Answers whether the connection is over.

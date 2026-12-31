@@ -75,6 +75,8 @@ pub(crate) struct Book {
   pub(crate) holds: Option<Arc<dyn Any + Send + Sync>>,
   /// The kinds of notice at which the application panics.
   pub(crate) panics_at: Option<fn(&Told) -> bool>,
+  /// It does so with something that panics as it is dropped.
+  pub(crate) panics_again: bool,
   pub(crate) panics_at_begin: bool,
   /// How many operations began.
   pub(crate) begun: usize,
@@ -821,6 +823,9 @@ impl AsyncHandler<TestApp> for Office {
     self.book().told.push(told);
     let panics_at = self.book().panics_at;
     if panics_at.is_some_and(|panics_at| panics_at(&told)) {
+      if self.book().panics_again {
+        std::panic::panic_any(PanickingPayload);
+      }
       panic!("a notice that the application panics at");
     }
   }

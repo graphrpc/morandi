@@ -1,11 +1,16 @@
 //! The headers that the application adds to a response.
 
-use graphql_http_proto::{ResponseHeaderError, ResponseHeaders};
+use graphql_http_proto::{LateHeaders, ResponseHeaderError, ResponseHeaders};
 
 use super::Harness;
-use crate::app::Addition;
+use crate::app::{Addition, TestApp};
 
 impl Harness {
+  /// What the last operation that began has for code that asks later.
+  pub fn late_headers(&self) -> LateHeaders<TestApp> {
+    self.handler.late.clone().expect("an operation began")
+  }
+
   /// Has the application add the header `name: value` wherever `at` runs: `begin`, or the resolver
   /// of the field with that name.
   pub fn adds(&mut self, at: &'static str, name: &str, value: impl AsRef<[u8]>) {

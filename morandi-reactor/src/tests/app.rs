@@ -215,6 +215,10 @@ impl Host<TestApp> for Script {
     }
   }
 
+  fn send(&mut self) -> bool {
+    false
+  }
+
   fn event(&mut self, event: Event) {
     self.desk().events.push(event);
   }

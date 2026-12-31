@@ -1,4 +1,3 @@
-use core::convert::Infallible;
 use std::{io, net::Ipv4Addr, path::PathBuf, sync::Arc};
 
 use bytes_1::Bytes;
@@ -19,8 +18,8 @@ pub(crate) fn spool(place: &Place, total: u64) -> Arc<Spool> {
 }
 
 /// A server shutdown guard for unit tests.
-pub(crate) fn running() -> mpsc::Sender<Infallible> {
-  mpsc::channel(0).0
+pub(crate) fn running() -> crate::running::Running {
+  crate::running::running().0
 }
 
 /// The same, and what its readers let go of.

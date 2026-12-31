@@ -179,6 +179,7 @@ pub fn failed(id: &str, message: &str) -> Frame {
 pub fn closes(code: u16) -> Frame {
   let reason = match code {
     1_001 => "Going away",
+    1_013 => "Try again later",
     4_400 => "Invalid message received",
     4_401 => "Unauthorized",
     4_403 => "Forbidden",

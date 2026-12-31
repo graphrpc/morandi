@@ -161,6 +161,12 @@ impl Harness {
   }
 
   pub fn authenticate_ticket(&mut self, ticket: Ticket, answer: Who) {
+    self.tell_who(ticket, answer);
+    self.run();
+  }
+
+  /// The same, in the middle of a turn.
+  pub(super) fn tell_who(&mut self, ticket: Ticket, answer: Who) {
     // The test application holds its principal to the ticket and the expiry it came with.
     let (mono, unix) = (self.clock.mono(), self.clock.now().unix);
     let answer = answer.map(|mut answer| {
@@ -172,7 +178,6 @@ impl Harness {
       answer
     });
     self.call(|connection, now| connection.handle_authenticated(now, ticket, answer));
-    self.run();
   }
 
   /// Answers the field with the response key `field`.
