@@ -2,14 +2,14 @@
 //! instantiation gives a type parameter where the parameter stands. A constant's type is judged as
 //! one more position, an input type.
 //!
-//! GraphQL refuses a field whose type is an input object, and an argument, a directive's argument
-//! or an input field whose type is an object or an interface: a field's type is an output type and
-//! the others' an input type. What is judged is the base of the member's type, the named
-//! type under its lists and its `!`. It is reported there, at the named type and not at the list
-//! around it, under the code the same rule has in GraphQL: the schema builder's
+//! GraphQL refuses a field whose type is an input object, and an argument, a directive's argument,
+//! an input field or a variable whose type is an object or an interface: a field's type is an
+//! output type and the others' an input type. What is judged is the base of the member's type, the
+//! named type under its lists and its `!`. It is reported there, at the named type and not at the
+//! list around it, under the code the same rule has in GraphQL: the schema builder's
 //! `field-type-not-output-type`, `argument-type-not-input-type`,
 //! `directive-argument-type-not-input-type` or `input-field-type-not-input-type`, with its label
-//! and its help.
+//! and its help, and for a variable the validator's `variables-are-input-types`.
 //!
 //! A scalar that is no collection is a type of every position, whatever its type arguments. A
 //! collection, a scalar `core`'s `@set` or `@map` makes one, holds values of its arguments, so they
@@ -61,7 +61,7 @@ use crate::graphqlx::{
   AliasTypeExpr, ApplicationId, Contribution, Cx, DefId, DefKind, Diagnostic, DiagnosticKind,
   Member, MemberId, MemberKind, Model, NamedTy, NamedTypeExpr, Site, TyId, TyKind, TypeExprId,
   TypeExprKind, TypeParamRef, Visitor,
-  code::schema,
+  code::{schema, validation},
   diagnostic::Excerpt,
   id::dense,
   positions::{
@@ -631,6 +631,8 @@ enum Position {
   DirectiveArgument,
   /// An input field's type.
   InputField,
+  /// A variable's type.
+  Variable,
   /// A constant's type.
   Constant,
 }
@@ -643,19 +645,20 @@ impl Position {
       MemberKind::Argument if member.parent().is_some() => Some(Self::Argument),
       MemberKind::Argument => Some(Self::DirectiveArgument),
       MemberKind::InputField => Some(Self::InputField),
+      MemberKind::Variable => Some(Self::Variable),
       MemberKind::EnumValue => None,
     }
   }
 
   /// The place a type parameter stands in when it stands in this position: `None` for a constant's
-  /// type, since a constant has no type parameter.
+  /// type and for a variable's, since neither a constant nor an operation has a type parameter.
   const fn place(self) -> Option<Place> {
     match self {
       Self::Field => Some(Place::Field),
       Self::Argument => Some(Place::Argument),
       Self::DirectiveArgument => Some(Place::DirectiveArgument),
       Self::InputField => Some(Place::InputField),
-      Self::Constant => None,
+      Self::Variable | Self::Constant => None,
     }
   }
 
@@ -666,6 +669,7 @@ impl Position {
       Self::Argument => schema::ARGUMENT_TYPE_NOT_INPUT_TYPE,
       Self::DirectiveArgument => schema::DIRECTIVE_ARGUMENT_TYPE_NOT_INPUT_TYPE,
       Self::InputField => schema::INPUT_FIELD_TYPE_NOT_INPUT_TYPE,
+      Self::Variable => validation::VARIABLES_ARE_INPUT_TYPES,
       Self::Constant => DiagnosticKind::ConstantTypeNotInputType.code(),
     }
   }
@@ -674,7 +678,11 @@ impl Position {
   fn class(self) -> Class {
     match self {
       Self::Field => Class::Output,
-      Self::Argument | Self::DirectiveArgument | Self::InputField | Self::Constant => Class::Input,
+      Self::Argument
+      | Self::DirectiveArgument
+      | Self::InputField
+      | Self::Variable
+      | Self::Constant => Class::Input,
     }
   }
 
@@ -685,6 +693,7 @@ impl Position {
       Self::Argument => "a field argument's type",
       Self::DirectiveArgument => "a directive argument's type",
       Self::InputField => "an input field's type",
+      Self::Variable => "a variable's type",
       Self::Constant => "a constant's type",
     }
   }
@@ -696,6 +705,7 @@ impl Position {
       Self::Argument => "an argument's type is an input type",
       Self::DirectiveArgument => "a directive's argument's type is an input type",
       Self::InputField => "an input field's type is an input type",
+      Self::Variable => "a variable's type is an input type",
       Self::Constant => "a constant's type is an input type",
     }
   }
@@ -707,6 +717,7 @@ impl Position {
       Self::Argument => "argument type is not an input type",
       Self::DirectiveArgument => "directive argument type is not an input type",
       Self::InputField => "input field type is not an input type",
+      Self::Variable => "variable type is not an input type",
       Self::Constant => DiagnosticKind::ConstantTypeNotInputType.title(),
     }
   }
@@ -723,6 +734,7 @@ impl Position {
         "a directive argument's type must be a scalar, enum or input object."
       }
       Self::InputField => "an input field's type must be a scalar, enum or input object.",
+      Self::Variable => "a variable's type must be a scalar, enum or input object.",
       Self::Constant => "a constant's type must be a scalar, enum or input object.",
     }
   }
@@ -743,6 +755,7 @@ fn what(model: &Model, member: Member<'_>, position: Position) -> String {
       format!("the argument `{name}` of the directive `@{owner}`")
     }
     (Position::InputField, _) => format!("the input field `{name}` of `{owner}`"),
+    (Position::Variable, _) => format!("the variable `${name}` of `{owner}`"),
     // A constant is no member; its own name is all it has.
     (Position::Constant, _) => format!("the constant `{name}`"),
   }

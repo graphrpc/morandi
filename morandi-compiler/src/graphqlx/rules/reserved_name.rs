@@ -107,6 +107,8 @@ impl Visitor for ReservedName {
         ),
         "input field name is reserved for introspection",
       ),
+      // GraphQL reserves no name of a variable.
+      MemberKind::Variable => return,
     };
     cx.report(
       Diagnostic::builder(code, written.location())

@@ -2,7 +2,8 @@
 //!
 //! A directive definition lists the locations its directive may be applied at, and GraphQL refuses
 //! an application anywhere else: on the schema, on a definition of a kind, a directive definition
-//! included, or on a field, an argument, an input field or an enum value, each its own location.
+//! included, or on a field, an argument, an input field, an enum value or a variable, each its own
+//! location.
 //! An argument is one location whether it is a field's or a directive definition's. Each
 //! application at a location its directive's definition does not list is reported at its path,
 //! with a label at the directive definition's name, under the code the same rule has in GraphQL:
@@ -19,7 +20,7 @@ use std::{format, vec::Vec};
 
 use crate::graphqlx::{
   ApplicationId, Contribution, Cx, DefKind, Diagnostic, DirectiveLocation, MemberKind, Resolution,
-  Visitor, code::schema, diagnostic::Excerpt,
+  RootOperation, Visitor, code::schema, diagnostic::Excerpt,
 };
 
 /// Reports each application at a location its directive's definition does not list.
@@ -139,6 +140,11 @@ fn place(cx: &Cx<'_>) -> Option<Place> {
         what: "an enum value",
         written: "ENUM_VALUE",
       },
+      MemberKind::Variable => Place {
+        location: DirectiveLocation::VariableDefinition,
+        what: "a variable",
+        written: "VARIABLE_DEFINITION",
+      },
     });
   }
   let Some(def) = cx.def() else {
@@ -148,7 +154,8 @@ fn place(cx: &Cx<'_>) -> Option<Place> {
       written: "SCHEMA",
     });
   };
-  Some(match model.def(def).kind() {
+  let def = model.def(def);
+  Some(match def.kind() {
     DefKind::Scalar => Place {
       location: DirectiveLocation::Scalar,
       what: "a scalar",
@@ -183,6 +190,28 @@ fn place(cx: &Cx<'_>) -> Option<Place> {
       location: DirectiveLocation::DirectiveDefinition,
       what: "a directive definition",
       written: "DIRECTIVE_DEFINITION",
+    },
+    DefKind::Operation => match def.operation()? {
+      RootOperation::Query => Place {
+        location: DirectiveLocation::Query,
+        what: "a query",
+        written: "QUERY",
+      },
+      RootOperation::Mutation => Place {
+        location: DirectiveLocation::Mutation,
+        what: "a mutation",
+        written: "MUTATION",
+      },
+      RootOperation::Subscription => Place {
+        location: DirectiveLocation::Subscription,
+        what: "a subscription",
+        written: "SUBSCRIPTION",
+      },
+    },
+    DefKind::Fragment => Place {
+      location: DirectiveLocation::FragmentDefinition,
+      what: "a fragment",
+      written: "FRAGMENT_DEFINITION",
     },
     DefKind::Constant | DefKind::Alias => return None,
   })

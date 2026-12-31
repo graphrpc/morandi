@@ -16,8 +16,8 @@ use crate::graphqlx::{
     TypeBound, TypeParamRef,
     satisfy::{Keys, Steps, Wanted},
     table::{
-      DefRow, ExternRow, KIND_ALIAS, KIND_LIST, KIND_NAMED, KIND_PARAM, MemberRow, PackageRow,
-      TyRow, UNSET_TY, VALUE_ENUM, VALUE_NULL, VALUE_STRING,
+      DefRow, ExecutableRow, ExternRow, KIND_ALIAS, KIND_LIST, KIND_NAMED, KIND_PARAM, MemberRow,
+      PackageRow, TyRow, UNSET_TY, VALUE_ENUM, VALUE_NULL, VALUE_STRING,
     },
   },
   package::Tier,
@@ -417,6 +417,16 @@ impl ModelBuilder {
       .defs
       .get(def.get() as usize)
       .and_then(|row: &DefRow| row.aliased)
+  }
+
+  /// The type a fragment is on, as written: `None` for any other kind, and for an id the builder
+  /// did not issue.
+  pub(crate) fn def_condition(&self, def: DefId) -> Option<TypeExprId> {
+    let rows = &self.model.executables;
+    let at = rows
+      .binary_search_by_key(&def, |row: &ExecutableRow| row.def)
+      .ok()?;
+    rows.get(at)?.condition
   }
 
   /// A constant's type, as written: `None` for any other kind, and for an id the builder did not

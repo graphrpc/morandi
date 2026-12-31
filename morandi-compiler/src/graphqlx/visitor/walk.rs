@@ -225,6 +225,13 @@ impl<'a> Walk<'a> {
       self.cx.contribution = Some(own);
       self.walk_types(visitor, aliased, Site::AliasedType);
     }
+    if let Some(condition) = def.condition()
+      && let Some(own) = def.contributions().next()
+      && self.writes(&own, home)
+    {
+      self.cx.contribution = Some(own);
+      self.walk_types(visitor, condition, Site::TypeCondition);
+    }
     if let Some(constant) = def.constant()
       && let Some(own) = def.contributions().next()
       && self.writes(&own, home)

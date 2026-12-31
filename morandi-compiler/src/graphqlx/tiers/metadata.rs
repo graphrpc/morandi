@@ -547,6 +547,7 @@ fn occurrences(builder: &ModelBuilder, def: DefId, into: &mut Vec<TypeExprId>) {
   if let Some(constant_ty) = builder.def_constant_ty(def) {
     into.push(constant_ty);
   }
+  into.extend(builder.def_condition(def));
   into.extend_from_slice(builder.def_implements(def));
   for index in 0..builder.type_param_count(def) {
     if let Some(WrittenParam {
@@ -575,13 +576,16 @@ fn input_kind(kind: DefKind) -> bool {
     | DefKind::Interface
     | DefKind::Union
     | DefKind::Directive
-    | DefKind::Constant => false,
+    | DefKind::Constant
+    | DefKind::Operation
+    | DefKind::Fragment => false,
   }
 }
 
 /// Whether `def` is a root of what is used outside metadata, before any reach, given what
 /// metadata reaches, `reached`: a scalar, an enum, an input object or a type alias `reached` does
-/// not hold; every object, interface, union and constant; and an executable directive. A match
+/// not hold; every object, interface, union, constant, operation and fragment; and an executable
+/// directive. A match
 /// with no wildcard arm, so that a kind added later stops the build here until it is said what it
 /// is.
 fn runtime_root(builder: &ModelBuilder, def: DefId, reached: &[bool]) -> bool {
@@ -592,7 +596,12 @@ fn runtime_root(builder: &ModelBuilder, def: DefId, reached: &[bool]) -> bool {
     DefKind::Scalar | DefKind::Enum | DefKind::InputObject | DefKind::Alias => {
       !reached.get(def.get() as usize).copied().unwrap_or(false)
     }
-    DefKind::Object | DefKind::Interface | DefKind::Union | DefKind::Constant => true,
+    DefKind::Object
+    | DefKind::Interface
+    | DefKind::Union
+    | DefKind::Constant
+    | DefKind::Operation
+    | DefKind::Fragment => true,
     DefKind::Directive => executable_directive(builder, def),
   }
 }

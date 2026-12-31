@@ -21,7 +21,7 @@ use super::{
   def::{Collection, DefKind, Origin, Primitive},
   member::MemberKind,
   module::ModuleKind,
-  schema::Root,
+  schema::{Root, RootOperation},
   ty::PathRoot,
   value::LiteralKind,
 };
@@ -170,6 +170,8 @@ pub(super) struct ModuleRow {
 pub(super) struct DefRow {
   pub(super) kind: DefKind,
   pub(super) name: Sym,
+  /// Whether its name is another definition's of its module, so that no path and no lookup finds it.
+  pub(super) outnamed: bool,
   pub(super) module: ModuleId,
   /// Where its name is written.
   pub(super) location: Location,
@@ -198,7 +200,8 @@ pub(super) struct DefRow {
   pub(super) default: Option<ValueId>,
   /// Its applications, every contribution's, in the model's listed-application pool.
   pub(super) applications: Run,
-  /// Its direct members: fields, input fields, enum values, or a directive's arguments.
+  /// Its direct members: fields, input fields, enum values, a directive's arguments, or an
+  /// operation's or a fragment's variables.
   pub(super) members: IdRange<MemberId>,
   /// A directive definition's locations, in the model's location pool.
   pub(super) locations: Run,
@@ -220,6 +223,17 @@ pub(super) struct DefRow {
   /// Its closed instantiations, in the model's instantiation pool: derived when the model is
   /// finished.
   pub(super) instantiations: Run,
+}
+
+/// What an operation or a fragment has that no other definition does. Appended by lowering, one for
+/// each of them, by definition.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct ExecutableRow {
+  pub(super) def: DefId,
+  /// Which operation it is: `None` for a fragment.
+  pub(super) operation: Option<RootOperation>,
+  /// The type a fragment is on, as written: `None` for an operation.
+  pub(super) condition: Option<TypeExprId>,
 }
 
 /// The definition of a definition, one of its extensions, or one of the schema's: what one

@@ -307,17 +307,20 @@ impl Visitor for TierViolation {
     if directive == keys.heap {
       // A field's, a field's argument's or an input field's outside compile-time metadata, which
       // counts nowhere: not a directive definition's argument, nor a metadata definition's input
-      // field, nor an enum value's. Under `Options::judged_metadata`, metadata is judged too.
-      let position = cx
-        .member()
-        .is_some_and(|member: MemberId| model.member(member).kind() != MemberKind::EnumValue)
-        && !exempt(
-          model,
-          self.judge_metadata,
-          cx.def(),
-          cx.site(),
-          cx.application(),
-        );
+      // field, nor an enum value's or a variable's, where it may not stand. Under
+      // `Options::judged_metadata`, metadata is judged too.
+      let position = cx.member().is_some_and(|member: MemberId| {
+        !matches!(
+          model.member(member).kind(),
+          MemberKind::EnumValue | MemberKind::Variable
+        )
+      }) && !exempt(
+        model,
+        self.judge_metadata,
+        cx.def(),
+        cx.site(),
+        cx.application(),
+      );
       if !position || declared >= Tier::Alloc {
         return;
       }

@@ -9,7 +9,9 @@ use morandi_codegen::{
   DiagnosticKind as CodegenKind, ExternPackage, InterfaceOptions, SerdeOptions,
   diagnostic::Code,
   fragment::{self, Fragment},
-  graphqlx::{DiagnosticKind, IntegerArithmetic, Layout, Limits, Lowering, Options, Tier, schema},
+  graphqlx::{
+    DiagnosticKind, IntegerArithmetic, Layout, Limits, Lowering, Options, Tier, schema, validation,
+  },
   syn::{Ident, Path},
 };
 use toml::Spanned;
@@ -465,6 +467,7 @@ fn catalogue() -> impl Iterator<Item = Code> {
     .iter()
     .map(DiagnosticKind::code)
     .chain(schema::ALL.iter().copied())
+    .chain(validation::ALL.iter().copied())
     .chain(CodegenKind::ALL.iter().map(CodegenKind::code))
 }
 

@@ -189,10 +189,11 @@ fn described(model: &Model, holder: Holder) -> String {
     Holder::Def(def) => {
       let definition = model.def(def);
       let name = Excerpt(definition.name().as_bytes());
-      if definition.kind() == DefKind::Directive {
-        format!("the directive `@{name}`")
-      } else {
-        format!("the type `{name}`")
+      match definition.kind() {
+        DefKind::Directive => format!("the directive `@{name}`"),
+        DefKind::Operation => format!("the operation `{name}`"),
+        DefKind::Fragment => format!("the fragment `{name}`"),
+        _ => format!("the type `{name}`"),
       }
     }
     Holder::Member(member) => {
@@ -210,6 +211,7 @@ fn described(model: &Model, holder: Holder) -> String {
         }
         (MemberKind::InputField, _) => format!("the input field `{name}` of `{owner}`"),
         (MemberKind::EnumValue, _) => format!("the value `{name}` of the enum `{owner}`"),
+        (MemberKind::Variable, _) => format!("the variable `${name}` of `{owner}`"),
       }
     }
   }

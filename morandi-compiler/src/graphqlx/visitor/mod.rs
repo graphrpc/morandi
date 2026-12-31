@@ -67,9 +67,9 @@ impl Packages {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, IsVariant)]
 #[non_exhaustive]
 pub enum Site {
-  /// A member's type: a field's, an argument's or an input field's.
+  /// A member's type: a field's, an argument's, an input field's or a variable's.
   MemberType,
-  /// A member's default value: a field's, an argument's or an input field's.
+  /// A member's default value: a field's, an argument's, an input field's or a variable's.
   Default,
   /// An entry of a definition's `implements`.
   Implements,
@@ -77,6 +77,8 @@ pub enum Site {
   UnionMember,
   /// An alias's aliased type, as written.
   AliasedType,
+  /// The type a fragment is on, as written behind its `on`.
+  TypeCondition,
   /// A constant's type, as written.
   ConstantType,
   /// A constant's value.

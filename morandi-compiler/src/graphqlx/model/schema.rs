@@ -11,7 +11,8 @@ use super::{
   table::{BUILTIN_DIRECTIVES, BUILTIN_TYPES},
 };
 
-/// One of the three root operations a schema has a type for.
+/// One of the three root operations: a schema has a type for each, and an operation of a document
+/// is one of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, IsVariant)]
 #[non_exhaustive]
 pub enum RootOperation {
@@ -24,6 +25,16 @@ pub enum RootOperation {
 }
 
 impl RootOperation {
+  /// Its keyword: `query`, `mutation` or `subscription`.
+  #[inline]
+  pub const fn as_str(self) -> &'static str {
+    match self {
+      Self::Query => "query",
+      Self::Mutation => "mutation",
+      Self::Subscription => "subscription",
+    }
+  }
+
   /// Its slot among the schema's roots.
   pub(super) const fn index(self) -> usize {
     match self {

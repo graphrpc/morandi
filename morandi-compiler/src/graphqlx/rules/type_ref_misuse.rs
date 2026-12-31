@@ -14,16 +14,16 @@
 //! the definition an occurrence resolved to, never by a spelling. Each is
 //! `morandi::graphqlx::typeref-misuse`.
 //!
-//! And an argument of a field, which an operation sets, is refused when a value of its type can
-//! hold an input field of type `TypeRef`, under lists alone: through lists, collections' arguments,
-//! unions and input objects, each of their arguments that a value of it holds, which an input
-//! object's fields and a union's members alone say, over every package's definitions together, so that the root package's
-//! argument of a dependency's input object that only the dependency's directives take is refused
-//! in the root package. It is reported at the argument's type, labelled at the field of type
-//! `TypeRef` a value can reach first, under the same code. A scalar that is no collection hides its
-//! arguments, which no value of it holds. A `TypeRef` the argument's type names under lists alone
-//! is the first half's refusal, and not this one's. A directive's arguments are metadata, and are
-//! not judged.
+//! And an argument of a field, which an operation sets, and a variable of one are refused when a
+//! value of its type can hold an input field of type `TypeRef`, under lists alone: through lists,
+//! collections' arguments, unions and input objects, each of their arguments that a value of it
+//! holds, which an input object's fields and a union's members alone say, over every package's
+//! definitions together, so that the root package's argument of a dependency's input object that
+//! only the dependency's directives take is refused in the root package. It is reported at the
+//! argument's type, labelled at the field of type `TypeRef` a value can reach first, under the same
+//! code. A scalar that is no collection hides its arguments, which no value of it holds. A
+//! `TypeRef` the argument's type names under lists alone is the first half's refusal, and not this
+//! one's. A directive's arguments are metadata, and are not judged.
 //!
 //! The same is met after substitution. A type parameter is reached from an operation's argument
 //! where a field argument's type holds it, through lists, collections, the definitions it is
@@ -69,9 +69,10 @@ use crate::graphqlx::{
 use super::{Nesting, Silence, own_contribution};
 
 /// Reports each occurrence of `TypeRef` that is not, under lists alone, the type of a directive
-/// definition's argument or of an input field; each field's argument a value of whose type can
-/// hold an input field of type `TypeRef`; and each occurrence and application whose type gives a
-/// type parameter an operation's argument reaches, or whose fill gives one, such a type.
+/// definition's argument or of an input field; each field's argument and each variable a value of
+/// whose type can hold an input field of type `TypeRef`; and each occurrence and application whose
+/// type gives a type parameter an operation's argument reaches, or whose fill gives one, such a
+/// type.
 ///
 /// It reads where each type parameter stands from the walk's shared table and finds what a value of
 /// each input object can reach in `begin`, over every package's definitions; reads an occurrence,
@@ -173,13 +174,11 @@ impl Visitor for TypeRefMisuse {
   fn enter_member(&mut self, cx: &mut Cx<'_>, member: MemberId) {
     let model = cx.model();
     let argument = model.member(member);
-    if argument.kind() != MemberKind::Argument {
+    // What comes from outside: a field's argument, and a variable. A directive definition's
+    // argument has no field above it.
+    if argument.kind() != MemberKind::Variable && argument.parent().is_none() {
       return;
     }
-    // A directive definition's argument has no field above it.
-    let Some(field) = argument.parent() else {
-      return;
-    };
     let Some(ty) = argument.ty() else {
       return;
     };
@@ -195,15 +194,21 @@ impl Visitor for TypeRefMisuse {
     };
     let held = model.member(held);
     let kind = DiagnosticKind::TypeRefMisuse;
+    let name = Excerpt(argument.name().as_bytes());
+    let owner = Excerpt(model.def(argument.owner()).name().as_bytes());
+    let takes = match argument.parent() {
+      Some(field) => format!(
+        "the argument `{name}` of the field `{}` of `{owner}`",
+        Excerpt(model.member(field).name().as_bytes())
+      ),
+      None => format!("the variable `${name}` of `{owner}`"),
+    };
     cx.report(
       Diagnostic::builder(kind.code(), occurrence.location())
         .severity(kind.severity())
         .message(format!(
-          "the argument `{}` of the field `{}` of `{}` takes a value that can hold the input field \
-           `{}` of `{}`, whose type is `TypeRef`, which only a directive's arguments may reach",
-          Excerpt(argument.name().as_bytes()),
-          Excerpt(model.member(field).name().as_bytes()),
-          Excerpt(model.def(argument.owner()).name().as_bytes()),
+          "{takes} takes a value that can hold the input field `{}` of `{}`, whose type is \
+           `TypeRef`, which only a directive's arguments may reach",
           Excerpt(held.name().as_bytes()),
           Excerpt(model.def(held.owner()).name().as_bytes())
         ))

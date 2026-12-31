@@ -66,6 +66,8 @@ impl Visitor for RootOperationTypeNotObject {
             DefKind::Directive => "a directive",
             DefKind::Constant => "a constant",
             DefKind::Alias => "a type alias",
+            DefKind::Operation => "an operation",
+            DefKind::Fragment => "a fragment",
           };
           format!(
             "the {keyword} root operation type `{}` is {what}, and a root operation type is an \
@@ -87,6 +89,8 @@ impl Visitor for RootOperationTypeNotObject {
               DefKind::Directive => "a directive",
               DefKind::Constant => "a constant",
               DefKind::Alias => "a type alias",
+              DefKind::Operation => "an operation",
+              DefKind::Fragment => "a fragment",
             };
             format!(
               "the {keyword} root operation type `{}` is {what}, and a root operation type is an \

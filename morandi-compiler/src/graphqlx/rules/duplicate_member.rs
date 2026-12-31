@@ -1,14 +1,15 @@
 //! Distinct members: a definition's members have distinct names, and so have a field's arguments.
 //!
 //! GraphQL refuses a name written twice in one list of members: an object's or an interface's
-//! fields, an input object's fields, an enum's values, a directive's arguments, and a field's
-//! arguments. A definition's list is everything it holds, its own contribution's members and then
-//! each extension's, so a member an extension repeats is the same mistake as one the definition
-//! writes twice. Each member whose name an earlier member of its list has is reported at its name,
-//! with a label at the first member of that name, under the code the same rule has in GraphQL:
-//! the schema builder's `duplicate-field-name`, `duplicate-input-field-name`,
-//! `duplicate-enum-value`, `duplicate-directive-argument-name` or `duplicate-argument-name`, with
-//! its labels.
+//! fields, an input object's fields, an enum's values, a directive's arguments, a field's
+//! arguments, and the variables of an operation. A definition's list is everything it holds, its
+//! own contribution's members and then each extension's, so a member an extension repeats is the
+//! same mistake as one the definition writes twice. Each member whose name an earlier member of its
+//! list has is reported at its name, with a label at the first member of that name, under the code
+//! the same rule has in GraphQL: the schema builder's `duplicate-field-name`,
+//! `duplicate-input-field-name`, `duplicate-enum-value`, `duplicate-directive-argument-name` or
+//! `duplicate-argument-name`, with its labels, and for two variables the validator's
+//! `variable-uniqueness`.
 //!
 //! Two definitions of one name are two definitions, each with its own members: the declarations
 //! report the second, and its members are not compared with the first's.
@@ -26,7 +27,9 @@ use crate::kernel::duplicates::Duplicates;
 
 use crate::graphqlx::{
   Contribution, Cx, DefId, DefKind, Diagnostic, IdRange, MemberId, MemberKind, Model, Sym, Visitor,
-  code::schema, diagnostic::Excerpt, id::dense,
+  code::{schema, validation},
+  diagnostic::Excerpt,
+  id::dense,
 };
 
 use super::supplied;
@@ -66,6 +69,8 @@ enum List {
   DirectiveArguments,
   /// A field's arguments.
   FieldArguments,
+  /// An operation's or a fragment's variables.
+  Variables,
 }
 
 impl Visitor for DuplicateMember {
@@ -85,6 +90,7 @@ impl Visitor for DuplicateMember {
       DefKind::InputObject => (definition.input_fields(), List::InputFields),
       DefKind::Enum => (definition.enum_values(), List::EnumValues),
       DefKind::Directive => (definition.arguments(), List::DirectiveArguments),
+      DefKind::Operation | DefKind::Fragment => (definition.variables(), List::Variables),
       DefKind::Scalar | DefKind::Union | DefKind::Constant | DefKind::Alias => return,
     };
     let Some(mut seen) = scan(model, members) else {
@@ -193,6 +199,12 @@ fn report(cx: &mut Cx<'_>, list: List, member: MemberId, first: MemberId) {
       schema::DUPLICATE_DIRECTIVE_ARGUMENT_NAME,
       format!("the directive `@{owner}` declares the argument `{name}` again"),
       "duplicate directive argument",
+      "first declared here",
+    ),
+    List::Variables => (
+      validation::VARIABLE_UNIQUENESS,
+      format!("`{owner}` declares the variable `${name}` again"),
+      "duplicate variable",
       "first declared here",
     ),
     List::FieldArguments => {

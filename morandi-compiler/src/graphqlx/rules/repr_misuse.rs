@@ -19,9 +19,9 @@
 //! Each is `morandi::graphqlx::repr-misuse`. `@repr` and its arguments are found by the definition
 //! the application resolved to, and by their names among the library's own arguments. What `for`
 //! names is not judged: any definition a type value names. Nothing else is: an `@repr` on a
-//! definition or an enum value stands where `@repr` may not, which is not this rule's to say; and
-//! a `for` or a `lang` that did not coerce, or did not resolve, was reported where it is written,
-//! within a contribution this rule then says nothing about.
+//! definition, an enum value or a variable stands where `@repr` may not, which is not this rule's to
+//! say; and a `for` or a `lang` that did not coerce, or did not resolve, was reported where it is
+//! written, within a contribution this rule then says nothing about.
 //!
 //! The rule reads the public model and nothing else.
 
@@ -87,7 +87,10 @@ impl Visitor for ReprMisuse {
     };
     let model = cx.model();
     let position = model.member(member);
-    if position.kind() == MemberKind::EnumValue {
+    if matches!(
+      position.kind(),
+      MemberKind::EnumValue | MemberKind::Variable
+    ) {
       return;
     }
     if cx

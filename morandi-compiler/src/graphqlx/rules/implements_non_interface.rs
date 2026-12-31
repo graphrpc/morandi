@@ -50,7 +50,9 @@ impl Visitor for ImplementsNonInterface {
       | DefKind::InputObject
       | DefKind::Directive
       | DefKind::Constant
-      | DefKind::Alias => return,
+      | DefKind::Alias
+      | DefKind::Operation
+      | DefKind::Fragment => return,
     };
     if definition.implements().is_empty() || !supplied(cx, def) {
       return;
@@ -75,6 +77,8 @@ impl Visitor for ImplementsNonInterface {
               DefKind::Directive => "a directive",
               DefKind::Constant => "a constant",
               DefKind::Alias => "a type alias",
+              DefKind::Operation => "an operation",
+              DefKind::Fragment => "a fragment",
             };
             format!(
               "`{}`, which is {kind} and no interface",
@@ -102,6 +106,8 @@ impl Visitor for ImplementsNonInterface {
                     DefKind::Directive => "a directive",
                     DefKind::Constant => "a constant",
                     DefKind::Alias => "a type alias",
+                    DefKind::Operation => "an operation",
+                    DefKind::Fragment => "a fragment",
                   };
                   format!(
                     "`{}`, which is {kind} and no interface",
