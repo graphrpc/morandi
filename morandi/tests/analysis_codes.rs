@@ -8,6 +8,9 @@
 //!
 //! The registry golden holds no row for a constant: each constant IS a `SchemaErrorKind`'s code,
 //! whose row the golden has, and two rows with one code are what `diagnostic_codes.rs` refuses.
+//!
+//! `graphqlx::validation` is the same for the rules over operations and fragments, whose codes are
+//! those of GraphQL's `Rule`s.
 #![cfg(all(
   any(feature = "std", feature = "alloc"),
   feature = "analysis",
@@ -17,10 +20,10 @@
 use morandi::{
   analysis::graphqlx::{
     Analysis, DiagnosticKind, Layout, Limits, Options, Package, SourceFile, Tier, analyze, schema,
-    test_support::RULES,
+    test_support::RULES, validation,
   },
   diagnostic::{Code, Diagnose},
-  validator::SchemaErrorKind,
+  validator::{Rule, SchemaErrorKind},
 };
 
 // The draft §3 corpus: an SDL for each kind of the schema builder's that a parsed document reaches.
@@ -430,7 +433,59 @@ fn every_registered_code_is_reported_or_listed() {
   }
 }
 
-/// The sentence of the README that says how many codes there are says how many the two lists hold.
+/// Each code that the analysis shares with GraphQL's validator of documents, with the validator's
+/// rule it is, and a document that makes the analysis report it.
+const SHARED_VALIDATION: &[(Code, Rule, &str)] = &[
+  (
+    validation::OPERATION_NAME_UNIQUENESS,
+    Rule::OperationNameUniqueness,
+    "query Q { a } query Q { a }",
+  ),
+  (
+    validation::FRAGMENT_NAME_UNIQUENESS,
+    Rule::FragmentNameUniqueness,
+    "fragment F on Query { a } fragment F on Query { a }",
+  ),
+  (
+    validation::VARIABLE_UNIQUENESS,
+    Rule::VariableUniqueness,
+    "query Q($a: Int, $a: Int) { a }",
+  ),
+  (
+    validation::VARIABLES_ARE_INPUT_TYPES,
+    Rule::VariablesAreInputTypes,
+    "query Q($a: Query) { a }",
+  ),
+];
+
+/// `validation::ALL` lists each shared code of a document once, each is the validator's own, and
+/// the analysis reports each.
+#[test]
+fn each_code_of_a_document_is_the_validators_and_is_reported() {
+  let listed: Vec<Code> = SHARED_VALIDATION.iter().map(|row| row.0).collect();
+  assert_eq!(validation::ALL, listed);
+  for (code, rule, document) in SHARED_VALIDATION {
+    assert_eq!(*code, rule.code(), "{rule:?}");
+    let text = format!("type Query {{ a: Int }} {document}");
+    let found: Vec<Code> = analyzed(&text)
+      .diagnostics()
+      .iter()
+      .map(|report| report.code())
+      .collect();
+    assert_eq!(found, [*code], "{document}");
+  }
+  for (rule, codes) in RULES {
+    for code in *codes {
+      assert!(
+        !code.as_str().starts_with("morandi::validation::") || validation::ALL.contains(code),
+        "`{rule}` lists `{code}`, which `validation::ALL` does not hold"
+      );
+    }
+  }
+}
+
+/// The sentence of the README that says how many codes there are says how many the three lists
+/// hold.
 #[test]
 fn the_readme_counts_the_codes() {
   let readme = include_str!("../README.md");
@@ -440,6 +495,7 @@ fn the_readme_counts_the_codes() {
       DiagnosticKind::ALL.len()
     ),
     format!("and {} of GraphQL's, `morandi::schema`", schema::ALL.len()),
+    format!("and {} of its validator's", validation::ALL.len()),
   ] {
     assert!(readme.contains(&sentence), "the README says: {sentence}");
   }

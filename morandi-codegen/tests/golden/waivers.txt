@@ -8,6 +8,7 @@ morandi::graphqlx::invalid-directory-name denied
 morandi::graphqlx::module-defined-twice denied
 morandi::graphqlx::module-type-collision denied
 morandi::graphqlx::unknown-item denied
+morandi::graphqlx::unnamed-operation denied
 morandi::graphqlx::unknown-package denied
 morandi::graphqlx::unresolved-path denied
 morandi::graphqlx::ambiguous-glob denied
@@ -37,8 +38,10 @@ morandi::graphqlx::duplicate-default denied
 morandi::graphqlx::ambiguous-union-value denied
 morandi::graphqlx::parameter-typed-default denied
 morandi::graphqlx::schema-outside-root denied
+morandi::graphqlx::operation-outside-root denied
 morandi::graphqlx::orphan-extension denied
 morandi::graphqlx::generic-enum denied
+morandi::graphqlx::generic-executable denied
 morandi::graphqlx::marker-misuse denied
 morandi::graphqlx::collection-arity denied
 morandi::graphqlx::typeref-misuse denied
@@ -124,3 +127,7 @@ morandi::schema::duplicate-union-member denied
 morandi::schema::circular-non-null-input-field denied
 morandi::schema::circular-one-of-input-field denied
 morandi::schema::input-object-default-value-cycle denied
+morandi::validation::operation-name-uniqueness denied
+morandi::validation::fragment-name-uniqueness denied
+morandi::validation::variable-uniqueness denied
+morandi::validation::variables-are-input-types denied

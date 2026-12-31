@@ -2,9 +2,9 @@
 
 use std::format;
 
-use super::{DiagnosticKind, schema};
+use super::{DiagnosticKind, schema, validation};
 
-/// The sentence of the README that counts the codes says how many the two lists hold.
+/// The sentence of the README that counts the codes says how many the three lists hold.
 #[test]
 fn the_readme_counts_the_codes() {
   let readme = include_str!("../../../README.md");
@@ -17,6 +17,7 @@ fn the_readme_counts_the_codes() {
       "`graphqlx::schema::ALL` the {} of GraphQL's",
       schema::ALL.len()
     ),
+    format!("the {} it shares over documents", validation::ALL.len()),
   ] {
     assert!(readme.contains(&sentence), "the README says: {sentence}");
   }

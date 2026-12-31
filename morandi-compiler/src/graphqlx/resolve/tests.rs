@@ -47,6 +47,7 @@ fn bare(modules: &[ModuleEntry], budget: u32) -> Scopes<'_> {
     max_use_depth: 32,
     near: Cell::new(budget),
     has_constants: false,
+    has_others: false,
   }
 }
 

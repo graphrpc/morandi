@@ -507,7 +507,7 @@ fn a_schema_without_the_base_at_its_path_has_no_lookups() {
 fn the_refused_names_are_the_ones_the_analyzer_replaces() {
   // Read off the analyzer: of every name `core`, `alloc` and `std` define and GraphQL's five
   // scalars, which they hold as second names, a definition in the root package's root module
-  // replaces exactly the built-ins the base refuses, and keeps no definition of its own.
+  // replaces exactly the built-ins the base refuses: the package's name is then the built-in's.
   let bare = analyze(&[("schema.graphqlx", "type Query { ok: Int }\n")]);
   let model = bare.model();
   let mut directives: BTreeSet<String> = BTreeSet::new();
@@ -529,7 +529,9 @@ fn the_refused_names_are_the_ones_the_analyzer_replaces() {
   let replaced = |namespace: Namespace, definition: String, canonical: String| -> bool {
     let text = format!("type Query {{ ok: Int }}\n{definition}\n");
     let analysis = analyze(&[("schema.graphqlx", text.as_str())]);
-    analysis.model().lookup(namespace, canonical).is_none()
+    let model = analysis.model();
+    let found = model.lookup(namespace, canonical).expect("the name");
+    model.def(found).origin() != Origin::User
   };
   let replaced_directives: BTreeSet<&str> = directives
     .iter()

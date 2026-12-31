@@ -7,7 +7,7 @@ use morandi::{
   analysis::graphqlx::{
     Analysis, DefId, DefKind, Diagnostic, DiagnosticKind, Layout, Limits, Model, ModuleId,
     ModuleKind, Namespace, Options, Origin, Package, PackageId, SourceFile, SourceId, Tier,
-    analyze,
+    analyze, test_support::resolve,
   },
   diagnostic::{Diagnose, Location},
   lexer::tokora::SimpleSpan,
@@ -367,6 +367,101 @@ fn two_definitions_of_one_name_in_one_namespace_of_one_module_are_reported() {
   // The duplicate is the definition that has errors.
   assert!(!model.def(held[0]).has_errors());
   assert!(model.def(held[1]).has_errors());
+}
+
+/// What can write a name `N` in a module, each in the namespace that it is named in: `None` for what
+/// brings a name and defines nothing by it.
+const WRITERS: &[(&str, Option<Namespace>)] = &[
+  ("type N { a: i32 }", Some(Namespace::Type)),
+  ("interface N { a: i32 }", Some(Namespace::Type)),
+  ("union N = ~::Stock", Some(Namespace::Type)),
+  ("enum N { A }", Some(Namespace::Type)),
+  ("scalar N", Some(Namespace::Type)),
+  ("type N = ~::Stock", Some(Namespace::Type)),
+  ("const N: i32 = 1", Some(Namespace::Type)),
+  (
+    "fragment N on ~::Stock { __typename }",
+    Some(Namespace::Type),
+  ),
+  ("directive @N on FIELD", Some(Namespace::Directive)),
+  ("query N { __typename }", Some(Namespace::Operation)),
+  ("mod N { type A { a: i32 } }", None),
+  ("use ~::other::{N}", None),
+];
+
+/// A lookup finds the definition that a path of the name means, whichever two write the name, in
+/// whichever order, and never one that was refused it: in the root module, where a scalar or a
+/// directive of GraphQL's own names is the built-in, and in one below it.
+#[test]
+fn a_lookup_finds_what_a_path_of_the_name_means() {
+  let other = "type Query { a: i32 } type Mutation { a: i32 } type Stock { count: i32 } \
+               mod other { type X { a: i32 } directive @X on FIELD type Int { a: i32 } \
+               directive @Int on FIELD type skip { a: i32 } directive @skip on FIELD }";
+  let nothing: &[(&str, Option<Namespace>)] = &[("", None)];
+  for (name, below) in [("X", false), ("X", true), ("Int", false), ("skip", false)] {
+    for &(one, first) in WRITERS {
+      for &(two, second) in WRITERS.iter().chain(nothing) {
+        let written = format!("{one} {two}").replace('N', name);
+        let (text, within) = if below {
+          (format!("mod deep {{ {written} }}"), "::deep")
+        } else {
+          (written, "")
+        };
+        let root: Package<&str> = Package::new("app", Layout::Flat, Tier::Std).with_files([
+          SourceFile::new("a.graphqlx", other),
+          SourceFile::new("b.graphqlx", text.as_str()),
+        ]);
+        let analysis = analyze(&root, &[], &Limits::new(), &Options::new());
+        let model = analysis.model();
+        let found = |namespace: Namespace| {
+          let path = format!("^::app{within}::{name}");
+          let spelled = match namespace {
+            Namespace::Directive => format!("@{path}"),
+            Namespace::Operation => format!("query {path}"),
+            _ => path,
+          };
+          model.lookup(namespace, spelled)
+        };
+        for (namespace, sign) in [(Namespace::Type, ""), (Namespace::Directive, "@")] {
+          let path = format!("{sign}~{within}::{name}");
+          let meant = resolve(&root, &[], "^::app", &[], &path);
+          // A path of a constant or of a fragment names it, and is refused where a type is wanted.
+          let named = found(namespace).filter(|&def: &DefId| {
+            !matches!(model.def(def).kind(), DefKind::Constant | DefKind::Fragment)
+          });
+          let named = named.map(|def: DefId| model.canonical_name(def).to_string());
+          assert_eq!(named, meant, "`{path}`: {text}");
+        }
+        for namespace in [Namespace::Type, Namespace::Directive, Namespace::Operation] {
+          let found = found(namespace);
+          let defines = [first, second].contains(&Some(namespace));
+          assert_eq!(found.is_some(), defines, "{namespace:?}: {text}");
+          let Some(found) = found else {
+            continue;
+          };
+          // Of GraphQL's own names a scalar and a directive that keeps one is the built-in itself.
+          let own = match model.def(found).kind() {
+            DefKind::Scalar => name == "Int",
+            DefKind::Directive => name == "skip",
+            _ => false,
+          };
+          let origin = if own { Origin::BuiltIn } else { Origin::User };
+          assert_eq!(model.def(found).origin(), origin, "{namespace:?}: {text}");
+          for report in reported(&analysis) {
+            let taken = [
+              "morandi::schema::duplicate-type-name",
+              "morandi::schema::duplicate-directive-definition",
+              "morandi::validation::fragment-name-uniqueness",
+              "morandi::validation::operation-name-uniqueness",
+            ];
+            if taken.contains(&report.code().as_str()) {
+              assert_ne!(model.def(found).location(), report.primary(), "{text}");
+            }
+          }
+        }
+      }
+    }
+  }
 }
 
 #[test]

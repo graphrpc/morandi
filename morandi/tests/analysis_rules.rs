@@ -76,6 +76,9 @@ const DUPLICATE_ARGUMENT_NAME: &str = "morandi::schema::duplicate-argument-name"
 const DUPLICATE_ENUM_VALUE: &str = "morandi::schema::duplicate-enum-value";
 const DUPLICATE_INPUT_FIELD_NAME: &str = "morandi::schema::duplicate-input-field-name";
 const DUPLICATE_DIRECTIVE_ARGUMENT_NAME: &str = "morandi::schema::duplicate-directive-argument-name";
+const VARIABLE_UNIQUENESS: &str = "morandi::validation::variable-uniqueness";
+const VARIABLES_ARE_INPUT_TYPES: &str = "morandi::validation::variables-are-input-types";
+const OPERATION_OUTSIDE: &str = "morandi::graphqlx::operation-outside-root";
 
 /// GraphQL's codes for a definition that holds members and holds none, by its kind.
 const EMPTY_FIELDS_DEFINITION: &str = "morandi::schema::empty-fields-definition";
@@ -3003,6 +3006,12 @@ const FIXTURES: &[(Code, Fixture)] = &[
     Code::new(DUPLICATE_DIRECTIVE_ARGUMENT_NAME),
     a_duplicate_directive_argument,
   ),
+  (Code::new(VARIABLE_UNIQUENESS), two_variables_of_one_name),
+  (
+    Code::new(VARIABLES_ARE_INPUT_TYPES),
+    a_variable_typed_by_an_object,
+  ),
+  (Code::new(OPERATION_OUTSIDE), a_dependencys_operation),
   (Code::new(EMPTY_FIELDS_DEFINITION), an_empty_type),
   (Code::new(EMPTY_UNION_MEMBERS), an_empty_union),
   (Code::new(EMPTY_ENUM_VALUES), an_empty_enum),
@@ -3262,6 +3271,35 @@ fn a_field_typed_by_an_input() -> Analysis {
 /// A field's argument typed by an object.
 fn an_argument_typed_by_an_object() -> Analysis {
   analyze_one("type Query { ok(a: Query): Int }")
+}
+
+/// An operation that declares two variables of one name.
+fn two_variables_of_one_name() -> Analysis {
+  analyze_one("type Query { ok: Int } query Q($a: Int, $a: Int) { ok }")
+}
+
+/// A variable typed by an object.
+fn a_variable_typed_by_an_object() -> Analysis {
+  analyze_one("type Query { ok: Int } query Q($a: Query) { ok }")
+}
+
+/// A dependency that defines an operation.
+fn a_dependencys_operation() -> Analysis {
+  let root = package(
+    "app",
+    Layout::Flat,
+    &[("schema.graphqlx", "type Query {\n  ok: Int\n}\n")],
+  )
+  .with_dependencies(["geo"]);
+  let geo = package(
+    "geo",
+    Layout::Flat,
+    &[(
+      "geo.graphqlx",
+      "type Point {\n  x: Int\n}\nquery Where {\n  x\n}\n",
+    )],
+  );
+  analyze(&root, &[geo], &Limits::new(), &Options::new())
 }
 
 /// A constant typed by an object.

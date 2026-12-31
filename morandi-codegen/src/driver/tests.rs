@@ -1,7 +1,7 @@
 use quote::format_ident;
 use morandi_compiler::graphqlx::{
   Analysis, Def, Diagnostic, DiagnosticKind as MorandiKind, Layout, Limits, Namespace, Options,
-  Package, SourceFile, Tier, analyze as analyze_packages, schema,
+  Package, SourceFile, Tier, analyze as analyze_packages, schema, validation,
 };
 use syn::parse_quote;
 use tokora::diagnostic::{Code, Diagnose, Location, Severity};
@@ -129,7 +129,8 @@ fn a_truncated_list_is_analysis_not_ok_whatever_is_waived() {
   let every = MorandiKind::ALL
     .iter()
     .map(MorandiKind::code)
-    .chain(schema::ALL.iter().copied());
+    .chain(schema::ALL.iter().copied())
+    .chain(validation::ALL.iter().copied());
   let options = CodegenOptions::new().with_waived(every);
   let help = refused(&analysis, &generate(&analysis, &options));
   assert!(help.contains("Limits::max_diagnostics"), "{help}");
@@ -1060,4 +1061,25 @@ fn a_types_own_default_asks_for_nothing() {
       output.diagnostics()
     );
   }
+}
+
+/// An operation and a fragment are of kinds that have no item yet: each is told at its name, and no
+/// file leaves one out in silence.
+#[test]
+fn a_document_is_told_to_have_no_item() {
+  let text = "type Query { a: Int }\nquery Search($a: Int) { a }\nfragment Card on Query { a }\n";
+  let analysis = analyze(&[("schema.graphqlx", text)]);
+  assert!(analysis.is_ok(), "{:#?}", analysis.diagnostics());
+  let output = generate(&analysis, &CodegenOptions::new());
+  assert!(output.file().is_none());
+  let found: Vec<(Code, &str)> = output
+    .diagnostics()
+    .iter()
+    .map(|report| {
+      let span = report.primary().span().expect("a place");
+      (report.code(), &text[span.start()..span.end()])
+    })
+    .collect();
+  let unsupported = DiagnosticKind::Unsupported.code();
+  assert_eq!(found, [(unsupported, "Search"), (unsupported, "Card")]);
 }

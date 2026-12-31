@@ -77,7 +77,7 @@ rule_set! {
 #[test]
 fn the_set_morandi_ships_lists_each_rule_with_its_codes() {
   let table: &[(&str, &[Code])] = Rules::TABLE;
-  assert_eq!(table.len(), 34);
+  assert_eq!(table.len(), 35);
   assert_eq!(table[0].0, "DuplicateSchemaDefinition");
   assert_eq!(
     table[0].1,
@@ -137,6 +137,7 @@ fn the_set_morandi_ships_lists_each_rule_with_its_codes() {
       Code::new("morandi::schema::duplicate-enum-value"),
       Code::new("morandi::schema::duplicate-input-field-name"),
       Code::new("morandi::schema::duplicate-directive-argument-name"),
+      Code::new("morandi::validation::variable-uniqueness"),
     ]
   );
   assert_eq!(table[11].0, "EmptyDefinition");
@@ -157,6 +158,7 @@ fn the_set_morandi_ships_lists_each_rule_with_its_codes() {
       Code::new("morandi::schema::argument-type-not-input-type"),
       Code::new("morandi::schema::input-field-type-not-input-type"),
       Code::new("morandi::schema::directive-argument-type-not-input-type"),
+      Code::new("morandi::validation::variables-are-input-types"),
       Code::new("morandi::graphqlx::constant-type-not-input-type"),
     ]
   );
@@ -265,6 +267,11 @@ fn the_set_morandi_ships_lists_each_rule_with_its_codes() {
   );
   assert_eq!(table[33].0, "AliasMisuse");
   assert_eq!(table[33].1, &[Code::new("morandi::graphqlx::alias-misuse")]);
+  assert_eq!(table[34].0, "OperationOutsideRoot");
+  assert_eq!(
+    table[34].1,
+    &[Code::new("morandi::graphqlx::operation-outside-root")]
+  );
 }
 
 /// A set's table lists each rule by its type's name, in field order, with the codes it lists.

@@ -206,8 +206,9 @@ fn the_equality_can_answer_no() {
 mod lossless {
   use morandi::{
     analysis::graphqlx::{
-      Analysis, DefId, Diagnostic, Layout, Limits, Model, ModuleId, Options, Package, PackageKind,
-      SourceFile, SourceId, SourceText, Tier, Trees, analyze, analyze_with,
+      Analysis, DefId, DefKind, Diagnostic, DiagnosticKind, Layout, Limits, Model, ModuleId,
+      Options, Package, PackageKind, SourceFile, SourceId, SourceText, Tier, Trees, analyze,
+      analyze_with,
     },
     diagnostic::{Diagnose, DiagnoseExt, Label, Location, Severity},
     lexer::{
@@ -279,6 +280,23 @@ mod lossless {
     held
   }
 
+  /// Whether a file of `analysis` holds an operation or a fragment, one with no name among them.
+  fn holds_a_document(analysis: &Analysis) -> bool {
+    let model = analysis.model();
+    let defined = model.defs().into_iter().any(|def: DefId| {
+      matches!(
+        model.def(def).kind(),
+        DefKind::Operation | DefKind::Fragment
+      )
+    });
+    let unnamed = DiagnosticKind::UnnamedOperation.code();
+    defined
+      || analysis
+        .diagnostics()
+        .iter()
+        .any(|report: &Diagnostic| report.code() == unnamed)
+  }
+
   /// One corpus entry, the root package `root`, through both layers: `true` when the two analyses
   /// were compared whole, and `false` when the syntactic one holds a syntax diagnostic and the two
   /// were held to less: the lossless one holds one too, and their source maps are equal.
@@ -287,6 +305,14 @@ mod lossless {
     let (lossless, trees) =
       analyze_with(&Lossless::new(), root, &[], &Limits::new(), &Options::new());
     trees_hold_the_texts(&lossless, &trees, root, &[], name);
+    if holds_a_document(&syntactic) {
+      // The lossless layer reads the types alone in such a file, and reports the rest.
+      assert!(
+        syntax_diagnostics(&lossless) > 0,
+        "{name}: the lossless layer reads an operation or a fragment"
+      );
+      return false;
+    }
     if syntax_diagnostics(&syntactic) == 0 {
       assert!(
         lossless == syntactic,
@@ -319,8 +345,9 @@ mod lossless {
   ///
   /// Then every `valid_` corpus entry as the one file of a package: compared whole where the
   /// syntactic analysis holds no syntax diagnostic, and held to less where it holds one, as an
-  /// entry that is an operation does under the type-system root. Then the entries again as byte
-  /// texts, in name order, until ten are compared whole.
+  /// entry that is a shorthand query does, and where the entry holds an operation or a fragment,
+  /// which the lossless layer does not read yet. Then the entries again as byte texts, in name
+  /// order, until ten are compared whole.
   #[test]
   fn the_two_layers_answer_one_analysis() {
     let mut sets_compared = 0usize;

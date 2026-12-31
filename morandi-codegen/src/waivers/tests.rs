@@ -2,7 +2,7 @@ use std::{fmt::Write as _, path::PathBuf};
 
 use morandi_compiler::graphqlx::{
   Analysis, Cx, DiagnosticKind, Namespace, Packages, TyKind, TypeExprId, TypeExprKind, ValueId,
-  ValueKind, Visitor, schema, visit,
+  ValueKind, Visitor, schema, validation, visit,
 };
 use tokora::diagnostic::{Code, Diagnose};
 
@@ -14,12 +14,14 @@ use crate::test_support::analyze;
 #[path = "../../tests/support/golden.rs"]
 mod golden;
 
-/// Every code of morandi's catalogue: `DiagnosticKind::ALL` in its order, then `schema::ALL`.
+/// Every code of morandi's catalogue: `DiagnosticKind::ALL` in its order, then `schema::ALL`, then
+/// `validation::ALL`.
 fn catalogue() -> impl Iterator<Item = Code> {
   DiagnosticKind::ALL
     .iter()
     .map(DiagnosticKind::code)
     .chain(schema::ALL.iter().copied())
+    .chain(validation::ALL.iter().copied())
 }
 
 /// The lines the golden pins: `<code> waivable` or `<code> denied`, one per code of the catalogue.

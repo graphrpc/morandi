@@ -534,6 +534,7 @@ fn owners(model: &Model, count: u32) -> Vec<Location> {
       definition.input_fields(),
       definition.enum_values(),
       definition.arguments(),
+      definition.variables(),
     ];
     for member in direct.into_iter().flatten() {
       own_member(model, &mut owner, member);
