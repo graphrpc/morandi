@@ -31,14 +31,15 @@
 //! nothing within that contribution. So two codes that keep most of what they refuse are denied
 //! all the same, for what they do not keep:
 //!
-//! - `undefined-type`, name resolution's: it drops a whole where-predicate whose left side names
-//!   nothing, as in `scalar Token<T> where Missing: MapKey`, and keeps no occurrence of it;
+//! - `undefined-type`, name resolution's: its error marks the contribution it points into before
+//!   the rules walk, silencing every rule within that contribution (a where-predicate whose left
+//!   side names nothing keeps an unresolved occurrence for its bounded type, so a walk still sees
+//!   it);
 //! - `invalid-default-value`, coercion's: a default judged at an instantiation it does not fit, as
 //!   `input Range<T = Int> { max: T = 10 }` is at `Range<String>`, keeps no unresolved value, and
 //!   the error, at the occurrence, silences every rule in that occurrence's contribution.
 //!
-//! issue 339 asks morandi to keep a trace of what each drops; `waivers::tests` pins both shapes,
-//! and fails once morandi keeps one, when the code may be classified again.
+//! `waivers::tests` pins both shapes.
 
 use morandi_compiler::graphqlx::schema;
 use tokora::diagnostic::Code;

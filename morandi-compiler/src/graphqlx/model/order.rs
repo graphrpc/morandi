@@ -11,7 +11,8 @@
 //! follow it:
 //!
 //! 1. each definition, in id order:
-//!    1. each type parameter's default, then each bound's interface;
+//!    1. each type parameter's default, then each bound's interface, then each unresolved
+//!       where-predicate's bounded type;
 //!    2. its `implements` entries, then its union members, every contribution's in order, then an
 //!       alias's aliased type;
 //!    3. its applications, every contribution's in order;
@@ -381,6 +382,11 @@ fn lists(model: &Model) {
     "bounds",
   );
   tiles(
+    model.defs.iter().map(|row: &DefRow| row.unresolved_bounds),
+    model.unresolved_bounds.len(),
+    "unresolved bounds",
+  );
+  tiles(
     model.defs.iter().map(|row: &DefRow| row.implements),
     model.implements.len(),
     "implements entries",
@@ -491,6 +497,9 @@ fn walk(model: &Model) {
     }
     for bound in def.bounds.of(&model.bounds) {
       cursor.type_expr(model, bound.interface);
+    }
+    for entry in def.unresolved_bounds.of(&model.unresolved_bounds) {
+      cursor.type_expr(model, *entry);
     }
     for entry in def.implements.of(&model.implements) {
       cursor.type_expr(model, *entry);

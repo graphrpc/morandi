@@ -4,19 +4,24 @@
 //! [`rustdoc`] parses the description with `pulldown-cmark` (matching rustdoc's own CommonMark
 //! structure and entity decoding) and rewrites only the spans rustdoc would execute or lint on:
 //!
-//! - untagged fences, fences whose decoded info string rustdoc would run as doctests (at top level
-//!   or inside blockquotes and list items), and indented code blocks become `text` fences;
+//! - untagged fences, fences whose decoded info string is not a single allowed language token (at
+//!   top level or inside blockquotes and list items), and indented code blocks become `text` fences;
 //! - brackets outside code that do not open an external inline link are escaped (including inline
 //!   links whose destination is a bare path with no `/` and no `.`, and reference links), and
 //!   brackets nested inside an external inline link label are escaped on both sides;
-//! - `<` outside code that would open an HTML tag is escaped, while URI/email autolinks stay
+//! - `<` outside code that would open an HTML tag is escaped, while safe URI/email autolinks stay
 //!   intact;
-//! - bare `http://` and `https://` URLs outside code and link labels are wrapped in `<…>`.
+//! - bare `http://` and `https://` URLs outside code and link labels are wrapped in `<…>`;
+//! - after rewriting, the result is checked with rustdoc's CommonMark options; if any HTML, unsafe
+//!   code block, or non-address link remains, the whole schema description is wrapped verbatim in a
+//!   `text` tilde fence longer than any run of tildes in it.
 
-use std::{borrow::Cow, collections::BTreeMap, ops::Range};
+use std::{borrow::Cow, cell::Cell, collections::BTreeMap, ops::Range};
 
 use proc_macro2::Span;
-use pulldown_cmark::{CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{
+  BrokenLink, CodeBlockKind, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd,
+};
 use morandi_compiler::graphqlx::{Analysis, Bound, Def, DefKind, Member, PackageKind, SourceId};
 use syn::{AttrStyle, Attribute, Expr, ExprLit, Ident, Lit, Meta, MetaNameValue, Path};
 use tokora::diagnostic::Location;
@@ -141,12 +146,103 @@ pub(crate) fn rustdoc(text: &str) -> Vec<String> {
     return Vec::new();
   }
   let normalized = normalize_line_endings(text);
-  let src = normalized.as_ref();
+  let (mut rewritten, saw_html_block) = rewrite_pass(normalized.as_ref(), true);
+  // Escaping an HTML block's opening `<` turns the block back into ordinary CommonMark, which can
+  // expose fenced or indented code blocks inside it. Run one second pass when an HTML block was
+  // seen, then verify the result under rustdoc's CommonMark options; if anything unsafe remains,
+  // wrap the original description verbatim in a `text` tilde fence.
+  if saw_html_block {
+    let (next, _) = rewrite_pass(&rewritten, false);
+    rewritten = next;
+  }
+  if !is_safe_rustdoc(&rewritten) {
+    rewritten = wrap_in_tilde_fence(normalized.as_ref());
+  }
+  rewritten.lines().map(str::to_owned).collect()
+}
 
-  let options = Options::ENABLE_TABLES
+/// The `pulldown-cmark` options rustdoc uses for block, link, and inline structure.
+fn rustdoc_options() -> Options {
+  Options::ENABLE_TABLES
     | Options::ENABLE_FOOTNOTES
     | Options::ENABLE_STRIKETHROUGH
-    | Options::ENABLE_TASKLISTS;
+    | Options::ENABLE_TASKLISTS
+}
+
+/// Whether `src` parses under rustdoc's CommonMark options with no HTML, no code block other than
+/// a fenced block with an allowed info string, and no link whose target is not an address (including
+/// broken shortcut, collapsed, or full reference links without definitions).
+fn is_safe_rustdoc(src: &str) -> bool {
+  let saw_broken_link = Cell::new(false);
+  let mut on_broken = |_: BrokenLink<'_>| {
+    saw_broken_link.set(true);
+    None::<(CowStr<'_>, CowStr<'_>)>
+  };
+  let parser = Parser::new_with_broken_link_callback(src, rustdoc_options(), Some(&mut on_broken));
+  for event in parser {
+    if saw_broken_link.get() {
+      return false;
+    }
+    match event {
+      Event::Start(Tag::HtmlBlock) | Event::Html(_) | Event::InlineHtml(_) => return false,
+      Event::Start(Tag::CodeBlock(CodeBlockKind::Indented)) => return false,
+      Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => {
+        if !is_allowed_fence_info(&info) {
+          return false;
+        }
+      }
+      Event::Start(Tag::Link {
+        link_type,
+        dest_url,
+        ..
+      })
+      | Event::Start(Tag::Image {
+        link_type,
+        dest_url,
+        ..
+      }) => {
+        if !is_safe_link(link_type, &dest_url) {
+          return false;
+        }
+      }
+      _ => {}
+    }
+  }
+  !saw_broken_link.get()
+}
+
+/// Wraps `text` verbatim inside a single `text` tilde fence longer than any run of tildes in `text`.
+fn wrap_in_tilde_fence(text: &str) -> String {
+  let mut max_run = 2usize;
+  let mut cur_run = 0usize;
+  for byte in text.bytes() {
+    if byte == b'~' {
+      cur_run += 1;
+      if cur_run > max_run {
+        max_run = cur_run;
+      }
+    } else {
+      cur_run = 0;
+    }
+  }
+  let fence: String = core::iter::repeat_n('~', max_run + 1).collect();
+  let mut out = String::with_capacity(text.len() + fence.len() * 2 + 8);
+  out.push_str(&fence);
+  out.push_str("text\n");
+  out.push_str(text);
+  if !text.ends_with('\n') {
+    out.push('\n');
+  }
+  out.push_str(&fence);
+  out
+}
+
+/// Runs one `pulldown-cmark` sanitization pass over `src`, returning the rewritten text and
+/// whether any CommonMark HTML block was encountered. When `defer_html_blocks` is true, an HTML
+/// block only has its opening `<` escaped so its interior is parsed fresh on the second pass
+/// without altering code inside it.
+fn rewrite_pass(src: &str, defer_html_blocks: bool) -> (String, bool) {
+  let options = rustdoc_options();
 
   let mut actions: Vec<Action> = Vec::new();
   let mut external_label_ranges: Vec<Range<usize>> = Vec::new();
@@ -154,6 +250,7 @@ pub(crate) fn rustdoc(text: &str) -> Vec<String> {
   let mut code_block: Option<CodeBlockState> = None;
   let mut link_stack: Vec<Option<ExternalLinkState>> = Vec::new();
   let mut autolink_depth = 0usize;
+  let mut saw_html_block = false;
 
   for (event, range) in Parser::new_ext(src, options).into_offset_iter() {
     if let Some(state) = code_block.as_mut() {
@@ -216,6 +313,15 @@ pub(crate) fn rustdoc(text: &str) -> Vec<String> {
     }
 
     match event {
+      Event::Start(Tag::HtmlBlock) => {
+        saw_html_block = true;
+        if defer_html_blocks {
+          push_html_block_opener_escape(src, &range, &mut actions);
+        }
+      }
+      Event::Html(_) => {
+        saw_html_block = true;
+      }
       Event::Start(Tag::BlockQuote(_)) => {
         blockquote_depth += 1;
       }
@@ -243,7 +349,9 @@ pub(crate) fn rustdoc(text: &str) -> Vec<String> {
         dest_url,
         ..
       }) => {
-        if matches!(link_type, LinkType::Autolink | LinkType::Email) {
+        if matches!(link_type, LinkType::Autolink | LinkType::Email)
+          && is_safe_link(link_type, &dest_url)
+        {
           actions.push(Action::Verbatim(range));
           autolink_depth += 1;
         } else if link_type == LinkType::Inline && is_external_dest(&dest_url) {
@@ -289,8 +397,10 @@ pub(crate) fn rustdoc(text: &str) -> Vec<String> {
     }
   }
 
-  let rewritten = apply_actions(src, actions, external_label_ranges);
-  rewritten.lines().map(str::to_owned).collect()
+  (
+    apply_actions(src, actions, external_label_ranges),
+    saw_html_block,
+  )
 }
 
 /// Encodes `text` as a single-line CommonMark inline code span whose backtick delimiter cannot be
@@ -393,25 +503,52 @@ fn line_start_of(src: &str, pos: usize) -> usize {
   src[..pos].rfind('\n').map_or(0, |nl| nl + 1)
 }
 
+/// Escapes only the opening `<` of an HTML block on its first line and keeps the rest verbatim
+/// for the second pass to parse as ordinary CommonMark.
+fn push_html_block_opener_escape(src: &str, range: &Range<usize>, actions: &mut Vec<Action>) {
+  let line_end = src[range.start..range.end]
+    .find('\n')
+    .map_or(range.end, |off| range.start + off);
+  let Some(lt_off) = src[range.start..line_end].find('<') else {
+    return;
+  };
+  let lt = range.start + lt_off;
+  if range.start < lt {
+    actions.push(Action::Verbatim(range.start..lt));
+  }
+  actions.push(Action::Replace(lt..lt + 1, String::from("\\<")));
+  if lt + 1 < range.end {
+    actions.push(Action::Verbatim(lt + 1..range.end));
+  }
+}
+
 /// Emits verbatim/replace actions for a fenced code block, retagging its opening info string to
-/// `text` when `info` (already CommonMark-decoded by `pulldown-cmark`) would run as a doctest.
+/// `text` when `info` (already CommonMark-decoded by `pulldown-cmark`) is not an allowed single
+/// language token.
 fn push_fenced_actions(src: &str, range: &Range<usize>, info: &str, actions: &mut Vec<Action>) {
-  if !should_retag_text(info) {
+  if is_allowed_fence_info(info) {
     actions.push(Action::Verbatim(range.clone()));
     return;
   }
   let bytes = src.as_bytes();
-  let Some(&fence_ch) = bytes.get(range.start) else {
+  let line_end = src[range.start..range.end]
+    .find('\n')
+    .map_or(range.end, |off| range.start + off);
+  let mut fence_start = range.start;
+  while fence_start < line_end && !matches!(bytes[fence_start], b'`' | b'~') {
+    fence_start += 1;
+  }
+  let Some(&fence_ch) = bytes
+    .get(fence_start)
+    .filter(|&&b| matches!(b, b'`' | b'~'))
+  else {
     actions.push(Action::Verbatim(range.clone()));
     return;
   };
-  let mut fence_end = range.start;
-  while fence_end < range.end && bytes[fence_end] == fence_ch {
+  let mut fence_end = fence_start;
+  while fence_end < line_end && bytes[fence_end] == fence_ch {
     fence_end += 1;
   }
-  let line_end = src[fence_end..range.end]
-    .find('\n')
-    .map_or(range.end, |off| fence_end + off);
   actions.push(Action::Verbatim(range.start..fence_end));
   actions.push(Action::Replace(fence_end..line_end, String::from("text")));
   if line_end < range.end {
@@ -540,6 +677,49 @@ fn is_external_dest(dest: &str) -> bool {
   dest.contains('/') || dest.contains('.')
 }
 
+/// Whether `dest` is a URI address accepted inside an autolink.
+fn is_uri_dest(dest: &str) -> bool {
+  dest.starts_with("http://")
+    || dest.starts_with("https://")
+    || dest.starts_with("ftp://")
+    || dest.starts_with("mailto:")
+}
+
+/// Whether one side of an `@` email autolink contains only ASCII letters, digits, `.`, `-`, `_`,
+/// and `+`.
+fn is_email_part(part: &str) -> bool {
+  !part.is_empty()
+    && part
+      .bytes()
+      .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'+'))
+}
+
+/// Whether `inner` is a safe email autolink address (`local@domain` with both sides in
+/// [`is_email_part`] and a dot on the right side).
+fn is_safe_email(inner: &str) -> bool {
+  let Some((local, domain)) = inner.split_once('@') else {
+    return false;
+  };
+  is_email_part(local) && is_email_part(domain) && domain.contains('.')
+}
+
+/// Whether a CommonMark link/image event has an address target that rustdoc will not treat as an
+/// intra-doc link.
+fn is_safe_link(link_type: LinkType, dest_url: &str) -> bool {
+  match link_type {
+    LinkType::Autolink => is_uri_dest(dest_url),
+    LinkType::Email => is_safe_email(dest_url),
+    LinkType::Inline => is_external_dest(dest_url),
+    LinkType::Reference
+    | LinkType::ReferenceUnknown
+    | LinkType::Collapsed
+    | LinkType::CollapsedUnknown
+    | LinkType::Shortcut
+    | LinkType::ShortcutUnknown
+    | LinkType::WikiLink { .. } => false,
+  }
+}
+
 /// Locates the closing `]` of an inline link `[label](dest)` between `from` and `limit`.
 fn find_inline_link_close(src: &str, from: usize, limit: usize) -> Option<usize> {
   let bytes = src.as_bytes();
@@ -557,37 +737,56 @@ fn find_inline_link_close(src: &str, from: usize, limit: usize) -> Option<usize>
   None
 }
 
-/// Whether a decoded fence info string is untagged or carries a tag rustdoc would compile as a
-/// doctest.
-fn should_retag_text(info: &str) -> bool {
-  let trimmed = info.trim();
-  if trimmed.is_empty() {
-    return true;
-  }
-  trimmed
-    .split(|ch: char| matches!(ch, ',' | '{' | '}' | '(' | ')') || ch.is_ascii_whitespace())
-    .map(|token| token.trim_start_matches('.'))
-    .filter(|token| !token.is_empty())
-    .any(is_rustdoc_tag)
+/// Whether a decoded fence info string is one token starting with an ASCII letter or digit and
+/// containing only ASCII letters, digits, `_`, `+`, `-`, `#` that rustdoc does not treat as a Rust
+/// doctest or codeblock attribute.
+fn is_allowed_fence_info(info: &str) -> bool {
+  let token = info.trim();
+  token
+    .as_bytes()
+    .first()
+    .is_some_and(u8::is_ascii_alphanumeric)
+    && token
+      .bytes()
+      .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'+' | b'-' | b'#'))
+    && !is_rustdoc_tag(token)
 }
 
-/// Whether `token` is a rustdoc doctest language or attribute token.
+/// Whether `token` is a rustdoc doctest language, edition shorthand, error code, or attribute.
 fn is_rustdoc_tag(token: &str) -> bool {
   let lower = token.to_ascii_lowercase();
   matches!(
     lower.as_str(),
     "rust"
+      | "rustfuture"
       | "ignore"
+      | "custom"
       | "no_run"
+      | "norun"
+      | "no-run"
       | "should_panic"
+      | "shouldpanic"
+      | "should-panic"
       | "compile_fail"
+      | "compilefail"
+      | "compile-fail"
       | "test_harness"
+      | "testharness"
+      | "test-harness"
       | "standalone_crate"
+      | "standalonecrate"
+      | "standalone-crate"
       | "allow_fail"
+      | "allowfail"
+      | "allow-fail"
   ) || lower.starts_with("ignore-")
-    || lower
-      .strip_prefix("edition")
-      .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+    || lower.starts_with("edition")
+    || (lower.starts_with("rust")
+      && lower.len() > 4
+      && lower[4..].bytes().all(|b| b.is_ascii_digit()))
+    || (lower.starts_with('e')
+      && lower.len() >= 2
+      && lower[1..].bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Splices sorted `actions` over `src` in a single linear pass, sanitizing uncovered gaps and
@@ -766,13 +965,8 @@ fn match_autolink(text: &str, start: usize) -> Option<usize> {
       if inner.is_empty() {
         return None;
       }
-      let is_uri = inner.starts_with("http://")
-        || inner.starts_with("https://")
-        || inner.starts_with("ftp://")
-        || inner.starts_with("mailto:");
-      let is_email = inner.split_once('@').is_some_and(|(local, domain)| {
-        !local.is_empty() && !domain.is_empty() && domain.contains('.') && !domain.contains('@')
-      });
+      let is_uri = is_uri_dest(inner);
+      let is_email = is_safe_email(inner);
       return if is_uri || is_email {
         Some(j + 1)
       } else {

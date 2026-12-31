@@ -181,6 +181,9 @@ pub(super) struct DefRow {
   pub(super) type_params: Run,
   /// Its bounds, in the model's bound pool.
   pub(super) bounds: Run,
+  /// Left-side occurrences of where-predicates whose bounded type did not resolve, in the model's
+  /// unresolved-bound pool.
+  pub(super) unresolved_bounds: Run,
   /// Its `implements` entries, every contribution's, in the model's implements pool.
   pub(super) implements: Run,
   /// Its union members, every contribution's, in the model's union-member pool.

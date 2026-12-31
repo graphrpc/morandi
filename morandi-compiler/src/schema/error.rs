@@ -10,7 +10,7 @@
 //! direction too: a `SchemaErrors` outlives the SDL it came from and can cross a thread or an FFI
 //! boundary with nothing borrowed.
 
-use std::{boxed::Box, string::String, vec::Vec};
+use std::{string::String, vec::Vec};
 
 use tokora::SimpleSpan;
 
@@ -1167,6 +1167,13 @@ pub(crate) struct DocumentSpan {
   pub(crate) document: u32,
 }
 
+/// Owned error spelling: shared across diagnostics on targets with pointer-width atomics, and an
+/// owned box elsewhere.
+#[cfg(all(target_has_atomic = "ptr", not(morandi_seam_fallback)))]
+pub(crate) type ErrorName = std::sync::Arc<str>;
+#[cfg(any(not(target_has_atomic = "ptr"), morandi_seam_fallback))]
+pub(crate) type ErrorName = std::boxed::Box<str>;
+
 /// One reason [`Schema::build`](super::Schema::build) refused a document.
 ///
 /// Every error names its subject — the artifact that was rejected, qualified by its owner where
@@ -1175,8 +1182,8 @@ pub(crate) struct DocumentSpan {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SchemaError {
   kind: SchemaErrorKind,
-  subject: Box<str>,
-  owner: Option<Box<str>>,
+  subject: ErrorName,
+  owner: Option<ErrorName>,
   span: SimpleSpan,
   /// The second position, in a document that need not be [`SchemaError::document`]: the
   /// definition a duplicate repeats may be in another document.
@@ -1186,7 +1193,11 @@ pub struct SchemaError {
 
 impl SchemaError {
   /// Assembles an error naming a top-level artifact.
-  pub(crate) fn new(kind: SchemaErrorKind, subject: &str, span: SimpleSpan) -> Self {
+  pub(crate) fn new(
+    kind: SchemaErrorKind,
+    subject: impl Into<ErrorName>,
+    span: SimpleSpan,
+  ) -> Self {
     Self {
       kind,
       subject: subject.into(),
@@ -1198,8 +1209,8 @@ impl SchemaError {
   }
 
   /// Qualifies the subject with the artifact that owns it.
-  pub(crate) fn owned_by(mut self, owner: impl Into<String>) -> Self {
-    self.owner = Some(owner.into().into_boxed_str());
+  pub(crate) fn owned_by(mut self, owner: impl Into<ErrorName>) -> Self {
+    self.owner = Some(owner.into());
     self
   }
 
@@ -1520,28 +1531,31 @@ impl core::fmt::Display for SchemaErrors {
 
 impl core::error::Error for SchemaErrors {}
 
-/// Convenience for the builder: an owner path built from up to three name segments.
-pub(crate) fn owner_path(segments: &[&str]) -> String {
-  let mut path = String::new();
+/// Appends an owner path built from up to three name segments into `out`.
+pub(crate) fn write_owner_path(out: &mut String, segments: &[&str]) {
   for (index, segment) in segments.iter().enumerate() {
     if index > 0 {
-      path.push('.');
+      out.push('.');
     }
-    path.push_str(segment);
+    out.push_str(segment);
   }
-  path
 }
 
-/// The owner path of a directive *usage*: the element it sits on, then `@name`.
+/// Appends the `@directive` suffix of a directive-usage owner coordinate into `out`.
 ///
 /// The `@` is what keeps `Query.@deprecated.reason` from reading as a field path, which matters
 /// because an argument of a directive on a field and an argument of the field itself would
 /// otherwise render identically.
-pub(crate) fn directive_coordinate(owner: &str, directive: &str) -> String {
-  let mut path = String::with_capacity(owner.len() + directive.len() + 2);
-  path.push_str(owner);
-  path.push('.');
-  path.push('@');
-  path.push_str(directive);
+pub(crate) fn write_directive_segment(out: &mut String, directive: &str) {
+  out.push('.');
+  out.push('@');
+  out.push_str(directive);
+}
+
+/// Convenience for introspection errors: an owner path built from up to three name segments.
+#[cfg(feature = "introspection")]
+pub(crate) fn owner_path(segments: &[&str]) -> String {
+  let mut path = String::new();
+  write_owner_path(&mut path, segments);
   path
 }

@@ -407,6 +407,7 @@ impl ModelBuilder {
       contributions: Run::default(),
       type_params: Run::default(),
       bounds: Run::default(),
+      unresolved_bounds: Run::default(),
       implements: Run::default(),
       union_members: Run::default(),
       aliased: None,
@@ -785,6 +786,17 @@ impl ModelBuilder {
         interface,
         location,
       },
+    );
+  }
+
+  /// Adds `bounded`, the unresolved left-side occurrence of a where-predicate whose bounded type
+  /// did not resolve, to `def` after those it has.
+  pub(crate) fn push_unresolved_bound(&mut self, def: DefId, bounded: TypeExprId) {
+    let row = &mut self.model.defs[def.get() as usize];
+    grow(
+      &mut self.model.unresolved_bounds,
+      &mut row.unresolved_bounds,
+      bounded,
     );
   }
 

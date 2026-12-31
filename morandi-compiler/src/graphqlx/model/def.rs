@@ -443,6 +443,14 @@ impl<'a> Def<'a> {
     self.row().bounds.of(&model.bounds)
   }
 
+  /// The unresolved left-side occurrences of where-predicates whose bounded type named nothing, in
+  /// written order.
+  #[inline]
+  pub(crate) fn unresolved_bounds(&self) -> &'a [TypeExprId] {
+    let model: &'a Model = self.model;
+    self.row().unresolved_bounds.of(&model.unresolved_bounds)
+  }
+
   /// The interfaces and markers its `implements` lists, as written, every contribution's in
   /// order. Only what is written: what it satisfies intrinsically is
   /// [`Model::satisfies`]'s.

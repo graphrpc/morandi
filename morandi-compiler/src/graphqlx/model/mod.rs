@@ -102,6 +102,8 @@ pub struct Model {
   written_params: Vec<(Sym, tokora::diagnostic::Location)>,
   type_params: Vec<TypeParamRow>,
   bounds: Vec<TypeBound>,
+  /// Left-side type occurrences of where-predicates whose bounded type did not resolve.
+  unresolved_bounds: Vec<TypeExprId>,
   implements: Vec<TypeExprId>,
   union_members: Vec<TypeExprId>,
   /// Every definition's applications, then the schema's.
@@ -191,6 +193,7 @@ impl Model {
       written_params: Vec::new(),
       type_params: Vec::new(),
       bounds: Vec::new(),
+      unresolved_bounds: Vec::new(),
       implements: Vec::new(),
       union_members: Vec::new(),
       listed_applications: Vec::new(),

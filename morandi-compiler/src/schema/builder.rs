@@ -16,12 +16,7 @@
 //! so the finished [`Schema`] borrows nothing and a single builder may be fed documents with
 //! *different* `S` types. The generic parameter never appears on `Schema`.
 
-use std::{
-  borrow::ToOwned,
-  string::{String, ToString},
-  vec,
-  vec::Vec,
-};
+use std::{borrow::ToOwned, string::String, vec, vec::Vec};
 
 use core::alloc::Layout;
 
@@ -51,7 +46,8 @@ use self::{
 use super::{
   builtin,
   error::{
-    DocumentSpan, SchemaError, SchemaErrorKind, SchemaErrors, directive_coordinate, owner_path,
+    DocumentSpan, ErrorName, SchemaError, SchemaErrorKind, SchemaErrors, write_directive_segment,
+    write_owner_path,
   },
   literal::{FloatShape, IntShape, LiteralShape, fits_i32, is_finite},
   repr::{
@@ -600,7 +596,7 @@ struct Located {
 }
 
 /// The head of an owner path: a name the arena holds, or the `schema` definition, which has none.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Head {
   Schema,
   Named(Sym),
@@ -619,7 +615,7 @@ enum Head {
 /// reports nothing about any of them. `validate_directive_usages` cost 6.4 µs on a schema with
 /// zero directive usages, all of it owner and path strings built before the empty list was
 /// looked at.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Coordinate {
   head: Head,
   member: Option<Sym>,
@@ -2382,10 +2378,6 @@ impl<'a> Model<'a> {
     self.interner.text(sym)
   }
 
-  fn owner(&self, at: Coordinate) -> String {
-    render_owner(self.interner, at)
-  }
-
   fn type_index(&self, sym: Sym) -> Option<usize> {
     index_of(self.type_of_sym, sym)
   }
@@ -2447,16 +2439,6 @@ impl<'a> Model<'a> {
     }
   }
 
-  fn render_type(&self, packed: PackedType) -> String {
-    struct Rendered<'a>(PackedType, &'a str);
-    impl core::fmt::Display for Rendered<'_> {
-      fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        self.0.write(f, self.1)
-      }
-    }
-    Rendered(packed, self.text(packed.base())).to_string()
-  }
-
   /// One declared argument list, through the ceiling that decides whether it may be walked.
   ///
   /// The only reader of either list in this file, now that `SchemaBuilder` has no accessor of its
@@ -2502,11 +2484,11 @@ impl<'a> Model<'a> {
   }
 }
 
-/// Renders a [`Coordinate`] the way the diagnostics have always spelled one.
+/// Appends a [`Coordinate`] into `out`, the way diagnostics spell one.
 ///
-/// Through [`owner_path`] and [`directive_coordinate`] rather than by concatenating here, so the
-/// text is the output of the same two functions every eager caller used to call.
-fn render_owner(interner: &Interner, at: Coordinate) -> String {
+/// Through [`write_owner_path`] and [`write_directive_segment`] so the text matches the
+/// standalone helpers byte for byte while reusing a caller's scratch buffer.
+fn render_owner_into(out: &mut String, interner: &Interner, at: Coordinate) {
   let mut segments: [&str; 3] = [""; 3];
   segments[0] = match at.head {
     Head::Schema => "schema",
@@ -2521,10 +2503,9 @@ fn render_owner(interner: &Interner, at: Coordinate) -> String {
     segments[len] = interner.text(argument);
     len += 1;
   }
-  let path = owner_path(&segments[..len]);
-  match at.directive {
-    Some(directive) => directive_coordinate(&path, interner.text(directive)),
-    None => path,
+  write_owner_path(out, &segments[..len]);
+  if let Some(directive) = at.directive {
+    write_directive_segment(out, interner.text(directive));
   }
 }
 
@@ -2573,61 +2554,278 @@ fn charge(mismatches: &mut usize, truncated: &mut bool) -> bool {
   true
 }
 
-fn push_owned(
-  errors: &mut Vec<SchemaError>,
-  kind: SchemaErrorKind,
-  subject: &str,
-  owner: String,
-  at: Located,
-) {
-  errors.push(
-    SchemaError::new(kind, subject, at.span)
-      .owned_by(owner)
-      .in_document(at.document),
-  );
+/// Error list paired with a per-build cache of shared subject and owner spellings.
+///
+/// Valid builds push nothing and allocate neither the cache nor the scratch buffer. Refused builds
+/// that repeat one name across many diagnostics share one allocation per distinct spelling on
+/// targets with pointer-width atomics, bounding error memory by the sum of distinct spellings plus
+/// a constant per diagnostic rather than their product.
+#[derive(Debug, Default)]
+struct ErrorSink {
+  list: Vec<SchemaError>,
+  #[cfg(all(target_has_atomic = "ptr", not(morandi_seam_fallback)))]
+  names: std::collections::BTreeSet<ErrorName>,
+  #[cfg(all(target_has_atomic = "ptr", not(morandi_seam_fallback)))]
+  last_owner: Option<(Coordinate, ErrorName)>,
+  scratch: String,
 }
 
-/// Reports at a position no interned name stands for — a literal, or a whole directive usage.
-fn push_at(
-  errors: &mut Vec<SchemaError>,
-  kind: SchemaErrorKind,
-  subject: &str,
-  owner: String,
-  span: SimpleSpan,
-  document: u32,
-) {
-  errors.push(
-    SchemaError::new(kind, subject, span)
-      .owned_by(owner)
-      .in_document(document),
-  );
-}
+impl ErrorSink {
+  #[inline]
+  fn is_empty(&self) -> bool {
+    self.list.is_empty()
+  }
 
-/// Reports at `at` and points back at `related`, each in the document it was read from.
-///
-/// The two need not share one: a duplicate repeats a definition that may be in another of the
-/// builder's documents, so the related position is a [`Located`] and keeps its own.
-///
-/// Except in an injected built-in definition, at or past `built_in_document`, where the related
-/// position is not recorded at all: no source the caller supplied holds those bytes, so a label
-/// there would send a renderer past the end of the caller's sources.
-fn push_related(
-  errors: &mut Vec<SchemaError>,
-  built_in_document: Option<u32>,
-  kind: SchemaErrorKind,
-  subject: &str,
-  owner: Option<String>,
-  at: Located,
-  related: Located,
-) {
-  let mut error = SchemaError::new(kind, subject, at.span).in_document(at.document);
-  if built_in_document.is_none_or(|built_in| related.document < built_in) {
-    error = error.related_to(related.span, related.document);
+  #[inline]
+  fn into_vec(self) -> Vec<SchemaError> {
+    self.list
   }
-  if let Some(owner) = owner {
-    error = error.owned_by(owner);
+
+  fn intern(&mut self, text: &str) -> ErrorName {
+    #[cfg(all(target_has_atomic = "ptr", not(morandi_seam_fallback)))]
+    {
+      if let Some(cached) = self.names.get(text) {
+        return ErrorName::clone(cached);
+      }
+      let name: ErrorName = ErrorName::from(text);
+      self.names.insert(ErrorName::clone(&name));
+      name
+    }
+    #[cfg(any(not(target_has_atomic = "ptr"), morandi_seam_fallback))]
+    {
+      ErrorName::from(text)
+    }
   }
-  errors.push(error);
+
+  fn intern_scratch(&mut self) -> ErrorName {
+    #[cfg(all(target_has_atomic = "ptr", not(morandi_seam_fallback)))]
+    {
+      if let Some(cached) = self.names.get(self.scratch.as_str()) {
+        return ErrorName::clone(cached);
+      }
+      let name: ErrorName = ErrorName::from(self.scratch.as_str());
+      self.names.insert(ErrorName::clone(&name));
+      name
+    }
+    #[cfg(any(not(target_has_atomic = "ptr"), morandi_seam_fallback))]
+    {
+      ErrorName::from(self.scratch.as_str())
+    }
+  }
+
+  fn intern_parts(&mut self, segments: &[&str]) -> ErrorName {
+    if segments.len() == 1 {
+      return self.intern(segments[0]);
+    }
+    self.scratch.clear();
+    write_owner_path(&mut self.scratch, segments);
+    self.intern_scratch()
+  }
+
+  fn intern_owner(&mut self, interner: &Interner, at: Coordinate) -> ErrorName {
+    #[cfg(all(target_has_atomic = "ptr", not(morandi_seam_fallback)))]
+    if let Some((last_at, last_name)) = &self.last_owner
+      && *last_at == at
+    {
+      return ErrorName::clone(last_name);
+    }
+    let name = if at.member.is_none() && at.argument.is_none() && at.directive.is_none() {
+      let text = match at.head {
+        Head::Schema => "schema",
+        Head::Named(sym) => interner.text(sym),
+      };
+      self.intern(text)
+    } else {
+      self.scratch.clear();
+      render_owner_into(&mut self.scratch, interner, at);
+      self.intern_scratch()
+    };
+    #[cfg(all(target_has_atomic = "ptr", not(morandi_seam_fallback)))]
+    {
+      self.last_owner = Some((at, ErrorName::clone(&name)));
+    }
+    name
+  }
+
+  fn intern_type(&mut self, interner: &Interner, packed: PackedType) -> ErrorName {
+    struct Rendered<'a>(PackedType, &'a str);
+    impl core::fmt::Display for Rendered<'_> {
+      fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.0.write(f, self.1)
+      }
+    }
+    self.scratch.clear();
+    let _ = core::fmt::write(
+      &mut self.scratch,
+      format_args!("{}", Rendered(packed, interner.text(packed.base()))),
+    );
+    self.intern_scratch()
+  }
+
+  fn push(&mut self, kind: SchemaErrorKind, subject: &str, span: SimpleSpan, document: u32) {
+    let subject = self.intern(subject);
+    self
+      .list
+      .push(SchemaError::new(kind, subject, span).in_document(document));
+  }
+
+  fn push_coord(
+    &mut self,
+    interner: &Interner,
+    kind: SchemaErrorKind,
+    subject: Coordinate,
+    at: Located,
+  ) {
+    let subject = self.intern_owner(interner, subject);
+    self
+      .list
+      .push(SchemaError::new(kind, subject, at.span).in_document(at.document));
+  }
+
+  fn push_owned(&mut self, kind: SchemaErrorKind, subject: &str, owner: &str, at: Located) {
+    let subject = self.intern(subject);
+    let owner = self.intern(owner);
+    self.list.push(
+      SchemaError::new(kind, subject, at.span)
+        .owned_by(owner)
+        .in_document(at.document),
+    );
+  }
+
+  fn push_owned_coord(
+    &mut self,
+    interner: &Interner,
+    kind: SchemaErrorKind,
+    subject: &str,
+    owner: Coordinate,
+    at: Located,
+  ) {
+    let subject = self.intern(subject);
+    let owner = self.intern_owner(interner, owner);
+    self.list.push(
+      SchemaError::new(kind, subject, at.span)
+        .owned_by(owner)
+        .in_document(at.document),
+    );
+  }
+
+  fn push_owned_parts(
+    &mut self,
+    kind: SchemaErrorKind,
+    subject: &str,
+    segments: &[&str],
+    at: Located,
+  ) {
+    let subject = self.intern(subject);
+    let owner = self.intern_parts(segments);
+    self.list.push(
+      SchemaError::new(kind, subject, at.span)
+        .owned_by(owner)
+        .in_document(at.document),
+    );
+  }
+
+  fn push_type_parts(
+    &mut self,
+    interner: &Interner,
+    kind: SchemaErrorKind,
+    packed: PackedType,
+    segments: &[&str],
+    at: Located,
+  ) {
+    let subject = self.intern_type(interner, packed);
+    let owner = self.intern_parts(segments);
+    self.list.push(
+      SchemaError::new(kind, subject, at.span)
+        .owned_by(owner)
+        .in_document(at.document),
+    );
+  }
+
+  /// Reports at a position no interned name stands for — a literal, or a whole directive usage.
+  fn push_at_coord(
+    &mut self,
+    interner: &Interner,
+    kind: SchemaErrorKind,
+    subject: &str,
+    owner: Coordinate,
+    span: SimpleSpan,
+    document: u32,
+  ) {
+    let subject = self.intern(subject);
+    let owner = self.intern_owner(interner, owner);
+    self.list.push(
+      SchemaError::new(kind, subject, span)
+        .owned_by(owner)
+        .in_document(document),
+    );
+  }
+
+  /// Reports at `at` and points back at `related`, each in the document it was read from.
+  ///
+  /// The two need not share one: a duplicate repeats a definition that may be in another of the
+  /// builder's documents, so the related position is a [`Located`] and keeps its own.
+  ///
+  /// Except in an injected built-in definition, at or past `built_in_document`, where the related
+  /// position is not recorded at all: no source the caller supplied holds those bytes, so a label
+  /// there would send a renderer past the end of the caller's sources.
+  fn push_related(
+    &mut self,
+    built_in_document: Option<u32>,
+    kind: SchemaErrorKind,
+    subject: &str,
+    owner: Option<&str>,
+    at: Located,
+    related: Located,
+  ) {
+    let subject = self.intern(subject);
+    let mut error = SchemaError::new(kind, subject, at.span).in_document(at.document);
+    if built_in_document.is_none_or(|built_in| related.document < built_in) {
+      error = error.related_to(related.span, related.document);
+    }
+    if let Some(owner) = owner {
+      let owner = self.intern(owner);
+      error = error.owned_by(owner);
+    }
+    self.list.push(error);
+  }
+
+  fn push_related_coord(
+    &mut self,
+    interner: &Interner,
+    built_in_document: Option<u32>,
+    kind: SchemaErrorKind,
+    subject: &str,
+    owner: Coordinate,
+    at: Located,
+    related: Located,
+  ) {
+    let subject = self.intern(subject);
+    let owner = self.intern_owner(interner, owner);
+    let mut error = SchemaError::new(kind, subject, at.span)
+      .owned_by(owner)
+      .in_document(at.document);
+    if built_in_document.is_none_or(|built_in| related.document < built_in) {
+      error = error.related_to(related.span, related.document);
+    }
+    self.list.push(error);
+  }
+
+  fn push_related_span(
+    &mut self,
+    kind: SchemaErrorKind,
+    subject: &str,
+    span: SimpleSpan,
+    document: u32,
+    related: DocumentSpan,
+  ) {
+    let subject = self.intern(subject);
+    self.list.push(
+      SchemaError::new(kind, subject, span)
+        .in_document(document)
+        .related_to(related.span, related.document),
+    );
+  }
 }
 
 /// Build-wide budget for omitted required input-object fields across every
@@ -2685,7 +2883,7 @@ impl OmittedInputFields {
 /// The mutable halves literal checks write to: the error list, the per-type declaration index,
 /// and the build-wide omitted-required-field budget.
 struct LiteralState<'a> {
-  errors: &'a mut Vec<SchemaError>,
+  errors: &'a mut ErrorSink,
   names: &'a mut DeclaredNames,
   omitted: &'a mut OmittedInputFields,
 }
@@ -2750,13 +2948,13 @@ pub struct SchemaBuilder {
   /// and its extensions as a single location for the repeatability rule.
   schema_directives: Vec<RawDirectiveUse>,
   extensions: Vec<RawExtension>,
-  errors: Vec<SchemaError>,
+  errors: ErrorSink,
   document: u32,
   /// The document index the injected built-in definitions report under — one past the last
   /// document the caller supplied — recorded as they are injected, and `None` until then.
   ///
   /// No source the caller holds has that index, so a related position at or past it is not
-  /// recorded: see [`push_related`].
+  /// recorded: see [`ErrorSink::push_related`].
   built_in_document: Option<u32>,
   /// One lookup index per input object, shared by every literal validation. Empty until a
   /// declaration is asked; see [`DeclaredNames`].
@@ -2900,9 +3098,9 @@ impl SchemaBuilder {
       // flag. Every other refusal path below and above this one hands `SchemaErrors::new` a list
       // that is every reason it has.
       return Err(if self.truncated {
-        SchemaErrors::truncated(self.errors)
+        SchemaErrors::truncated(self.errors.into_vec())
       } else {
-        SchemaErrors::new(self.errors)
+        SchemaErrors::new(self.errors.into_vec())
       });
     }
     self.flatten(limits)
@@ -2998,36 +3196,24 @@ impl SchemaBuilder {
   // -- error helpers --------------------------------------------------------------------------
 
   fn push(&mut self, kind: SchemaErrorKind, subject: &str, at: Located) {
-    self
-      .errors
-      .push(SchemaError::new(kind, subject, at.span).in_document(at.document));
-  }
-
-  fn push_owned(&mut self, kind: SchemaErrorKind, subject: &str, owner: String, at: Located) {
-    push_owned(&mut self.errors, kind, subject, owner, at);
+    self.errors.push(kind, subject, at.span, at.document);
   }
 
   fn push_related(
     &mut self,
     kind: SchemaErrorKind,
     subject: &str,
-    owner: Option<String>,
+    owner: Option<&str>,
     at: Located,
     related: Located,
   ) {
-    push_related(
-      &mut self.errors,
-      self.built_in_document,
-      kind,
-      subject,
-      owner,
-      at,
-      related,
-    );
+    self
+      .errors
+      .push_related(self.built_in_document, kind, subject, owner, at, related);
   }
 
   /// The read side and the write side, borrowed apart. See [`Model`].
-  fn split(&mut self) -> (Model<'_>, &mut Vec<SchemaError>) {
+  fn split(&mut self) -> (Model<'_>, &mut ErrorSink) {
     let SplitIndexed { model, state } = self.split_indexed();
     (model, state.errors)
   }
@@ -3090,10 +3276,10 @@ impl SchemaBuilder {
     if !is_name(bytes) {
       // Unreachable from parsed input; reachable from a hand-assembled AST, and the arena's
       // ASCII invariant is what makes `Schema::name` infallible, so it is checked.
-      let rendered = String::from_utf8_lossy(bytes).to_string();
-      self.errors.push(
-        SchemaError::new(SchemaErrorKind::InvalidName, &rendered, span).in_document(document),
-      );
+      let rendered = String::from_utf8_lossy(bytes);
+      self
+        .errors
+        .push(SchemaErrorKind::InvalidName, &rendered, span, document);
       let sym = self.intern_name(b"__invalid");
       return Located {
         sym,
@@ -3111,11 +3297,6 @@ impl SchemaBuilder {
 
   fn text(&self, sym: Sym) -> &str {
     self.interner.text(sym)
-  }
-
-  /// Renders a [`Coordinate`], for the callers that have `&self` rather than a [`Model`].
-  fn owner(&self, at: Coordinate) -> String {
-    render_owner(&self.interner, at)
   }
 
   // -- the text arena -------------------------------------------------------------------------
@@ -3192,11 +3373,14 @@ impl SchemaBuilder {
   /// so that every reader of it can be infallible.
   fn unreadable(&mut self, subject: Head, span: SimpleSpan) {
     let subject = match subject {
-      Head::Schema => String::from("schema"),
-      Head::Named(sym) => self.text(sym).to_owned(),
+      Head::Schema => "schema",
+      Head::Named(sym) => self.interner.text(sym),
     };
     self.errors.push(
-      SchemaError::new(SchemaErrorKind::UnreadableText, &subject, span).in_document(self.document),
+      SchemaErrorKind::UnreadableText,
+      subject,
+      span,
+      self.document,
     );
   }
 
@@ -3640,10 +3824,12 @@ impl SchemaBuilder {
   {
     let span = *def.span();
     if let Some(previous) = self.schema_definition {
-      self.errors.push(
-        SchemaError::new(SchemaErrorKind::DuplicateSchemaDefinition, "schema", span)
-          .in_document(self.document)
-          .related_to(previous.span, previous.document),
+      self.errors.push_related_span(
+        SchemaErrorKind::DuplicateSchemaDefinition,
+        "schema",
+        span,
+        self.document,
+        previous,
       );
       return;
     }
@@ -4032,10 +4218,12 @@ impl SchemaBuilder {
     if let Some(span) = refused {
       // Rendered lossily for the same reason `located` renders an invalid name that way: the
       // subject is a caller's `S`, and a refusal must not be the thing that decides it is UTF-8.
-      let name = String::from_utf8_lossy(subject.source().as_ref()).into_owned();
+      let name = String::from_utf8_lossy(subject.source().as_ref());
       self.errors.push(
-        SchemaError::new(SchemaErrorKind::ConstantValueTooDeep, &name, span)
-          .in_document(self.document),
+        SchemaErrorKind::ConstantValueTooDeep,
+        &name,
+        span,
+        self.document,
       );
     }
 
@@ -4435,12 +4623,10 @@ impl SchemaBuilder {
       let Some(target) = extension.target else {
         if !schema_defined && let Some(DocumentSpan { span, document }) = extension.schema {
           self.errors.push(
-            SchemaError::new(
-              SchemaErrorKind::SchemaExtensionWithoutSchema,
-              "schema",
-              span,
-            )
-            .in_document(document),
+            SchemaErrorKind::SchemaExtensionWithoutSchema,
+            "schema",
+            span,
+            document,
           );
         }
         // `extend schema`. Its directives join the schema definition's own list, because the two
@@ -4505,12 +4691,12 @@ impl SchemaBuilder {
           .filter(|used| self.text(used.name.sym) == ONE_OF)
           .map(|used| used.name)
           .collect();
-        let subject = self.text(target.sym).to_owned();
+        let owner = self.interner.text(target.sym);
         for at in provided {
-          self.push_owned(
+          self.errors.push_owned(
             SchemaErrorKind::OneOfOnInputObjectExtension,
             ONE_OF,
-            subject.clone(),
+            owner,
             at,
           );
         }
@@ -4932,12 +5118,10 @@ impl SchemaBuilder {
           // start of the first document, since the refusal is about the document as a whole.
           let DocumentSpan { span, document } = self.schema_definition.unwrap_or_default();
           self.errors.push(
-            SchemaError::new(
-              SchemaErrorKind::MissingQueryRootOperationType,
-              "query",
-              span,
-            )
-            .in_document(document),
+            SchemaErrorKind::MissingQueryRootOperationType,
+            "query",
+            span,
+            document,
           );
         }
         continue;
@@ -5063,16 +5247,24 @@ impl SchemaBuilder {
     }
 
     for Unresolved { at, path, .. } in unresolved {
-      let subject = self.text(at.sym).to_owned();
-      let path = self.owner(path);
-      self.push_owned(SchemaErrorKind::UndefinedType, &subject, path, at);
+      self.errors.push_owned_coord(
+        &self.interner,
+        SchemaErrorKind::UndefinedType,
+        self.interner.text(at.sym),
+        path,
+        at,
+      );
     }
     for Unresolved { at, path, span } in too_deep {
-      let subject = self.text(at.sym).to_owned();
-      let path = self.owner(path);
       let mut at = at;
       at.span = span;
-      self.push_owned(SchemaErrorKind::TypeReferenceTooDeep, &subject, path, at);
+      self.errors.push_owned_coord(
+        &self.interner,
+        SchemaErrorKind::TypeReferenceTooDeep,
+        self.interner.text(at.sym),
+        path,
+        at,
+      );
     }
   }
 
@@ -5398,8 +5590,8 @@ impl SchemaBuilder {
       if self.text(used.sym) != SPECIFIED_BY {
         continue;
       }
-      let owner = self.owner(owner);
-      self.push_owned(
+      self.errors.push_owned_coord(
+        &self.interner,
         SchemaErrorKind::SpecifiedByOnBuiltInScalar,
         SPECIFIED_BY,
         owner,
@@ -5418,8 +5610,12 @@ impl SchemaBuilder {
   fn validate_fields(&mut self, index: usize, owner: Coordinate) {
     if self.types[index].fields.is_empty() {
       let at = self.types[index].name;
-      let subject = self.owner(owner);
-      self.push(SchemaErrorKind::EmptyFieldsDefinition, &subject, at);
+      self.errors.push_coord(
+        &self.interner,
+        SchemaErrorKind::EmptyFieldsDefinition,
+        owner,
+        at,
+      );
       return;
     }
 
@@ -5432,34 +5628,36 @@ impl SchemaBuilder {
 
       if let Some(earlier) = seen.first(field, at.sym) {
         let first = self.types[index].fields[earlier].name;
-        let name = self.text(at.sym).to_owned();
-        let owner = self.owner(owner);
-        self.push_related(
+        self.errors.push_related_coord(
+          &self.interner,
+          self.built_in_document,
           SchemaErrorKind::DuplicateFieldName,
-          &name,
-          Some(owner),
+          self.interner.text(at.sym),
+          owner,
           at,
           first,
         );
       }
 
       if !self.types[index].built_in && is_reserved(self.text(at.sym).as_bytes()) {
-        let name = self.text(at.sym).to_owned();
-        let owner = self.owner(owner);
-        self.push_owned(SchemaErrorKind::ReservedFieldName, &name, owner, at);
+        self.errors.push_owned_coord(
+          &self.interner,
+          SchemaErrorKind::ReservedFieldName,
+          self.interner.text(at.sym),
+          owner,
+          at,
+        );
       }
 
       let base = self.types[index].fields[field].ty.packed.base_id();
       if base != UNRESOLVED && !self.types[base.get() as usize].kind.is_output() {
-        let subject = self
-          .text(self.types[base.get() as usize].name.sym)
-          .to_owned();
-        let path = self.owner(path);
+        let subject_sym = self.types[base.get() as usize].name.sym;
         let mut where_ = at;
         where_.span = self.types[index].fields[field].ty.span;
-        self.push_owned(
+        self.errors.push_owned_coord(
+          &self.interner,
           SchemaErrorKind::FieldTypeNotOutputType,
-          &subject,
+          self.interner.text(subject_sym),
           path,
           where_,
         );
@@ -5488,9 +5686,13 @@ impl SchemaBuilder {
       // dropped the arguments; what survives to here is the state, plus the field's own name and
       // span, which is all either half of this diagnostic ever read.
       if self.types[index].fields[field].args.refused() {
-        let name = self.text(at.sym).to_owned();
-        let owner = self.owner(owner);
-        self.push_owned(SchemaErrorKind::TooManyFieldArguments, &name, owner, at);
+        self.errors.push_owned_coord(
+          &self.interner,
+          SchemaErrorKind::TooManyFieldArguments,
+          self.interner.text(at.sym),
+          owner,
+          at,
+        );
       }
 
       let built_in = self.types[index].built_in;
@@ -5544,46 +5746,48 @@ impl SchemaBuilder {
 
       if let Some(earlier) = seen.first(index, at.sym) {
         let first = declared[earlier].name;
-        let name = model.text(at.sym).to_owned();
-        let owner = model.owner(owner);
-        push_related(
-          state.errors,
+        state.errors.push_related_coord(
+          model.interner,
           model.built_in_document,
           rules.duplicate,
-          &name,
-          Some(owner),
+          model.text(at.sym),
+          owner,
           at,
           first,
         );
       }
 
       if !built_in && is_reserved(model.text(at.sym).as_bytes()) {
-        let name = model.text(at.sym).to_owned();
-        let owner = model.owner(owner);
-        push_owned(state.errors, rules.reserved, &name, owner, at);
+        state.errors.push_owned_coord(
+          model.interner,
+          rules.reserved,
+          model.text(at.sym),
+          owner,
+          at,
+        );
       }
 
       let base = ty.packed.base_id();
       if base != UNRESOLVED && !model.types[base.get() as usize].kind.is_input() {
-        let subject = model
-          .text(model.types[base.get() as usize].name.sym)
-          .to_owned();
-        let path = model.owner(owner.then(at.sym));
         let mut where_ = at;
         where_.span = ty.span;
-        push_owned(state.errors, rules.not_input, &subject, path, where_);
+        state.errors.push_owned_coord(
+          model.interner,
+          rules.not_input,
+          model.text(model.types[base.get() as usize].name.sym),
+          owner.then(at.sym),
+          where_,
+        );
       }
 
       // Draft §3.6.1(2.4.4.1): "if argument type is Non-Null and a default value is not defined,
       // the `@deprecated` directive must not be applied to this argument" — which is exactly
       // `is_required`.
       if required && is_deprecated(model.interner, &argument.directives) {
-        let name = model.text(at.sym).to_owned();
-        let owner = model.owner(owner);
-        push_owned(
-          state.errors,
+        state.errors.push_owned_coord(
+          model.interner,
           SchemaErrorKind::DeprecatedRequiredArgument,
-          &name,
+          model.text(at.sym),
           owner,
           at,
         );
@@ -5617,12 +5821,12 @@ impl SchemaBuilder {
       let declared = self.types[index].implements[position];
       if let Some(earlier) = seen.first(position, declared.sym) {
         let first = self.types[index].implements[earlier];
-        let name = self.text(declared.sym).to_owned();
-        let owner = self.owner(owner);
-        self.push_related(
+        self.errors.push_related_coord(
+          &self.interner,
+          self.built_in_document,
           SchemaErrorKind::DuplicateImplementsInterface,
-          &name,
-          Some(owner),
+          self.interner.text(declared.sym),
+          owner,
           declared,
           first,
         );
@@ -5637,9 +5841,13 @@ impl SchemaBuilder {
         Some(_) => None,
       };
       if let Some(kind) = kind {
-        let name = self.text(declared.sym).to_owned();
-        let owner = self.owner(owner);
-        self.push_owned(kind, &name, owner, declared);
+        self.errors.push_owned_coord(
+          &self.interner,
+          kind,
+          self.interner.text(declared.sym),
+          owner,
+          declared,
+        );
       }
     }
   }
@@ -5647,8 +5855,12 @@ impl SchemaBuilder {
   fn validate_union(&mut self, index: usize, owner: Coordinate) {
     if self.types[index].members.is_empty() {
       let at = self.types[index].name;
-      let subject = self.owner(owner);
-      self.push(SchemaErrorKind::EmptyUnionMembers, &subject, at);
+      self.errors.push_coord(
+        &self.interner,
+        SchemaErrorKind::EmptyUnionMembers,
+        owner,
+        at,
+      );
       return;
     }
     let mut seen = Duplicates::over(self.types[index].members.len(), |at| {
@@ -5658,12 +5870,12 @@ impl SchemaBuilder {
       let member = self.types[index].members[position];
       if let Some(earlier) = seen.first(position, member.sym) {
         let first = self.types[index].members[earlier];
-        let name = self.text(member.sym).to_owned();
-        let owner = self.owner(owner);
-        self.push_related(
+        self.errors.push_related_coord(
+          &self.interner,
+          self.built_in_document,
           SchemaErrorKind::DuplicateUnionMember,
-          &name,
-          Some(owner),
+          self.interner.text(member.sym),
+          owner,
           member,
           first,
         );
@@ -5678,9 +5890,13 @@ impl SchemaBuilder {
         Some(_) => None,
       };
       if let Some(kind) = kind {
-        let name = self.text(member.sym).to_owned();
-        let owner = self.owner(owner);
-        self.push_owned(kind, &name, owner, member);
+        self.errors.push_owned_coord(
+          &self.interner,
+          kind,
+          self.interner.text(member.sym),
+          owner,
+          member,
+        );
       }
     }
   }
@@ -5688,8 +5904,9 @@ impl SchemaBuilder {
   fn validate_enum(&mut self, index: usize, owner: Coordinate) {
     if self.types[index].enum_values.is_empty() {
       let at = self.types[index].name;
-      let subject = self.owner(owner);
-      self.push(SchemaErrorKind::EmptyEnumValues, &subject, at);
+      self
+        .errors
+        .push_coord(&self.interner, SchemaErrorKind::EmptyEnumValues, owner, at);
       return;
     }
     let built_in = self.types[index].built_in;
@@ -5700,20 +5917,24 @@ impl SchemaBuilder {
       let value = self.types[index].enum_values[position].name;
       if let Some(earlier) = seen.first(position, value.sym) {
         let first = self.types[index].enum_values[earlier].name;
-        let name = self.text(value.sym).to_owned();
-        let owner = self.owner(owner);
-        self.push_related(
+        self.errors.push_related_coord(
+          &self.interner,
+          self.built_in_document,
           SchemaErrorKind::DuplicateEnumValue,
-          &name,
-          Some(owner),
+          self.interner.text(value.sym),
+          owner,
           value,
           first,
         );
       }
       if !built_in && is_reserved(self.text(value.sym).as_bytes()) {
-        let name = self.text(value.sym).to_owned();
-        let owner = self.owner(owner);
-        self.push_owned(SchemaErrorKind::ReservedEnumValueName, &name, owner, value);
+        self.errors.push_owned_coord(
+          &self.interner,
+          SchemaErrorKind::ReservedEnumValueName,
+          self.interner.text(value.sym),
+          owner,
+          value,
+        );
       }
     }
   }
@@ -5721,8 +5942,9 @@ impl SchemaBuilder {
   fn validate_input_object(&mut self, index: usize, owner: Coordinate, one_of: bool) {
     if self.types[index].input_fields.is_empty() {
       let at = self.types[index].name;
-      let subject = self.owner(owner);
-      self.push(SchemaErrorKind::EmptyInputFields, &subject, at);
+      self
+        .errors
+        .push_coord(&self.interner, SchemaErrorKind::EmptyInputFields, owner, at);
       return;
     }
     let built_in = self.types[index].built_in;
@@ -5738,35 +5960,37 @@ impl SchemaBuilder {
 
       if let Some(earlier) = seen.first(position, at.sym) {
         let first = self.types[index].input_fields[earlier].name;
-        let name = self.text(at.sym).to_owned();
-        let owner = self.owner(owner);
-        self.push_related(
+        self.errors.push_related_coord(
+          &self.interner,
+          self.built_in_document,
           SchemaErrorKind::DuplicateInputFieldName,
-          &name,
-          Some(owner),
+          self.interner.text(at.sym),
+          owner,
           at,
           first,
         );
       }
 
       if !built_in && is_reserved(self.text(at.sym).as_bytes()) {
-        let name = self.text(at.sym).to_owned();
-        let owner = self.owner(owner);
-        self.push_owned(SchemaErrorKind::ReservedInputFieldName, &name, owner, at);
+        self.errors.push_owned_coord(
+          &self.interner,
+          SchemaErrorKind::ReservedInputFieldName,
+          self.interner.text(at.sym),
+          owner,
+          at,
+        );
       }
 
       let base = ty.packed.base_id();
       if base != UNRESOLVED && !self.types[base.get() as usize].kind.is_input() {
-        let subject = self
-          .text(self.types[base.get() as usize].name.sym)
-          .to_owned();
-        let path = self.owner(owner.then(at.sym));
+        let subject_sym = self.types[base.get() as usize].name.sym;
         let mut where_ = at;
         where_.span = ty.span;
-        self.push_owned(
+        self.errors.push_owned_coord(
+          &self.interner,
           SchemaErrorKind::InputFieldTypeNotInputType,
-          &subject,
-          path,
+          self.interner.text(subject_sym),
+          owner.then(at.sym),
           where_,
         );
       }
@@ -5778,11 +6002,10 @@ impl SchemaBuilder {
           &self.types[index].input_fields[position].directives,
         )
       {
-        let name = self.text(at.sym).to_owned();
-        let owner = self.owner(owner);
-        self.push_owned(
+        self.errors.push_owned_coord(
+          &self.interner,
           SchemaErrorKind::DeprecatedRequiredInputField,
-          &name,
+          self.interner.text(at.sym),
           owner,
           at,
         );
@@ -5818,14 +6041,22 @@ impl SchemaBuilder {
 
       if one_of {
         if ty.packed.is_non_null() {
-          let name = self.text(at.sym).to_owned();
-          let owner = self.owner(owner);
-          self.push_owned(SchemaErrorKind::OneOfFieldNotNullable, &name, owner, at);
+          self.errors.push_owned_coord(
+            &self.interner,
+            SchemaErrorKind::OneOfFieldNotNullable,
+            self.interner.text(at.sym),
+            owner,
+            at,
+          );
         }
         if has_default {
-          let name = self.text(at.sym).to_owned();
-          let owner = self.owner(owner);
-          self.push_owned(SchemaErrorKind::OneOfFieldHasDefault, &name, owner, at);
+          self.errors.push_owned_coord(
+            &self.interner,
+            SchemaErrorKind::OneOfFieldHasDefault,
+            self.interner.text(at.sym),
+            owner,
+            at,
+          );
         }
       }
     }
@@ -5980,12 +6211,11 @@ impl SchemaBuilder {
     for index in 0..model.directive_uses(at).len() {
       let used = &model.directive_uses(at)[index];
       let Some(definition) = model.directive_index(used.name.sym) else {
-        let name = model.text(used.name.sym).to_owned();
-        push_owned(
-          state.errors,
+        state.errors.push_owned_coord(
+          model.interner,
           SchemaErrorKind::UndefinedDirective,
-          &name,
-          model.owner(owner),
+          model.text(used.name.sym),
+          owner,
           used.name,
         );
         continue;
@@ -5997,13 +6227,12 @@ impl SchemaBuilder {
         && let Some(earlier) = seen.first(index, used.name.sym)
       {
         let first = model.directive_uses(at)[earlier].name;
-        let name = model.text(used.name.sym).to_owned();
-        push_related(
-          state.errors,
+        state.errors.push_related_coord(
+          model.interner,
           model.built_in_document,
           SchemaErrorKind::DuplicateDirectiveUse,
-          &name,
-          Some(model.owner(owner)),
+          model.text(used.name.sym),
+          owner,
           used.name,
           first,
         );
@@ -6016,12 +6245,11 @@ impl SchemaBuilder {
         .locations
         .contains(used.location)
       {
-        let name = model.text(used.name.sym).to_owned();
-        push_owned(
-          state.errors,
+        state.errors.push_owned_coord(
+          model.interner,
           SchemaErrorKind::UnsupportedDirectiveLocation,
-          &name,
-          model.owner(owner),
+          model.text(used.name.sym),
+          owner,
           used.name,
         );
       }
@@ -6053,13 +6281,12 @@ impl SchemaBuilder {
     for (position, argument) in used.args.iter().enumerate() {
       if let Some(earlier) = seen.first(position, argument.name.sym) {
         let first = used.args[earlier].name;
-        let name = model.text(argument.name.sym).to_owned();
-        push_related(
-          state.errors,
+        state.errors.push_related_coord(
+          model.interner,
           model.built_in_document,
           SchemaErrorKind::DuplicateDirectiveArgumentUse,
-          &name,
-          Some(model.owner(coordinate)),
+          model.text(argument.name.sym),
+          coordinate,
           argument.name,
           first,
         );
@@ -6076,12 +6303,11 @@ impl SchemaBuilder {
 
     for argument in &used.args {
       let Some(expected) = declared.iter().find(|d| d.name.sym == argument.name.sym) else {
-        let name = model.text(argument.name.sym).to_owned();
-        push_owned(
-          state.errors,
+        state.errors.push_owned_coord(
+          model.interner,
           SchemaErrorKind::UndefinedDirectiveArgument,
-          &name,
-          model.owner(coordinate),
+          model.text(argument.name.sym),
+          coordinate,
           argument.name,
         );
         continue;
@@ -6090,12 +6316,11 @@ impl SchemaBuilder {
       // An explicit `null` for a required argument is the required-argument mistake, not a
       // value-type one: one defect, one diagnostic, and it is the one that names the obligation.
       if expected.is_required() && matches!(argument.value.shape, RawShape::Null) {
-        let name = model.text(argument.name.sym).to_owned();
-        push_owned(
-          state.errors,
+        state.errors.push_owned_coord(
+          model.interner,
           SchemaErrorKind::MissingRequiredDirectiveArgument,
-          &name,
-          model.owner(coordinate),
+          model.text(argument.name.sym),
+          coordinate,
           argument.name,
         );
         continue;
@@ -6127,12 +6352,11 @@ impl SchemaBuilder {
         continue;
       }
       // Nothing was written, so the usage itself is what the omission is blamed on.
-      let name = model.text(expected.name.sym).to_owned();
-      push_at(
-        state.errors,
+      state.errors.push_at_coord(
+        model.interner,
         SchemaErrorKind::MissingRequiredDirectiveArgument,
-        &name,
-        model.owner(coordinate),
+        model.text(expected.name.sym),
+        coordinate,
         used.span,
         used.name.document,
       );
@@ -6243,13 +6467,12 @@ impl SchemaBuilder {
       base: usize,
     }
 
-    let reject = |errors: &mut Vec<SchemaError>, span| {
-      let subject = model.text(blame.subject).to_owned();
-      push_at(
-        errors,
+    let reject = |errors: &mut ErrorSink, span| {
+      errors.push_at_coord(
+        model.interner,
         blame.mismatch,
-        &subject,
-        model.owner(blame.owner),
+        model.text(blame.subject),
+        blame.owner,
         span,
         blame.document,
       );
@@ -6284,12 +6507,11 @@ impl SchemaBuilder {
               .map(|at| &model.types[base].input_fields[at])
             else {
               // Draft 5.6.2's SDL twin.
-              let name = model.text(field.name.sym).to_owned();
-              push_owned(
-                state.errors,
+              state.errors.push_owned_coord(
+                model.interner,
                 SchemaErrorKind::UndefinedInputObjectField,
-                &name,
-                model.owner(object),
+                model.text(field.name.sym),
+                object,
                 field.name,
               );
               continue;
@@ -6299,12 +6521,11 @@ impl SchemaBuilder {
             // the obligation once, and not also a non-null coercion failure. Linear in the written
             // literal, so it is not charged against `MAX_MISSING_REQUIRED_INPUT_OBJECT_FIELDS`.
             if declared.is_required() && matches!(field.value.shape, RawShape::Null) {
-              let name = model.text(field.name.sym).to_owned();
-              push_at(
-                state.errors,
+              state.errors.push_at_coord(
+                model.interner,
                 SchemaErrorKind::MissingRequiredInputObjectField,
-                &name,
-                model.owner(object),
+                model.text(field.name.sym),
+                object,
                 field.value.span,
                 blame.document,
               );
@@ -6354,11 +6575,11 @@ impl SchemaBuilder {
               if !state.omitted.charge() {
                 break;
               }
-              push_at(
-                state.errors,
+              state.errors.push_at_coord(
+                model.interner,
                 SchemaErrorKind::MissingRequiredInputObjectField,
                 model.text(declared.name.sym),
-                model.owner(object),
+                object,
                 span,
                 blame.document,
               );
@@ -6644,7 +6865,7 @@ impl SchemaBuilder {
       if model.types[index].implements.is_empty() {
         continue;
       }
-      let owner = model.text(model.types[index].name.sym).to_owned();
+      let owner = model.text(model.types[index].name.sym);
       let declared: &[Located] = &model.types[index].implements;
       // Built once per implementing type and read by every interface it declares, which is the
       // whole of the repair: the loop below is the one that was here, in the order it was in.
@@ -6819,12 +7040,10 @@ impl SchemaBuilder {
                   break;
                 }
                 named += 1;
-                let subject = model.text(model.types[needed].name.sym).to_owned();
-                push_owned(
-                  errors,
+                errors.push_owned(
                   SchemaErrorKind::MissingTransitiveInterface,
-                  &subject,
-                  owner.clone(),
+                  model.text(model.types[needed].name.sym),
+                  owner,
                   *entry,
                 );
                 // Expanded, because what a required interface requires is required here too —
@@ -6882,11 +7101,10 @@ impl SchemaBuilder {
               if !charge(&mut mismatches, &mut mismatches_truncated) {
                 break 'fields;
               }
-              push_owned(
-                errors,
+              errors.push_owned(
                 SchemaErrorKind::MissingInterfaceField,
                 model.text(interface_field.name.sym),
-                owner.clone(),
+                owner,
                 *entry,
               );
               continue;
@@ -6897,13 +7115,11 @@ impl SchemaBuilder {
               if !charge(&mut mismatches, &mut mismatches_truncated) {
                 break 'fields;
               }
-              let path = owner_path(&[&owner, model.text(interface_field.name.sym)]);
-              let expected = model.render_type(interface_field.ty.packed);
-              push_owned(
-                errors,
+              errors.push_type_parts(
+                model.interner,
                 SchemaErrorKind::InvalidInterfaceFieldType,
-                &expected,
-                path,
+                interface_field.ty.packed,
+                &[owner, model.text(interface_field.name.sym)],
                 own.name,
               );
             }
@@ -6915,12 +7131,11 @@ impl SchemaBuilder {
               if !charge(&mut mismatches, &mut mismatches_truncated) {
                 break 'fields;
               }
-              push_related(
-                errors,
+              errors.push_related(
                 model.built_in_document,
                 SchemaErrorKind::InterfaceFieldNotDeprecated,
                 model.text(interface_field.name.sym),
-                Some(owner.clone()),
+                Some(owner),
                 own.name,
                 interface_field.name,
               );
@@ -6948,12 +7163,10 @@ impl SchemaBuilder {
                   if !charge(&mut mismatches, &mut mismatches_truncated) {
                     break 'fields;
                   }
-                  let path = owner_path(&[&owner, model.text(interface_field.name.sym)]);
-                  push_owned(
-                    errors,
+                  errors.push_owned_parts(
                     SchemaErrorKind::MissingInterfaceFieldArgument,
                     model.text(interface_arg.name.sym),
-                    path,
+                    &[owner, model.text(interface_field.name.sym)],
                     own.name,
                   );
                 }
@@ -6962,17 +7175,15 @@ impl SchemaBuilder {
                     if !charge(&mut mismatches, &mut mismatches_truncated) {
                       break 'fields;
                     }
-                    let path = owner_path(&[
-                      &owner,
-                      model.text(interface_field.name.sym),
-                      model.text(interface_arg.name.sym),
-                    ]);
-                    let expected = model.render_type(interface_arg.ty.packed);
-                    push_owned(
-                      errors,
+                    errors.push_type_parts(
+                      model.interner,
                       SchemaErrorKind::InvalidInterfaceFieldArgumentType,
-                      &expected,
-                      path,
+                      interface_arg.ty.packed,
+                      &[
+                        owner,
+                        model.text(interface_field.name.sym),
+                        model.text(interface_arg.name.sym),
+                      ],
                       own_arg.name,
                     );
                   }
@@ -6991,12 +7202,10 @@ impl SchemaBuilder {
                 if !charge(&mut mismatches, &mut mismatches_truncated) {
                   break 'fields;
                 }
-                let path = owner_path(&[&owner, model.text(interface_field.name.sym)]);
-                push_owned(
-                  errors,
+                errors.push_owned_parts(
                   SchemaErrorKind::UnexpectedRequiredArgument,
                   model.text(own_arg.name.sym),
-                  path,
+                  &[owner, model.text(interface_field.name.sym)],
                   own_arg.name,
                 );
               }
@@ -7127,9 +7336,12 @@ impl SchemaBuilder {
             } else {
               SchemaErrorKind::CircularOneOfInputField
             };
-            let owner = self.text(self.types[current].name.sym).to_owned();
-            let name = self.text(at.sym).to_owned();
-            self.push_owned(kind, &name, owner, at);
+            self.errors.push_owned(
+              kind,
+              self.interner.text(at.sym),
+              self.interner.text(self.types[current].name.sym),
+              at,
+            );
           }
           _ => {}
         }
@@ -8000,14 +8212,11 @@ impl SchemaBuilder {
         implicated[frame.object] = true;
       }
       implicated[object] = true;
-      let owner = model.text(model.types[object].name.sym).to_owned();
       let at = model.types[object].input_fields[field_index].name;
-      let name = model.text(at.sym).to_owned();
-      push_owned(
-        errors,
+      errors.push_owned(
         SchemaErrorKind::InputObjectDefaultValueCycle,
-        &name,
-        owner,
+        model.text(at.sym),
+        model.text(model.types[object].name.sym),
         at,
       );
     }

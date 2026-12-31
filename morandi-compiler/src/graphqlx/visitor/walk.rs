@@ -198,6 +198,9 @@ impl<'a> Walk<'a> {
       for bound in def.bounds() {
         self.walk_types(visitor, bound.interface(), Site::Bound);
       }
+      for bounded in def.unresolved_bounds() {
+        self.walk_types(visitor, *bounded, Site::Bound);
+      }
     }
     for part in def.contributions() {
       if self.writes(&part, home) {

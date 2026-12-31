@@ -1928,6 +1928,7 @@ impl Lowering<'_, '_, '_> {
     let Some(clause) = shape.clause else {
       return;
     };
+    let mut unresolved = Vec::new();
     for predicate in clause.predicates() {
       let bounded = predicate.bounded_type();
       let request = Request {
@@ -1943,8 +1944,12 @@ impl Lowering<'_, '_, '_> {
           .resolve(&*self.builder, self.reporter, &request, bounded.path())
         {
           Resolved::Param(index) if bounded.type_generics().is_none() => index,
-          // Name resolution has reported a left side that names nothing.
-          Resolved::Unresolved => continue,
+          // Name resolution has reported a left side that names nothing; keep an unresolved
+          // occurrence after the valid bounds so a walk of the model still reaches it.
+          Resolved::Unresolved => {
+            unresolved.push(bounded);
+            continue;
+          }
           Resolved::Def(_) | Resolved::NonZero(_) | Resolved::Module(_) | Resolved::Param(_) => {
             self.invalid_bound(
               Location::new(source, *bounded.span()),
@@ -1967,6 +1972,18 @@ impl Lowering<'_, '_, '_> {
           return;
         }
         self.bound_interface(interface);
+      }
+    }
+    for bounded in unresolved {
+      if self.builder.names_refused() {
+        return;
+      }
+      let Some(ty) = self.unresolved_type_path(part.site, bounded) else {
+        return;
+      };
+      self.builder.push_unresolved_bound(part.def, ty);
+      if self.builder.names_refused() {
+        return;
       }
     }
   }
@@ -3125,6 +3142,46 @@ impl Lowering<'_, '_, '_> {
       path.type_generics().map(|generics| generics.params()),
       position,
     )
+  }
+
+  /// Lowers a written path whose head has already failed name resolution as an unresolved
+  /// occurrence, without resolving or reporting the head path a second time. Answers `None` when
+  /// the name arena refused the path before the occurrence was pushed.
+  fn unresolved_type_path<S: AsRef<[u8]>>(
+    &mut self,
+    site: Site<'_>,
+    path: &TypePath<S>,
+  ) -> Option<TypeExprId> {
+    let root = self.written_path(path.path());
+    if self.builder.names_refused() {
+      return None;
+    }
+    let id = self
+      .builder
+      .push_type_expr(Location::new(site.source.get(), *path.span()), false);
+    self.builder.set_type_expr_path(
+      id,
+      root.unwrap_or(PathRoot::Relative),
+      &self.segments,
+      Location::new(site.source.get(), *path.path().span()),
+    );
+    if let Some(generics) = path.type_generics() {
+      let from = self.type_args.len();
+      for argument in generics.params() {
+        if self.builder.names_refused() {
+          break;
+        }
+        let Some(argument) = self.ty(site, argument, Position::Type) else {
+          break;
+        };
+        self.type_args.push(argument);
+      }
+      self
+        .builder
+        .set_type_expr_args(id, self.type_args.get(from..).unwrap_or_default());
+      self.type_args.truncate(from);
+    }
+    Some(id)
   }
 
   /// Lowers the path `path`, written over `span` with the type arguments `arguments`, as an

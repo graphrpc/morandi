@@ -81,7 +81,8 @@ pub enum Site {
   ConstantType,
   /// A constant's value.
   ConstantValue,
-  /// The interface or marker a bound on a type parameter names.
+  /// The interface or marker a bound on a type parameter names, or the unresolved bounded type of
+  /// a where-predicate whose left side did not resolve.
   Bound,
   /// A type parameter's default.
   TypeParamDefault,
