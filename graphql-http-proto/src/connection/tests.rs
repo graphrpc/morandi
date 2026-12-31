@@ -321,8 +321,8 @@ fn ws_discarded_and_silent_outputs_do_not_retain_oversized_scratch() {
     }
   }
 
-  fn open_ws(schemas: Arc<SchemaSet>, class: SchemaClass) -> Connection<WsApp> {
-    let options = Options::new().with_response_bytes_max(NonZeroU32::new(131_072).unwrap());
+  fn open_ws(schemas: Arc<SchemaSet>, class: SchemaClass, max_bytes: u32) -> Connection<WsApp> {
+    let options = Options::new().with_response_bytes_max(NonZeroU32::new(max_bytes).unwrap());
     let mut conn = Connection::new(Arc::new(options), schemas, NOW);
     let upgrade = "GET /graphql HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n\
                    Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
@@ -350,7 +350,7 @@ fn ws_discarded_and_silent_outputs_do_not_retain_oversized_scratch() {
 
   // 1. Written::TooLarge shrinks oversized scratch back to KEPT (16 KiB).
   {
-    let mut conn = open_ws(Arc::clone(&schemas), class);
+    let mut conn = open_ws(Arc::clone(&schemas), class, 131_072);
     feed(
       &mut conn,
       &ws_masked_text(r#"{"id":"1","type":"subscribe","payload":{"query":"{ a b }"}}"#),
@@ -386,7 +386,7 @@ fn ws_discarded_and_silent_outputs_do_not_retain_oversized_scratch() {
 
   // 2. Written::Unwritable shrinks oversized scratch back to KEPT (16 KiB).
   {
-    let mut conn = open_ws(Arc::clone(&schemas), class);
+    let mut conn = open_ws(Arc::clone(&schemas), class, 131_072);
     feed(
       &mut conn,
       &ws_masked_text(r#"{"id":"1","type":"subscribe","payload":{"query":"{ a b }"}}"#),
@@ -412,7 +412,7 @@ fn ws_discarded_and_silent_outputs_do_not_retain_oversized_scratch() {
   // 3. A silent WS mutation (client sent `complete`) writes nothing to scratch and hits no limit.
   {
     let writes = Arc::new(AtomicUsize::new(0));
-    let mut conn = open_ws(schemas, class);
+    let mut conn = open_ws(Arc::clone(&schemas), class, 131_072);
     feed(
       &mut conn,
       &ws_masked_text(r#"{"id":"1","type":"subscribe","payload":{"query":"mutation { write }"}}"#),
@@ -451,6 +451,138 @@ fn ws_discarded_and_silent_outputs_do_not_retain_oversized_scratch() {
           limit: LimitKind::ResponseBytes,
         }
       );
+    }
+  }
+
+  // 4. An unwritable SSE execution result writes `{"data":null,"errors":[...]}` (68 bytes) when it
+  // fits `response_bytes_max`, and ends the stream unannounced at 67 bytes (even though the 56-byte
+  // pre-execution message would have fit).
+  for (max_bytes, expects_event) in [(68_u32, true), (67_u32, false)] {
+    let options = Options::new().with_response_bytes_max(NonZeroU32::new(max_bytes).unwrap());
+    let mut conn = Connection::new(Arc::new(options), Arc::clone(&schemas), NOW);
+    let body = r#"{"query":"mutation { write }"}"#;
+    let req = format!(
+      "POST /graphql HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n\
+       Accept: text/event-stream\r\nContent-Length: {}\r\n\r\n{body}",
+      body.len()
+    );
+    feed(&mut conn, req.as_bytes());
+    let mut ticket = None;
+    while let Some(action) = conn.poll_action() {
+      if let Action::Authenticate { ticket: t, .. } = action {
+        ticket = Some(t);
+      }
+    }
+    conn.handle_authenticated(NOW, ticket.unwrap(), Ok(Authorized::new(User(class))));
+    let mut handler = TestHandler {
+      a_len: 0,
+      b_len: 0,
+      bad_b: false,
+      pending_token: None,
+      writes: Arc::new(AtomicUsize::new(0)),
+    };
+    while conn.wants_poll() {
+      conn.poll_resolve(NOW, &mut handler, 8);
+    }
+    let token = handler.pending_token.expect("mutation pending");
+    conn.handle_resolved(NOW, token, Val::BadFloat);
+    while conn.wants_poll() {
+      conn.poll_resolve(NOW, &mut handler, 8);
+    }
+    let mut out = Vec::new();
+    while let Transmit::Bytes(chunk) = conn.transmit() {
+      out.extend_from_slice(chunk);
+      let n = chunk.len();
+      conn.handle_transmitted(NOW, n);
+    }
+    let out = String::from_utf8(out).unwrap();
+    let mut saw_limit = false;
+    while let Some(event) = conn.poll_event() {
+      if event
+        == (Event::LimitHit {
+          limit: LimitKind::ResponseBytes,
+        })
+      {
+        saw_limit = true;
+      }
+    }
+    if expects_event {
+      assert!(
+        out.contains(
+          r#"data: {"data":null,"errors":[{"message":"response could not be written"}]}"#
+        ),
+        "{out}"
+      );
+      assert!(out.contains("event: complete\ndata:\n\n"), "{out}");
+      assert!(!saw_limit);
+    } else {
+      assert!(!out.contains("event: next"), "{out}");
+      assert!(!out.contains("event: complete"), "{out}");
+      assert_eq!(conn.transport(), TransportState::CloseAfterFlush);
+      assert!(saw_limit);
+    }
+  }
+
+  // 5. An unwritable WebSocket mutation sends `next` with `{"data":null,"errors":[...]}`
+  // (68 bytes) followed by `complete` when it fits `response_bytes_max`, and closes 4500 with
+  // `LimitKind::ResponseBytes` at 67 bytes (where the 56-byte pre-execution message would fit).
+  for (max_bytes, expects_next) in [(68_u32, true), (67_u32, false)] {
+    let mut conn = open_ws(Arc::clone(&schemas), class, max_bytes);
+    feed(
+      &mut conn,
+      &ws_masked_text(r#"{"id":"m","type":"subscribe","payload":{"query":"mutation { write }"}}"#),
+    );
+    let mut handler = TestHandler {
+      a_len: 0,
+      b_len: 0,
+      bad_b: false,
+      pending_token: None,
+      writes: Arc::new(AtomicUsize::new(0)),
+    };
+    while conn.wants_poll() {
+      conn.poll_resolve(NOW, &mut handler, 8);
+    }
+    let token = handler.pending_token.expect("mutation pending");
+    conn.handle_resolved(NOW, token, Val::BadFloat);
+    while conn.wants_poll() {
+      conn.poll_resolve(NOW, &mut handler, 8);
+    }
+    let mut out = Vec::new();
+    while let Transmit::Bytes(chunk) = conn.transmit() {
+      out.extend_from_slice(chunk);
+      let n = chunk.len();
+      conn.handle_transmitted(NOW, n);
+    }
+    let out_lossy = String::from_utf8_lossy(&out);
+    let mut saw_limit = false;
+    let mut closed_code = None;
+    while let Some(event) = conn.poll_event() {
+      match event {
+        Event::LimitHit {
+          limit: LimitKind::ResponseBytes,
+        } => saw_limit = true,
+        Event::WsClosed { code } => closed_code = Some(code),
+        _ => {}
+      }
+    }
+    if expects_next {
+      assert!(
+        out_lossy.contains(
+          r#"{"id":"m","type":"next","payload":{"data":null,"errors":[{"message":"response could not be written"}]}}"#
+        ),
+        "{out_lossy}"
+      );
+      assert!(
+        out_lossy.contains(r#"{"id":"m","type":"complete"}"#),
+        "{out_lossy}"
+      );
+      assert!(!saw_limit);
+      assert_eq!(closed_code, None);
+    } else {
+      assert!(!out_lossy.contains(r#""type":"next""#), "{out_lossy}");
+      assert!(!out_lossy.contains(r#""type":"complete""#), "{out_lossy}");
+      assert!(saw_limit);
+      assert_eq!(closed_code, Some(4_500));
     }
   }
 }

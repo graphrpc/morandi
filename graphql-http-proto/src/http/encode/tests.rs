@@ -2,7 +2,7 @@ use core::{fmt::Write as _, num::NonZeroU32};
 
 use morandi_proto::json::{DEFAULT_MAX_DEPTH, Error, read};
 
-use super::{KEPT, Message, Scratch, Written, complete, error, message, pong};
+use super::{KEPT, Message, Scratch, Written, complete, error, execution_message, message, pong};
 
 fn scratch(most: u32) -> Scratch {
   Scratch::new(NonZeroU32::new(most).unwrap())
@@ -95,6 +95,10 @@ fn a_message_is_one_error() {
   assert_eq!(
     message("no \"query\"\n"),
     br#"{"errors":[{"message":"no \"query\"\n"}]}"#
+  );
+  assert_eq!(
+    execution_message("no \"query\"\n"),
+    br#"{"data":null,"errors":[{"message":"no \"query\"\n"}]}"#
   );
 }
 

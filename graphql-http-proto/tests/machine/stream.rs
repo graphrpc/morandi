@@ -315,7 +315,7 @@ fn a_source_that_fails_later() {
 
 #[test]
 fn a_result_has_a_limit_on_a_stream() {
-  let too_large = n(r#"{"errors":[{"message":"response too large"}]}"#);
+  let too_large = n(r#"{"data":null,"errors":[{"message":"response too large"}]}"#);
   let hit = Event::LimitHit {
     limit: LimitKind::ResponseBytes,
   };
@@ -337,10 +337,54 @@ fn a_result_has_a_limit_on_a_stream() {
   let mut harness = sent(twenty, &post(TICKS, &[EXACT]), |harness| {
     harness.source("ticks", ticks(&[1, 22]));
   });
-  // `too_large` (45 bytes) also exceeds the 20-byte ceiling, so the stream ends without it.
+  // `too_large` (57 bytes) also exceeds the 20-byte ceiling, so the stream ends without it.
   let expected = [K, &tick(1), LAST];
   assert_stream(&harness.take_output(), false, &expected);
   assert_eq!(harness.transport(), TransportState::CloseAfterFlush);
+  assert_eq!(reasons(&harness), [EndReason::Failed]);
+}
+
+#[test]
+fn a_mutation_over_a_stream_marks_data_null_when_too_large() {
+  const ALIAS: &str = "long_alias_that_pushes_the_mutation_result_over_fifty_seven_bytes";
+  let query = format!("mutation {{ {ALIAS}: write(v: 1) }}");
+  let fallback = r#"{"data":null,"errors":[{"message":"response too large"}]}"#;
+  assert_eq!(fallback.len(), 57);
+  let too_large = n(fallback);
+  let hit = Event::LimitHit {
+    limit: LimitKind::ResponseBytes,
+  };
+
+  // At 57 bytes, the `data: null` fallback fits exactly and is delivered with `complete`.
+  let fits = Options::new().with_response_bytes_max(NonZeroU32::new(57).unwrap());
+  let mut harness = sent(fits, &post(&query, &[EXACT]), |_| {});
+  harness.answer(ALIAS, TestValue::Int(1));
+  assert_stream(&harness.take_output(), false, &[K, &too_large, D, LAST]);
+  assert_eq!(harness.raised(hit), 1);
+  assert_eq!(reasons(&harness), [EndReason::Failed]);
+  assert_eq!(harness.transport(), TransportState::Open);
+
+  // At 56 bytes (which fits the 45-byte pre-execution message, not the 57-byte execution one),
+  // the stream ends unannounced without sending an execution-free error.
+  let tight = Options::new().with_response_bytes_max(NonZeroU32::new(56).unwrap());
+  let mut harness = sent(tight, &post(&query, &[EXACT]), |_| {});
+  harness.answer(ALIAS, TestValue::Int(1));
+  assert_stream(&harness.take_output(), false, &[K, LAST]);
+  assert_eq!(harness.raised(hit), 1);
+  assert_eq!(reasons(&harness), [EndReason::Failed]);
+  assert_eq!(harness.transport(), TransportState::CloseAfterFlush);
+
+  // A source that never opened is before execution: its oversized refusal stays without `data`.
+  let forty_five = Options::new().with_response_bytes_max(NonZeroU32::new(45).unwrap());
+  let mut harness = sent(forty_five, &post(TICKS, &[EXACT]), |harness| {
+    harness.no_source(
+      "ticks",
+      "source failed before opening with a message longer than forty-five bytes",
+    );
+  });
+  let pre_exec = n(r#"{"errors":[{"message":"response too large"}]}"#);
+  assert_stream(&harness.take_output(), false, &[K, &pre_exec, D, LAST]);
+  assert_eq!(harness.raised(hit), 1);
   assert_eq!(reasons(&harness), [EndReason::Failed]);
 }
 

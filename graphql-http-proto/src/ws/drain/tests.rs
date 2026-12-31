@@ -11,7 +11,7 @@ use crate::{
   binding::Ops,
   fulmar::build::Protos,
   http::exchange::Running,
-  ws::socket::{Socket, SocketOp, SocketStage},
+  ws::socket::{FallbackForm, Socket, SocketOp, SocketStage},
 };
 
 fn socket() -> Socket<MockApp> {
@@ -54,6 +54,66 @@ fn only_a_mutation_is_owed() {
   // Whatever of theirs is queued, nobody waits for it.
   assert!(!running(OperationKind::Subscription).owes(0));
   assert!(!running(OperationKind::Query).owes(0));
+}
+
+#[test]
+fn fallback_form_decides_before_begun_subscription_and_answered() {
+  for (kind, answered, replaces_result, want) in [
+    (
+      OperationKind::Query,
+      false,
+      false,
+      FallbackForm::BegunExecution,
+    ),
+    (
+      OperationKind::Query,
+      false,
+      true,
+      FallbackForm::BegunExecution,
+    ),
+    (OperationKind::Query, true, false, FallbackForm::Answered),
+    (
+      OperationKind::Mutation,
+      false,
+      false,
+      FallbackForm::BegunExecution,
+    ),
+    (
+      OperationKind::Mutation,
+      false,
+      true,
+      FallbackForm::BegunExecution,
+    ),
+    (OperationKind::Mutation, true, false, FallbackForm::Answered),
+    (
+      OperationKind::Subscription,
+      false,
+      false,
+      FallbackForm::BegunSubscription,
+    ),
+    (
+      OperationKind::Subscription,
+      false,
+      true,
+      FallbackForm::BegunExecution,
+    ),
+  ] {
+    let mut sock = running(kind);
+    let record = sock.ops.values_mut().next().unwrap();
+    if answered {
+      record.mark_answered();
+    }
+    let got = record.fallback_form(replaces_result);
+    assert_eq!(
+      got, want,
+      "{kind:?} answered={answered} replaces_result={replaces_result}"
+    );
+  }
+  // `mark_answered` does not mark subscriptions, which can emit multiple events.
+  let mut sub = running(OperationKind::Subscription);
+  let record = sub.ops.values_mut().next().unwrap();
+  record.mark_answered();
+  assert_eq!(record.fallback_form(false), FallbackForm::BegunSubscription);
 }
 
 #[test]
@@ -442,4 +502,21 @@ fn deferred_pings_keep_memory_bounded_by_ceiling() {
     expected.extend_from_slice(text.as_bytes());
   }
   assert_eq!(out, expected);
+
+  // A subscribed operation still in `SocketStage::Ready` (before `poll_resolve` opens it) is
+  // before execution and classifies as `FallbackForm::BeforeExecution`.
+  let sub = ws_masked_text(r#"{"id":"r","type":"subscribe","payload":{"query":"{ a }"}}"#);
+  let buf = conn.read_buffer().unwrap();
+  buf[..sub.len()].copy_from_slice(&sub);
+  conn.handle_read(now, sub.len());
+  let record = conn
+    .phase
+    .socket()
+    .expect("socket open")
+    .ops
+    .values()
+    .next()
+    .expect("ready op queued");
+  assert!(matches!(record.stage, SocketStage::Ready { .. }));
+  assert_eq!(record.fallback_form(false), FallbackForm::BeforeExecution);
 }

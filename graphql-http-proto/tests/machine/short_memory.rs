@@ -2,11 +2,11 @@
 
 use core::{num::NonZeroU32, time::Duration};
 
-use graphql_http_proto::{EndReason, Options, TransportState};
+use graphql_http_proto::{EndReason, LimitKind, Options, TransportState};
 
 use crate::{
   app::{Class, TestValue},
-  harness::{Ack, Harness, Purse, closes, done, failed, next, subscribe, who, ws_frame, ws_text},
+  harness::{Ack, Event, Harness, Purse, closes, done, next, subscribe, who, ws_frame, ws_text},
   reply::{asks_for, post, request, upgrade},
 };
 
@@ -83,8 +83,43 @@ fn a_mutation_that_outlasts_the_wait_for_memory() {
   harness.advance(34_999);
   assert_eq!(harness.ws_frames(), []);
   harness.advance(1);
-  let why = "operation cut: the server is out of memory, and what became of it is not known";
-  assert_eq!(harness.ws_frames(), [failed("m", why), closes(1_013)]);
+  let why = r#"{"data":null,"errors":[{"message":"operation cut: the server is out of memory, and what became of it is not known"}]}"#;
+  assert_eq!(why.len(), 117);
+  assert_eq!(
+    harness.ws_frames(),
+    [next("m", why), done("m"), closes(1_013)]
+  );
+
+  // At 117 bytes the memory-cut execution payload fits; at 116 bytes (one below) it is withheld
+  // with `LimitKind::ResponseBytes` and the socket keeps its 1013 close code.
+  for (limit, fits) in [(117, true), (116, false)] {
+    let mut harness =
+      Harness::acked(options().with_response_bytes_max(NonZeroU32::new(limit).unwrap()));
+    harness.set_purse(4 * FIRST, Purse::new(0));
+    harness.subscribe("m", "mutation { write(v: 1) }");
+    harness.feed(&ws_text(&subscribe("s", "subscription { ticks }"))[..20]);
+    harness.advance(35_000);
+    if fits {
+      assert_eq!(
+        harness.ws_frames(),
+        [next("m", why), done("m"), closes(1_013)]
+      );
+      assert_eq!(
+        harness.raised(Event::LimitHit {
+          limit: LimitKind::ResponseBytes,
+        }),
+        0
+      );
+    } else {
+      assert_eq!(harness.ws_frames(), [closes(1_013)]);
+      assert_eq!(
+        harness.raised(Event::LimitHit {
+          limit: LimitKind::ResponseBytes,
+        }),
+        1
+      );
+    }
+  }
 
   // Its principal is withdrawn meanwhile. That is the reason then, and gives it no other time.
   let mut harness = Harness::acked(options());
@@ -96,8 +131,12 @@ fn a_mutation_that_outlasts_the_wait_for_memory() {
   harness.advance(1_999);
   assert_eq!(harness.ws_frames(), []);
   harness.advance(1);
-  let why = "operation cut: credential revoked or expired";
-  assert_eq!(harness.ws_frames(), [failed("m", why), closes(4_403)]);
+  let revoked =
+    r#"{"data":null,"errors":[{"message":"operation cut: credential revoked or expired"}]}"#;
+  assert_eq!(
+    harness.ws_frames(),
+    [next("m", revoked), done("m"), closes(4_403)]
+  );
 }
 
 /// It came whole, and waits for nothing of its client's.

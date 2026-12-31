@@ -9,8 +9,8 @@ use graphql_http_proto::{
 use crate::{
   app::{Class, TestValue},
   harness::{
-    Ack, Event, Frame, Harness, Who, closes, done, failed, next, subscribe, tick, who, who_until,
-    ws_frame, ws_text,
+    Ack, Event, Frame, Harness, Who, closes, done, next, subscribe, tick, who, who_until, ws_frame,
+    ws_text,
   },
   reply::{post_hello, upgrade},
 };
@@ -18,7 +18,8 @@ use crate::{
 const WRITE: &str = "mutation { write(v: 1) }";
 const TICKS: &str = "subscription { ticks }";
 const PING: &str = r#"{"type":"ping"}"#;
-const CUT: &str = "operation cut: credential revoked or expired";
+const CUT_RESULT: &str =
+  r#"{"data":null,"errors":[{"message":"operation cut: credential revoked or expired"}]}"#;
 const STALE_TICKET: Event = Event::Stale {
   what: StaleKind::Ticket,
 };
@@ -66,6 +67,10 @@ fn answer(harness: &mut Harness) {
 
 fn result() -> Frame {
   next("m", r#"{"data":{"write":1}}"#)
+}
+
+fn cut_next() -> Frame {
+  next("m", CUT_RESULT)
 }
 
 fn pong() -> Frame {
@@ -199,7 +204,7 @@ fn the_bound() {
   harness.advance(29_999);
   assert!(harness.ws_frames().is_empty());
   harness.advance(1);
-  assert_eq!(harness.ws_frames(), [failed("m", CUT), closes(4_403)]);
+  assert_eq!(harness.ws_frames(), [cut_next(), done("m"), closes(4_403)]);
   assert_eq!(reasons(&harness), [EndReason::Revoked]);
   harness.advance(5_000);
   assert_eq!(harness.transport(), TransportState::Closed);
@@ -213,7 +218,7 @@ fn the_bound_after_an_expiry() {
   assert!(harness.ws_frames().is_empty());
   assert!(harness.ended().is_empty());
   harness.advance(1);
-  assert_eq!(harness.ws_frames(), [failed("m", CUT), closes(4_403)]);
+  assert_eq!(harness.ws_frames(), [cut_next(), done("m"), closes(4_403)]);
   assert_eq!(reasons(&harness), [EndReason::Expired]);
 }
 
@@ -235,7 +240,7 @@ fn the_bound_does_not_wait_for_room() {
 fn no_bound_on_a_socket_is_now() {
   let mut harness = mutating(quiet().with_drain_timeout(Duration::ZERO));
   revoke(&mut harness);
-  assert_eq!(harness.ws_frames(), [failed("m", CUT), closes(4_403)]);
+  assert_eq!(harness.ws_frames(), [cut_next(), done("m"), closes(4_403)]);
   assert_eq!(reasons(&harness), [EndReason::Revoked]);
 }
 
@@ -252,7 +257,7 @@ fn a_second_revocation_changes_nothing() {
   for mut harness in [twice, then_expired] {
     assert!(harness.ws_frames().is_empty());
     harness.advance(1);
-    assert_eq!(harness.ws_frames(), [failed("m", CUT), closes(4_403)]);
+    assert_eq!(harness.ws_frames(), [cut_next(), done("m"), closes(4_403)]);
     assert_eq!(reasons(&harness), [EndReason::Revoked]);
   }
 }
@@ -267,7 +272,7 @@ fn a_revocation_behind_an_expiry_changes_nothing() {
   harness.advance(19_999);
   assert!(harness.ws_frames().is_empty());
   harness.advance(1);
-  assert_eq!(harness.ws_frames(), [failed("m", CUT), closes(4_403)]);
+  assert_eq!(harness.ws_frames(), [cut_next(), done("m"), closes(4_403)]);
   assert_eq!(reasons(&harness), [EndReason::Expired]);
 }
 
@@ -307,7 +312,7 @@ fn a_ping_without_end_does_not_extend_it() {
   harness.feed(&pings);
   assert_eq!(harness.ws_frames(), vec![pong(); 98 * 30]);
   harness.advance(1_000);
-  assert_eq!(harness.ws_frames(), [failed("m", CUT), closes(4_403)]);
+  assert_eq!(harness.ws_frames(), [cut_next(), done("m"), closes(4_403)]);
 }
 
 #[test]
@@ -361,7 +366,7 @@ fn a_revocation_during_a_shutdown() {
   harness.advance(29_999);
   assert!(harness.ws_frames().is_empty());
   harness.advance(1);
-  assert_eq!(harness.ws_frames(), [failed("m", CUT), closes(4_403)]);
+  assert_eq!(harness.ws_frames(), [cut_next(), done("m"), closes(4_403)]);
   assert_eq!(reasons(&harness), [EndReason::Revoked]);
 }
 
@@ -393,7 +398,7 @@ fn an_expiry_during_a_shutdown() {
     assert!(harness.ws_frames().is_empty());
     assert!(harness.ended().is_empty());
     harness.advance(1);
-    assert_eq!(harness.ws_frames(), [failed("m", CUT), closes(4_403)]);
+    assert_eq!(harness.ws_frames(), [cut_next(), done("m"), closes(4_403)]);
     assert_eq!(reasons(&harness), [EndReason::Expired]);
   }
 
@@ -602,4 +607,50 @@ fn a_mutation_is_completed_while_it_drains() {
   assert_eq!(dropped(&harness, DropReason::Draining), 1);
   answer(&mut harness);
   assert_eq!(harness.ws_frames(), [closes(4_403)]);
+}
+
+#[test]
+fn an_answered_mutation_expiring_before_complete_sends_only_complete() {
+  let options = narrow().with_drain_timeout(Duration::ZERO);
+  let mut harness = Harness::acked_as(options, expiring());
+  harness.subscribe("m", WRITE);
+  let token = harness.waiting("write");
+  // Hold transmit so queuing `next` fills `tx` past high water (`1`), pausing `poll_resolve`
+  // before the session's `Complete` is collected.
+  harness.set_ack(Ack::Hold);
+  harness.call(|connection, now| connection.handle_resolved(now, token, TestValue::Int(1)));
+  harness.tick();
+  assert_eq!(harness.unwritten(), [result()]);
+  let queued = harness.queued();
+  assert!(queued > 0);
+  // Report `next` written whole at the exact instant the credential expires (`1_700_000_005`),
+  // triggering an immediate drain before another `poll_resolve`.
+  harness.set_unix(1_700_000_005);
+  harness.set_ack(Ack::Whole);
+  harness.ack(queued);
+  assert_eq!(harness.ws_frames(), [result(), done("m"), closes(4_403)]);
+  assert_eq!(reasons(&harness), [EndReason::Expired]);
+}
+
+/// What does not fit the ceiling of a response is not said, and keeps nothing from the operation behind
+/// it, which has its result and is owed its `complete`.
+#[test]
+fn an_answered_mutation_is_completed_behind_a_cut_that_does_not_fit() {
+  let options = narrow()
+    .with_drain_timeout(Duration::ZERO)
+    .with_response_bytes_max(NonZeroU32::new(76).unwrap());
+  let mut harness = Harness::acked_as(options, expiring());
+  harness.subscribe("a", WRITE);
+  let _still_runs = harness.waiting("write");
+  harness.subscribe("m", WRITE);
+  let token = harness.waiting("write");
+  harness.set_ack(Ack::Hold);
+  harness.call(|connection, now| connection.handle_resolved(now, token, TestValue::Int(1)));
+  harness.tick();
+  assert_eq!(harness.unwritten(), [result()]);
+  let queued = harness.queued();
+  harness.set_unix(1_700_000_005);
+  harness.set_ack(Ack::Whole);
+  harness.ack(queued);
+  assert_eq!(harness.ws_frames(), [result(), done("m"), closes(4_403)]);
 }

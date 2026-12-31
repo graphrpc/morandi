@@ -437,7 +437,16 @@ fn a_complete_for_nothing_is_nothing() {
 fn a_result_has_a_limit_on_a_socket() {
   let mut harness = acked();
   harness.subscribe("1", "{ big(n: 16777198) }");
-  assert_eq!(harness.ws_frames(), [failed("1", "response too large")]);
+  assert_eq!(
+    harness.ws_frames(),
+    [
+      next(
+        "1",
+        r#"{"data":null,"errors":[{"message":"response too large"}]}"#,
+      ),
+      done("1"),
+    ]
+  );
   assert_eq!(reasons(&harness), [EndReason::Failed]);
   let hit = Event::LimitHit {
     limit: LimitKind::ResponseBytes,
