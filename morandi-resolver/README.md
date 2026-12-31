@@ -1,8 +1,8 @@
 # morandi-resolver
 
 What a resolver is given, and what it answers. No transport and no runtime is named here, so the
-resolvers of a program can serve GraphQL, or whatever else calls them. It is not published
-yet (`publish = false`).
+resolvers of a program can serve GraphQL, or whatever else calls them. Every interface
+can still change.
 
 This is the ground floor: the values, what a client wrote, the parents of a call, its answers, its
 errors, and the table that says how each field is answered. The feature `graphql` is the half for

@@ -7,7 +7,6 @@ repository.workspace = true
 homepage.workspace = true
 license.workspace = true
 description = "The shared Rust code generator for GraphQL and GraphQLx schemas"
-publish = false
 
 [features]
 # The traits of resolvers, and the lines that fill the table of `morandi-resolver`. It only writes paths,

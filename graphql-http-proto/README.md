@@ -2,8 +2,8 @@
 
 The GraphQL server as one Sans-I/O state machine per connection: GraphQL over HTTP, SSE,
 graphql-transport-ws, multipart uploads and downloads, built over fulmar's protocol cores and
-`morandi-proto`'s executor. It owns no I/O, no clock and no randomness. This crate is not published
-yet (`publish = false`). The `morandi` facade mounts it as
+`morandi-proto`'s executor. It owns no I/O, no clock and no randomness. Every interface
+can still change. The `morandi` facade mounts it as
 `morandi::http`, behind its feature `http`. An application that names both turns that on, with the same
 tiers and capabilities on each side: the facade refuses a graph in which the two disagree.
 

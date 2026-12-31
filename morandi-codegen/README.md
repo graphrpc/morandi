@@ -11,9 +11,9 @@ Its diagnostics are the `morandi::codegen` family of codes, reported through mor
 
 ## Status
 
-In progress, and `publish = false` for now. It has the base: the `Generator` trait, the walk,
+In progress: every interface can change. It has the base: the `Generator` trait, the walk,
 the Rust types, the items and the lowering of values, a `build.rs` helper, and the `codegen`
-package that defines `@rust` and `@default`. Nothing here is released.
+package that defines `@rust` and `@default`.
 
 ## Features
 
