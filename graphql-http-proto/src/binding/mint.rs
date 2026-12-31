@@ -12,6 +12,8 @@ use core::{
   sync::atomic::{AtomicUsize, Ordering},
   time::Duration,
 };
+#[cfg(feature = "std")]
+use std::sync::Weak;
 use std::{collections::VecDeque, sync::Arc, vec::Vec};
 
 use bytes_1::Bytes;
@@ -774,6 +776,58 @@ impl<A: App> RequestContext<A> {
   #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
   pub fn response_headers(&self) -> Result<ResponseHeaders, ResponseHeaderError> {
     self.bound.headers().handle()
+  }
+}
+
+#[cfg(feature = "std")]
+#[cfg_attr(docsrs, doc(cfg(feature = "std")))]
+impl<A: App> RequestContext<A> {
+  /// The way to [`response_headers`](Self::response_headers) for code that runs later, and may never
+  /// ask. It costs a count, and nothing is allocated until somebody asks.
+  pub fn late_headers(&self) -> LateHeaders<A> {
+    LateHeaders {
+      bound: Arc::downgrade(&self.bound.bound),
+    }
+  }
+}
+
+/// What an operation's [`ResponseHeaders`] are made of when somebody asks for them, which
+/// [`RequestContext::late_headers`] gives.
+///
+/// It keeps nothing alive: not the principal, and not the response.
+#[cfg(feature = "std")]
+#[cfg_attr(docsrs, doc(cfg(feature = "std")))]
+pub struct LateHeaders<A: App> {
+  bound: Weak<Bound<A>>,
+}
+
+#[cfg(feature = "std")]
+impl<A: App> LateHeaders<A> {
+  /// The handle that adds to the response, as [`RequestContext::response_headers`] gives it.
+  ///
+  /// # Errors
+  ///
+  /// Those of [`RequestContext::response_headers`]. It is [`ResponseHeaderError::TooLate`] too once
+  /// the request is gone.
+  pub fn get(&self) -> Result<ResponseHeaders, ResponseHeaderError> {
+    let bound = self.bound.upgrade().ok_or(ResponseHeaderError::TooLate)?;
+    bound.headers.handle()
+  }
+}
+
+#[cfg(feature = "std")]
+impl<A: App> Clone for LateHeaders<A> {
+  fn clone(&self) -> Self {
+    Self {
+      bound: Weak::clone(&self.bound),
+    }
+  }
+}
+
+#[cfg(feature = "std")]
+impl<A: App> fmt::Debug for LateHeaders<A> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("LateHeaders").finish_non_exhaustive()
   }
 }
 

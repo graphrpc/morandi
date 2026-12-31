@@ -25,6 +25,7 @@ use crate::{
   binding::{AuthRefused, Ops, authenticated},
   connection::{
     input::InputBuffer,
+    memory::Keeps,
     outlive::Outliving,
     phase::Phase,
     timers::{Clock, Timers},
@@ -45,6 +46,8 @@ pub(crate) mod input;
   target_has_atomic = "ptr"
 ))]
 mod invariants;
+#[cfg(all(any(feature = "std", feature = "alloc"), target_has_atomic = "ptr"))]
+pub(crate) mod memory;
 #[cfg(all(any(feature = "std", feature = "alloc"), target_has_atomic = "ptr"))]
 pub(crate) mod outlive;
 #[cfg(all(any(feature = "std", feature = "alloc"), target_has_atomic = "ptr"))]
@@ -109,7 +112,10 @@ impl TransportState {
 ///    [`handle_transmitted`](Self::handle_transmitted) or [`handle_spliced`](Self::handle_spliced);
 /// 3. follow [`transport`](Self::transport);
 /// 4. read into [`read_buffer`](Self::read_buffer) when it lends one, and report it with
-///    [`handle_read`](Self::handle_read), or with [`handle_eof`](Self::handle_eof) at the end;
+///    [`handle_read`](Self::handle_read), or with [`handle_eof`](Self::handle_eof) at the end. A
+///    driver of many connections lends them its own buffer with
+///    [`read_buffer_in`](Self::read_buffer_in), and ends each pass with
+///    [`end_pass`](Self::end_pass);
 /// 5. call [`handle_timeout`](Self::handle_timeout) when [`poll_timeout`](Self::poll_timeout) says;
 /// 6. drop the connection once [`is_finished`](Self::is_finished) says so.
 ///
@@ -176,6 +182,8 @@ pub struct Connection<A: App> {
   /// The faults the clock showed at the last call.
   faults: Faults,
   pub(crate) input: InputBuffer,
+  /// What it has of its driver's memory.
+  keeps: Keeps,
   /// Octets ever reported read.
   read: u64,
   /// Set only during [`handle_read`](Self::handle_read) when the call filled an offered buffer of
@@ -231,6 +239,7 @@ impl<A: App> Connection<A> {
       clock: Clock::new(now),
       faults: Faults::default(),
       input: InputBuffer::new(options.input_buffer_max()),
+      keeps: Keeps::default(),
       read: 0,
       filled_read: false,
       eof: false,
@@ -279,18 +288,18 @@ impl<A: App> Connection<A> {
   }
 
   /// Whether nothing comes of what is buffered until more arrives.
-  fn is_starved(&self) -> bool {
+  pub(super) fn is_starved(&self) -> bool {
     matches!(self.phase.http().map(Http::rest), Some(Rest::Starved))
   }
 
   /// Whether more of the client's octets are wanted, if there is room for them.
-  fn offers(&self) -> bool {
+  pub(super) fn offers(&self) -> bool {
     let reads = matches!(self.level, TransportState::Lingering)
       || match &self.phase {
         Phase::Http(http) => !matches!(http.rest(), Rest::Over),
         Phase::WebSocket(_) | Phase::Switching => self.is_reading(),
       };
-    reads && !self.eof
+    reads && !self.eof && !self.keeps.waits
   }
 
   /// Reports that `n` octets were read into the front of what [`read_buffer`](Self::read_buffer)
@@ -498,6 +507,27 @@ impl<A: App> Connection<A> {
     self.turn(now, |connection| {
       connection.check_running(token.op());
       connection.ops.handle_field_error(token, error);
+    });
+  }
+
+  /// Takes the answers of many fields at once: those of one call of a driver that gathers fields.
+  ///
+  /// It is one step of the connection. What the answers give up, and the ends of the rounds that
+  /// they end, stand in [`poll_action`](Self::poll_action) behind it. So such a driver takes all
+  /// actions before it sends what it has gathered, and not one after each answer.
+  pub fn handle_answers(
+    &mut self,
+    now: Now,
+    answers: impl IntoIterator<Item = (ResolveToken, Result<A::Value, FieldError<A::Value>>)>,
+  ) {
+    self.turn(now, |connection| {
+      for (token, answer) in answers {
+        connection.check_running(token.op());
+        match answer {
+          Ok(value) => connection.ops.handle_resolved(token, value),
+          Err(error) => connection.ops.handle_field_error(token, error),
+        }
+      }
     });
   }
 
@@ -726,8 +756,8 @@ impl<A: App> Connection<A> {
     self.leave_sparing(why);
     self.cut_socket(why);
     self.tx.clear();
-    // Nothing is read again, and a mutation can keep the connection for a while. So its octets go.
-    self.input = InputBuffer::new(self.options.input_buffer_max());
+    // Nothing is read again. The buffer can be the driver's, who gets it back.
+    self.input.clear();
     self.end_http();
     self.raise(if passes_for_whole {
       TransportState::Abort
@@ -742,7 +772,7 @@ impl<A: App> Connection<A> {
   /// One that cannot be cuts the connection: from there on nobody knows what stands in the stream.
   /// One that comes behind a cut is no mistake. The driver was writing when another call cut the
   /// connection, and what it wrote is not queued any more.
-  fn take_octets(&mut self, report: impl FnOnce(&mut Self) -> bool) {
+  pub(super) fn take_octets(&mut self, report: impl FnOnce(&mut Self) -> bool) {
     if matches!(self.level, TransportState::Closed | TransportState::Abort) {
       return;
     }

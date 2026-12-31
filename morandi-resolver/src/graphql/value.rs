@@ -12,14 +12,14 @@ use morandi_proto::{
 use morandi_compiler::schema::Schema;
 
 use super::{
-  Table,
+  Program, Table,
   written::{self, writes},
 };
 use crate::{Fields, Held, Items, Kind, Resolver, Utf8Bytes, Value, Written};
 
 /// One value of an operation.
 #[derive(Clone, Debug)]
-pub(crate) enum Datum<K: Kind> {
+pub enum Datum<K: Kind> {
   /// What stands for the object of a root, which has no value. No resolver answers it, so a field
   /// whose parent is this one is a root field of the operation.
   Root,
@@ -43,7 +43,7 @@ impl<K: Kind> Datum<K> {
 }
 
 /// Where the values of one operation live. It answers what execution asks about them.
-pub(crate) struct Space<R: Resolver, K: Kind> {
+pub struct Space<R: Resolver, K: Kind> {
   table: Table<R, K>,
   resolver: Held<R, K>,
   /// The context that the caller gave, for a report.
@@ -51,6 +51,12 @@ pub(crate) struct Space<R: Resolver, K: Kind> {
 }
 
 impl<R: Resolver, K: Kind> Space<R, K> {
+  /// That of one operation of `program`, which `context` asks.
+  pub fn of(program: &Program<R, K>, context: Held<R::Context, K>) -> Self {
+    let parts = program.parts();
+    Self::new(parts.table.clone(), parts.resolver.clone(), context)
+  }
+
   pub(super) fn new(
     table: Table<R, K>,
     resolver: Held<R, K>,
@@ -183,8 +189,8 @@ fn is_value_of(schema: &Schema, of: EnumLeaf<'_>, name: &str) -> bool {
     .is_some_and(|value| schema.has_enum_value(of.id(), value))
 }
 
-/// Writes a leaf that [`leaf_of`] let stand, or a part of an error's `extensions`.
-pub(crate) fn write_leaf<K: Kind, W: fmt::Write>(
+/// Writes a leaf that [`Space`] let stand, or a part of an error's `extensions`.
+pub fn write_leaf<K: Kind, W: fmt::Write>(
   value: &Datum<K>,
   json: &mut Json<W>,
 ) -> Result<(), json::Error> {

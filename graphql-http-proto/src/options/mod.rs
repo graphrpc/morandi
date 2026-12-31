@@ -37,6 +37,7 @@ const DEFAULT_RESPONSE_BYTES_MAX: NonZeroU32 = nz(16_777_216);
 const DEFAULT_MAX_RESPONSE_HEADERS: u16 = 32;
 const DEFAULT_RESPONSE_HEADER_BYTES_MAX: NonZeroU32 = nz(8_192);
 const DEFAULT_INIT_TIMEOUT: Duration = Duration::from_secs(3);
+const DEFAULT_MEMORY_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_BODY_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -253,6 +254,8 @@ pub struct Options {
   response_header_bytes_max: NonZeroU32,
   #[cfg_attr(feature = "serde", serde(default = "default_init_timeout"))]
   init_timeout: Duration,
+  #[cfg_attr(feature = "serde", serde(default = "default_memory_timeout"))]
+  memory_timeout: Duration,
   #[cfg_attr(feature = "serde", serde(default = "default_header_timeout"))]
   header_timeout: Duration,
   #[cfg_attr(feature = "serde", serde(default = "default_idle_timeout"))]
@@ -414,6 +417,11 @@ const fn default_init_timeout() -> Duration {
 }
 
 #[cfg(feature = "serde")]
+const fn default_memory_timeout() -> Duration {
+  DEFAULT_MEMORY_TIMEOUT
+}
+
+#[cfg(feature = "serde")]
 const fn default_header_timeout() -> Duration {
   DEFAULT_HEADER_TIMEOUT
 }
@@ -516,6 +524,7 @@ impl Options {
       max_response_headers: DEFAULT_MAX_RESPONSE_HEADERS,
       response_header_bytes_max: DEFAULT_RESPONSE_HEADER_BYTES_MAX,
       init_timeout: DEFAULT_INIT_TIMEOUT,
+      memory_timeout: DEFAULT_MEMORY_TIMEOUT,
       header_timeout: DEFAULT_HEADER_TIMEOUT,
       idle_timeout: DEFAULT_IDLE_TIMEOUT,
       body_idle_timeout: DEFAULT_BODY_IDLE_TIMEOUT,
@@ -786,6 +795,18 @@ impl Options {
     self
   }
 
+  /// Sets how long a WebSocket waits for the server's memory (default 30 s; zero is no limit). It is
+  /// closed with 1013 then, at the earliest: one that has its memory by the time that it is asked goes
+  /// on.
+  ///
+  /// It waits where a part of a message has come, and the driver's memory has no room for the rest.
+  /// Meanwhile nothing of it is read, and its operations run on.
+  #[must_use]
+  pub const fn with_memory_timeout(mut self, timeout: Duration) -> Self {
+    self.memory_timeout = timeout;
+    self
+  }
+
   /// Sets the HTTP request header timeout (default 10 s; zero is no limit).
   #[must_use]
   pub const fn with_header_timeout(mut self, timeout: Duration) -> Self {
@@ -962,8 +983,9 @@ impl Options {
     self.download_prefix.as_ref()
   }
 
-  /// Effective input buffer maximum, at least [`MIN_INPUT_BUFFER_MAX`].
-  pub(crate) const fn input_buffer_max(&self) -> NonZeroU32 {
+  /// The most octets that a connection's buffer for its client's octets has: what was set, or 16,384
+  /// where that is less, since a request's head is read whole.
+  pub const fn input_buffer_max(&self) -> NonZeroU32 {
     if self.input_buffer_max.get() < MIN_INPUT_BUFFER_MAX.get() {
       MIN_INPUT_BUFFER_MAX
     } else {
@@ -1090,6 +1112,10 @@ impl Options {
 
   pub(crate) const fn init_timeout(&self) -> Duration {
     self.init_timeout
+  }
+
+  pub(crate) const fn memory_timeout(&self) -> Duration {
+    self.memory_timeout
   }
 
   pub(crate) const fn header_timeout(&self) -> Duration {

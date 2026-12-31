@@ -21,14 +21,14 @@ use morandi_parser::graphql::ast::OperationDefinition;
 
 use super::{
   Document, Variable,
-  rounds::{CallId, Opening, Rounds},
+  rounds::{CallId, Rounds},
   value::{Datum, Space, write_leaf},
   variables::Variables,
 };
 use crate::{
   Boxed, Failure, Held, Holds, Kind, Resolver, Shared, Utf8Bytes, Value,
   caught::{caught, dropped},
-  table::{Done, Events},
+  table::{Done, Events, Opened},
 };
 
 /// How many fields an operation is lent in one poll, so that others of its thread run too.
@@ -173,11 +173,7 @@ impl<R: Resolver, K: Holds<R::Context>> Operation<R, K> {
     let schema = Arc::clone(&parts.table.schema);
     let holder = Owned::new(schema, Arc::clone(&checked.document), Utf8Bytes::new());
     let holder = holder.map_err(|_| Response::broken())?;
-    let space = Space::new(
-      parts.table.clone(),
-      parts.resolver.clone(),
-      self.context.clone(),
-    );
+    let space = Space::of(&checked.program, self.context.clone());
     let mut session = Session::new(SessionLimits::new(1).with_quantum(TURN));
     let op = session.reserve(None).map_err(|_| Response::broken())?;
     let request = OpRequest::new(
@@ -306,7 +302,7 @@ struct Running<R: Resolver, K: Kind> {
 enum Source<K: Kind> {
   /// There is none, or not yet, or it has ended.
   None,
-  Opening(Opening<K>),
+  Opening(Boxed<'static, Opened<K>, K>),
   /// One event is asked for where `is_due`: the response to the last one was taken.
   Open {
     events: Events<K>,
@@ -356,7 +352,7 @@ impl<R: Resolver, K: Holds<R::Context>> Running<R, K> {
       left = left.saturating_sub(lent);
       has_sent |= self.settle();
       if let Some(opening) = self.rounds.opening() {
-        self.source.put(Source::Opening(opening));
+        self.source.put(Source::Opening(opening.future));
       }
       if self.session.has_ready_output() {
         return Poll::Ready(self.output(text));
@@ -460,11 +456,12 @@ impl<R: Resolver, K: Holds<R::Context>> Running<R, K> {
     let mut has_sent = false;
     if is_over {
       let out = &self.out;
-      self.rounds.send(|id, future| {
+      // A call that blocks holds the thread, which is the one that wants its answer.
+      self.rounds.send(|call| {
         has_sent = true;
         out.push(Out {
-          id,
-          future: Some(future),
+          id: call.id,
+          future: Some(call.future),
           waker: None,
         });
       });

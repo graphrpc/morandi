@@ -736,7 +736,7 @@ impl<A: App> Connection<A> {
   /// whole end as `why`.
   ///
   /// It changes nothing when it is called again.
-  fn stop_reading(&mut self, why: UploadError) {
+  pub(crate) fn stop_reading(&mut self, why: UploadError) {
     self.cut_form(why);
     if let Some(exchange) = self.phase.exchange_mut() {
       exchange.stopped = true;

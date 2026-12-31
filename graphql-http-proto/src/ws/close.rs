@@ -27,6 +27,7 @@ pub(crate) struct Code {
 
 impl Code {
   pub(crate) const GOING_AWAY: Self = Self::new(1_001, "Going away");
+  pub(crate) const TRY_AGAIN_LATER: Self = Self::new(1_013, "Try again later");
   pub(crate) const INVALID_MESSAGE: Self = Self::new(4_400, "Invalid message received");
   pub(crate) const UNAUTHORIZED: Self = Self::new(4_401, "Unauthorized");
   pub(crate) const FORBIDDEN: Self = Self::new(4_403, "Forbidden");

@@ -121,6 +121,15 @@ impl FormSide {
     self.tail
   }
 
+  /// How many octets of the request's own two parts it holds.
+  pub(crate) fn text_octets(&self) -> usize {
+    match &self.form.state {
+      State::Operations(operations) | State::Second { operations } => operations.capacity(),
+      State::Map { operations, map } => operations.capacity().saturating_add(map.capacity()),
+      State::First | State::Opening { .. } | State::Files { .. } | State::Over => 0,
+    }
+  }
+
   /// Takes the next chunk of the body, which stands at the front of the input and is `octets` long.
   pub(crate) const fn hand_over(&mut self, octets: usize) {
     self.tail = octets;

@@ -56,6 +56,8 @@
 #[cfg(all(any(feature = "std", feature = "alloc"), target_has_atomic = "ptr"))]
 mod mint;
 
+#[cfg(all(feature = "std", target_has_atomic = "ptr"))]
+pub use mint::LateHeaders;
 #[cfg(all(any(feature = "std", feature = "alloc"), target_has_atomic = "ptr"))]
 pub(crate) use mint::{
   AuthRefused, Authenticated, BoundHandle, Misconfigured, OpenRefused, Ops, Pending,

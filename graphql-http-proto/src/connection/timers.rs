@@ -35,6 +35,7 @@ timers! {
   Linger,
   Init,
   WsClose,
+  Memory,
   SseKeepalive,
   WsKeepalive,
   UploadWaitSpool,
@@ -93,6 +94,7 @@ pub(crate) struct Timers {
   linger: Option<Instant>,
   init: Option<Instant>,
   ws_close: Option<Instant>,
+  memory: Option<Instant>,
   sse_keepalive: Option<Instant>,
   ws_keepalive: Option<Instant>,
   upload_wait_spool: Option<Instant>,
@@ -101,6 +103,16 @@ pub(crate) struct Timers {
   shutdown_grace: Option<Instant>,
   /// The mark each timer had when [`keep`](Self::keep) last started it, in the order of `Timer`.
   marks: [u64; Timer::COUNT],
+  /// Whose rate is judged.
+  rated: Option<Rated>,
+}
+
+/// Whose octets come: a request's or a message's, by its number among its own kind. A connection
+/// that is upgraded begins to count anew.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Rated {
+  Request(u64),
+  Message(u64),
 }
 
 /// What a timer that is wanted runs by.
@@ -127,6 +139,7 @@ impl Timers {
       linger: None,
       init: None,
       ws_close: None,
+      memory: None,
       sse_keepalive: None,
       ws_keepalive: None,
       upload_wait_spool: None,
@@ -134,6 +147,7 @@ impl Timers {
       drain: None,
       shutdown_grace: None,
       marks: [0; Timer::COUNT],
+      rated: None,
     }
   }
 
@@ -148,6 +162,7 @@ impl Timers {
       Timer::Linger => &self.linger,
       Timer::Init => &self.init,
       Timer::WsClose => &self.ws_close,
+      Timer::Memory => &self.memory,
       Timer::SseKeepalive => &self.sse_keepalive,
       Timer::WsKeepalive => &self.ws_keepalive,
       Timer::UploadWaitSpool => &self.upload_wait_spool,
@@ -168,6 +183,7 @@ impl Timers {
       Timer::Linger => &mut self.linger,
       Timer::Init => &mut self.init,
       Timer::WsClose => &mut self.ws_close,
+      Timer::Memory => &mut self.memory,
       Timer::SseKeepalive => &mut self.sse_keepalive,
       Timer::WsKeepalive => &mut self.ws_keepalive,
       Timer::UploadWaitSpool => &mut self.upload_wait_spool,
@@ -213,6 +229,15 @@ impl Timers {
     self.arm_after(timer, now, length);
     if let Some(kept) = self.marks.get_mut(timer as usize) {
       *kept = mark;
+    }
+  }
+
+  /// The octets from here on are those of `rated`. Another one than before has a window of its own,
+  /// and is not judged by what is left of that one's.
+  pub(crate) fn rate(&mut self, rated: Rated) {
+    if self.rated != Some(rated) {
+      self.rated = Some(rated);
+      self.disarm(Timer::RequestRate);
     }
   }
 

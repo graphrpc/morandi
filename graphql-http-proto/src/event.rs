@@ -25,6 +25,8 @@ pub enum LimitKind {
   DuplicatePart,
   /// A file is larger than `bytes_per_upload`.
   UploadBytes,
+  /// A client's request was turned away, or its message, since the driver had no memory for it.
+  Memory,
 }
 
 /// Which kind of stale identifier or contract violation raised [`Event::Stale`].

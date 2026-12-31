@@ -113,6 +113,9 @@ enum Segment {
 pub(crate) struct TxQueue {
   segments: VecDeque<Segment>,
   bytes: usize,
+  /// Octets of the runs that are still there, written or not: a run is one allocation, which goes
+  /// with its last octet.
+  held: usize,
   high_water: usize,
   /// Octets ever queued, spliced ones aside.
   queued: u64,
@@ -187,6 +190,7 @@ impl TxQueue {
     Self {
       segments: VecDeque::new(),
       bytes: 0,
+      held: 0,
       high_water: usize::try_from(high_water.get()).unwrap_or(usize::MAX),
       queued: 0,
       written: 0,
@@ -197,6 +201,7 @@ impl TxQueue {
   /// Counts `n` octets that joined the queue.
   fn count_queued(&mut self, n: usize) {
     self.bytes = self.bytes.saturating_add(n);
+    self.held = self.held.saturating_add(n);
     self.queued = self.queued.saturating_add(octets(n));
   }
 
@@ -325,6 +330,7 @@ impl TxQueue {
         self.moved = self.moved.saturating_add(octets(n));
         let is_gone = buf.is_empty();
         if is_gone {
+          self.held = self.held.saturating_sub(*consumed);
           let _ = self.segments.pop_front();
         }
         Ok(is_gone)
@@ -354,6 +360,7 @@ impl TxQueue {
   pub(crate) fn clear(&mut self) {
     self.segments.clear();
     self.bytes = 0;
+    self.held = 0;
   }
 
   /// Octets ever queued, spliced ones aside. What a caller has queued so far is all written once
@@ -391,6 +398,13 @@ impl TxQueue {
   #[inline]
   pub(crate) const fn under_high_water(&self) -> bool {
     self.bytes <= self.high_water
+  }
+
+  /// How many octets it holds, spliced ones aside, with what was written of a run that is still
+  /// there.
+  #[inline]
+  pub(crate) const fn octets(&self) -> usize {
+    self.held
   }
 
   /// Whether no byte runs or splice points are queued.

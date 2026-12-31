@@ -75,6 +75,8 @@ pub use morandi_compiler::{graphql::Budget, schema::Schema};
 pub use variables::Variable;
 
 mod document;
+#[doc(hidden)]
+pub mod drive;
 mod operation;
 mod rounds;
 mod run;
@@ -255,6 +257,11 @@ impl<R: Resolver, K: Kind> Program<R, K> {
   pub fn with_cost(self, policy: CostPolicy) -> Self {
     let cost = PreparedCost::new(&self.0.table.schema, policy);
     self.changed(|parts| parts.cost = Arc::new(cost))
+  }
+
+  /// The schema that its table agrees with.
+  pub fn schema(&self) -> &Arc<Schema> {
+    &self.0.table.schema
   }
 
   /// The same after `change`. A clone that was made before has what it had.

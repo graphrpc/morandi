@@ -1,7 +1,7 @@
 //! What one operation asks of its resolvers: a field that is answered at once, and a level, which is
 //! gathered and sent as one call.
 
-use core::{mem, ptr};
+use core::{fmt, mem, ptr};
 use std::{
   boxed::Box,
   collections::{BTreeMap, HashMap},
@@ -29,12 +29,15 @@ mod tests;
 /// What a driver holds for one operation beside its session: it answers what can be answered at
 /// once, gathers the rest by level, and knows who waits for each call.
 ///
+/// It is one for each operation. The driver gives it to the session as what resolves the operation's
+/// fields, and tells it of each action.
+///
 /// A driver keeps the two rules of [`RoundOver`](morandi_proto::session::SessionAction::RoundOver).
 /// It takes the session's actions before it lends again, and it takes all of them before it
 /// [sends](Self::send).
 /// And it waits only where the session has no
 /// [ready work](morandi_proto::session::Session::has_ready_work): taking an action can make room.
-pub(crate) struct Rounds<R: Resolver, K: Kind> {
+pub struct Rounds<R: Resolver, K: Kind> {
   program: Program<R, K>,
   /// The context that the caller gave. No resolver is lent it.
   given: Held<R::Context, K>,
@@ -55,10 +58,52 @@ pub(crate) struct Rounds<R: Resolver, K: Kind> {
 }
 
 /// The call that opens a source.
-pub(crate) type Opening<K> = Boxed<'static, Opened<K>, K>;
+pub struct Opening<K: Kind> {
+  /// Its future.
+  pub future: Boxed<'static, Opened<K>, K>,
+  /// The future blocks the thread that polls it, and so does the source that it gives. Each is ready
+  /// at its first poll.
+  pub blocks: bool,
+}
+
+/// A call that goes out.
+pub struct Sent<K: Kind> {
+  /// By which [`Rounds::answered`] knows it.
+  pub id: CallId,
+  /// What it answers.
+  pub future: Boxed<'static, Done<K>, K>,
+  /// The future blocks the thread that polls it, and is ready at its first poll.
+  pub blocks: bool,
+}
+
+impl<K: Kind> fmt::Debug for Opening<K> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("Opening")
+      .field("blocks", &self.blocks)
+      .finish_non_exhaustive()
+  }
+}
+
+impl<K: Kind> fmt::Debug for Sent<K> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("Sent")
+      .field("id", &self.id)
+      .field("blocks", &self.blocks)
+      .finish_non_exhaustive()
+  }
+}
+
+impl<R: Resolver, K: Kind> fmt::Debug for Rounds<R, K> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("Rounds")
+      .field("gathered", &self.gathered.len())
+      .field("out", &self.calls.len())
+      .finish_non_exhaustive()
+  }
+}
 
 /// Which call of an operation.
-pub(crate) type CallId = u64;
+pub type CallId = u64;
 
 /// Who waits for a call.
 struct Waiting {
@@ -79,7 +124,7 @@ struct Gathered<R: Resolver, K: Kind> {
 
 impl<R: Resolver, K: Kind> Rounds<R, K> {
   /// Nothing is asked yet.
-  pub(crate) fn new(program: Program<R, K>, given: Held<R::Context, K>) -> Self {
+  pub fn new(program: Program<R, K>, given: Held<R::Context, K>) -> Self {
     Self {
       program,
       given,
@@ -97,25 +142,42 @@ impl<R: Resolver, K: Kind> Rounds<R, K> {
 
   /// The call that opens the source of a subscription, once it is there. A driver asks behind each
   /// time that the session has lent, and gives the session what it answers.
-  pub(crate) fn opening(&mut self) -> Option<Opening<K>> {
+  pub fn opening(&mut self) -> Option<Opening<K>> {
     self.opening.take()
   }
 
   /// A response was taken, and with it all that its event was: the view of the data that it read in
   /// ends here. What is lent from here on is of the next event, and begins one of its own.
   ///
-  /// All actions were taken before. So the last round was sent, and nobody waits for a call of it.
-  pub(crate) fn end_event(&mut self) {
+  /// A driver calls it behind the abandonments of the response, or where the session asks for the
+  /// next event, which is behind them too. So nobody waits for a call. What was gathered and not
+  /// sent by then was given up, and is of the older view: it is forgotten, and nothing joins it.
+  pub fn end_event(&mut self) {
     // The next event would read in an old view else. The operation ends by this, as by any panic.
     assert!(
-      self.gathered.is_empty() && self.calls.is_empty(),
-      "a response was taken while something below it was open"
+      self.calls.is_empty(),
+      "a response was taken while a call below it was out"
     );
+    self.end_levels();
     dropped(self.view.take());
   }
 
+  /// Forgets what was gathered, all of which was given up, and lets nothing join it.
+  fn end_levels(&mut self) {
+    let is_wanted = |token: &ResolveToken| self.waits.has(*token);
+    assert!(
+      !self
+        .gathered
+        .iter()
+        .any(|level| level.tokens.iter().any(is_wanted)),
+      "a level was forgotten that a field waits for"
+    );
+    self.gathered.clear();
+    self.positions.round = self.positions.round.wrapping_add(1);
+  }
+
   /// `failure`, by which a source ended, as a client reads it. The resolver is told its cause.
-  pub(crate) fn source_failed(&self, failure: &Failure) -> FieldError<Datum<K>> {
+  pub fn source_failed(&self, failure: &Failure) -> FieldError<Datum<K>> {
     let program = self.program.parts();
     let name = self.events_of.and_then(|row| program.table.rows.name(row));
     if let (Some(cause), Some(name)) = (failure.cause(), name) {
@@ -126,25 +188,25 @@ impl<R: Resolver, K: Kind> Rounds<R, K> {
   }
 
   /// `failure` as a client reads it.
-  pub(crate) fn error_of(&self, failure: &Failure) -> FieldError<Datum<K>> {
+  pub fn error_of(&self, failure: &Failure) -> FieldError<Datum<K>> {
     error_of(&self.program.parts().limits, failure)
   }
 
   /// Whether no call is out.
-  pub(crate) fn is_idle(&self) -> bool {
+  pub fn is_idle(&self) -> bool {
     self.calls.is_empty()
   }
 
   /// Tells the resolver that its operation cannot go on, which is a defect of this crate: no call is
   /// out, and the session has nothing to lend.
-  pub(crate) fn stuck(&self) {
+  pub fn stuck(&self) {
     let cause: Box<dyn Error> = "no call is out, and no field can be asked for".into();
     let resolver = self.program.parts().resolver.get();
     resolver.report(self.given.get(), "the operation", &*cause);
   }
 
   /// Forgets a field that the session gave up.
-  pub(crate) fn abandon(&mut self, token: ResolveToken) {
+  pub fn abandon(&mut self, token: ResolveToken) {
     let wait = self.waits.take(token);
     self.give_up(wait);
   }
@@ -165,14 +227,14 @@ impl<R: Resolver, K: Kind> Rounds<R, K> {
   }
 
   /// The calls that nobody waits for since this was asked last, sorted. The driver drops them.
-  pub(crate) fn unwanted(&mut self) -> Vec<CallId> {
+  pub fn unwanted(&mut self) -> Vec<CallId> {
     let mut unwanted = mem::take(&mut self.unwanted);
     unwanted.sort_unstable();
     unwanted
   }
 
   /// Sends what was gathered: `out` is given one call for each level that has a parent left.
-  pub(crate) fn send(&mut self, mut out: impl FnMut(CallId, Boxed<'static, Done<K>, K>)) {
+  pub fn send(&mut self, mut out: impl FnMut(Sent<K>)) {
     self.positions.round = self.positions.round.wrapping_add(1);
     let mut gathered = mem::take(&mut self.gathered);
     for mut level in gathered.drain(..) {
@@ -185,6 +247,7 @@ impl<R: Resolver, K: Kind> Rounds<R, K> {
       let Some(future) = program.table.rows.call(level.row, call) else {
         continue;
       };
+      let blocks = program.table.rows.asked(level.row) == Some(Asked::Blocks);
       let id = self.next;
       self.next = id.wrapping_add(1);
       for &token in &level.tokens {
@@ -195,14 +258,14 @@ impl<R: Resolver, K: Kind> Rounds<R, K> {
         tokens: level.tokens,
       };
       self.calls.insert(id, waiting);
-      out(id, future);
+      out(Sent { id, future, blocks });
     }
     // For its room.
     self.gathered = gathered;
   }
 
   /// What `call` answered, for each field that still waits for it. `None` where it panicked.
-  pub(crate) fn answered(
+  pub fn answered(
     &mut self,
     call: CallId,
     done: Option<Done<K>>,
@@ -329,7 +392,7 @@ impl<R: Resolver, K: Holds<R::Context>> Rounds<R, K> {
     &mut self,
     variables: &Coerced<Datum<K>>,
     field: &SourceField<'_, 'static, S, Datum<K>, Owned<S>>,
-  ) -> Result<Opening<K>, Failure>
+  ) -> Result<Boxed<'static, Opened<K>, K>, Failure>
   where
     S: AsRef<[u8]> + 'static,
   {
@@ -379,10 +442,12 @@ where
     field: &SourceField<'_, 'static, S, Datum<K>, Owned<S>>,
   ) -> Resolution<(), Datum<K>> {
     // As in `field`, a panic of the application's code does not cross the session.
-    let opening = caught(|| self.open(cx.variables(), field));
-    match opening.unwrap_or_else(|| Err(Failure::unknown())) {
-      Ok(opening) => {
-        self.opening = Some(opening);
+    let opened = caught(|| self.open(cx.variables(), field));
+    match opened.unwrap_or_else(|| Err(Failure::unknown())) {
+      Ok(future) => {
+        let asked = self.program.parts().table.rows.asked(field.row().get());
+        let blocks = asked == Some(Asked::Events { blocks: true });
+        self.opening = Some(Opening { future, blocks });
         Resolution::Pending
       }
       Err(failure) => Resolution::Error(self.error_of(&failure)),

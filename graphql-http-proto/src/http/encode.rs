@@ -97,13 +97,17 @@ impl Scratch {
     self.octets = octets;
   }
 
+  /// Keeps no memory for the next result.
+  pub(crate) fn release(&mut self) {
+    self.octets = Vec::new();
+  }
+
   /// Clears and shrinks the scratch buffer in place when an output is discarded.
   pub(crate) fn discard(&mut self) {
     self.octets.clear();
     self.octets.shrink_to(KEPT);
   }
 
-  #[cfg(all(test, feature = "std"))]
   pub(crate) fn capacity(&self) -> usize {
     self.octets.capacity()
   }

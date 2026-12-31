@@ -270,6 +270,8 @@ pub(crate) struct Socket<A: App> {
   pub(super) deferred: DeferredPongs,
   /// Sum of `octets` across `waiting`.
   waiting_octets: usize,
+  /// How many messages have come whole.
+  messages: u64,
   pub(crate) state: State<A>,
   /// A `connection_ack` is owed.
   pub(crate) ack: bool,
@@ -416,6 +418,7 @@ impl<A: App> Socket<A> {
       waiting: VecDeque::new(),
       deferred: DeferredPongs::new(),
       waiting_octets: 0,
+      messages: 0,
       state: State::AwaitingInit,
       ack: false,
       ack_at: None,
@@ -509,10 +512,42 @@ impl<A: App> Socket<A> {
   /// Total unread message octets currently held in `waiting`, deferred `pong`s, and the in-flight
   /// assembler buffer.
   pub(crate) fn held_octets(&self) -> usize {
+    self.whole_octets().saturating_add(self.in_flight())
+  }
+
+  /// Octets of messages that came whole and were not acted on, and of the pongs that are owed.
+  pub(crate) fn whole_octets(&self) -> usize {
     self
       .waiting_octets
       .saturating_add(self.deferred.held_octets())
-      .saturating_add(self.assembler.in_flight())
+  }
+
+  /// Octets of the message that has not come whole.
+  pub(crate) fn in_flight(&self) -> usize {
+    self.assembler.in_flight()
+  }
+
+  /// Whether a message has begun, by the first octet of its first frame, and not ended.
+  pub(crate) const fn is_in_a_message(&self) -> bool {
+    self.assembler.in_message() || self.frame_wire.in_data_frame()
+  }
+
+  /// Whether `unread`, which is not empty, begins in a control frame, and no message has begun.
+  pub(crate) fn is_at_a_control_frame(&self, unread: &[u8]) -> bool {
+    const CONTROL: u8 = 0x08;
+    let first = match &self.frame_wire {
+      FrameWire::Payload { control, .. } => return *control && !self.assembler.in_message(),
+      FrameWire::Header { seen: 0, .. } => unread.first().copied(),
+      FrameWire::Header {
+        buf: [first, ..], ..
+      } => Some(*first),
+    };
+    !self.assembler.in_message() && first.is_some_and(|first| first & CONTROL != 0)
+  }
+
+  /// How many messages have come whole.
+  pub(crate) const fn messages(&self) -> u64 {
+    self.messages
   }
 
   /// Gives up the principal and drains, if operations ran under one. Answers whether it does.
@@ -896,6 +931,7 @@ impl<A: App> Connection<A> {
             }
             match socket.assembler.push(&event) {
               Ok(Some(message)) => {
+                socket.messages = socket.messages.saturating_add(1);
                 let before_ack = pre_ack || socket.in_flight_before_ack;
                 socket.in_flight_before_ack = pre_ack;
                 let octets = match &message {

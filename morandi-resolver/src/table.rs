@@ -168,13 +168,13 @@ pub(crate) enum Way<R: Resolver, K: Kind> {
 }
 
 /// The answers of a call, one for each parent.
-pub(crate) type Done<K> = Vec<Result<Value<K>, Failure>>;
+pub type Done<K> = Vec<Result<Value<K>, Failure>>;
 
 /// The events of a subscription, each the value of its root field.
-pub(crate) type Events<K> = <K as Kind>::Stream<'static, Result<Value<K>, Failure>>;
+pub type Events<K> = <K as Kind>::Stream<'static, Result<Value<K>, Failure>>;
 
 /// The answer of a call that opens a source.
-pub(crate) type Opened<K> = Result<Events<K>, Failure>;
+pub type Opened<K> = Result<Events<K>, Failure>;
 
 // ---- at once
 

@@ -68,7 +68,10 @@ pub use crate::connection::{Splice, Transmit, TransportState};
   doc(cfg(all(any(feature = "std", feature = "alloc"), target_has_atomic = "ptr")))
 )]
 pub use crate::{
-  connection::Connection,
+  connection::{
+    Connection,
+    memory::{Full, Memory, Need},
+  },
   cors::{AllowedOrigins, CorsError, CorsPolicy, HeaderName, HeaderNameError, Origin, OriginError},
   fulmar::RequestHead,
   options::{Options, ResponseMedia, RoutePath, RoutePathError},
@@ -88,6 +91,9 @@ pub use app::Principal;
   doc(cfg(all(any(feature = "std", feature = "alloc"), target_has_atomic = "ptr")))
 )]
 pub use app::{App, Challenge, Denial, Handler, InvalidChallenge, WriteLeaf};
+#[cfg(all(feature = "std", target_has_atomic = "ptr"))]
+#[cfg_attr(docsrs, doc(cfg(all(feature = "std", target_has_atomic = "ptr"))))]
+pub use binding::LateHeaders;
 #[cfg(all(any(feature = "std", feature = "alloc"), target_has_atomic = "ptr"))]
 #[cfg_attr(
   docsrs,

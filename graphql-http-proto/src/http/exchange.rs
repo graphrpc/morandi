@@ -191,6 +191,11 @@ impl<A: App> Exchange<A> {
     !self.received && !matches!(self.content, Content::None)
   }
 
+  /// Whether it keeps what comes of its content, and does not drop it.
+  pub(crate) const fn keeps_content(&self) -> bool {
+    !self.answered && !self.stopped && !matches!(self.body, BodySide::Dropped)
+  }
+
   /// Whether nothing more is said to the client of this request.
   pub(crate) const fn is_through(&self) -> bool {
     self.answered && !self.streams
@@ -243,6 +248,16 @@ impl<A: App> Exchange<A> {
   /// How many octets of its content stand in the input although h1-proto has handed them over.
   pub(crate) fn tail(&self) -> usize {
     self.form().map_or(0, FormSide::tail)
+  }
+
+  /// How many octets of its content it holds as the text of a request. It holds none once that was
+  /// read whole.
+  pub(crate) fn octets(&self) -> usize {
+    match &self.body {
+      BodySide::Json(body) => body.capacity(),
+      BodySide::Form(form) => form.text_octets(),
+      BodySide::Held | BodySide::Dropped => 0,
+    }
   }
 
   /// Reads the content from here on.

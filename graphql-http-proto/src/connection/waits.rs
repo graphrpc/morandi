@@ -4,7 +4,7 @@ use core::{num::NonZeroU32, time::Duration};
 
 use super::{
   Connection, TransportState,
-  timers::{Timer, Wait},
+  timers::{Rated, Timer, Wait},
 };
 use crate::{
   App, EndReason, Event, Instant, LimitKind,
@@ -59,6 +59,8 @@ pub(super) enum End {
   WsKeepAlive,
   /// The client had its time to say who it is.
   Init,
+  /// There was no memory for a WebSocket's next message, and none has come.
+  Overloaded,
   /// Everything is written, and enough of what the client still sent was read.
   Close,
   /// The principal's credential has expired.
@@ -115,6 +117,14 @@ impl<A: App> Connection<A> {
     let between = exchange.is_none();
     // A client may wait for its 100 (Continue) before it sends the content.
     let invited = exchange.is_some_and(|exchange| self.tx.written() >= exchange.invited_at);
+    // A message holds memory that others wait for, as the content of a request does. While this side
+    // does not read, or has not taken all that it has read, the client may have sent the rest.
+    let in_a_message = || {
+      let socket = self.phase.socket();
+      socket.is_some_and(|socket| !socket.is_closing() && socket.is_in_a_message())
+        && self.wants_read()
+        && self.input.is_empty()
+    };
     match timer {
       // One call can end a head and begin the next, which must not inherit what is left of the
       // first one's time. So this row watches the heads taken.
@@ -127,9 +137,9 @@ impl<A: App> Connection<A> {
       }),
       Timer::Idle => (starved && between && self.input.is_empty() && self.tx.is_empty())
         .then(|| Row::since(options.idle_timeout(), 0, End::Cut)),
-      Timer::BodyIdle => (starved && invited)
+      Timer::BodyIdle => (starved && invited || in_a_message())
         .then(|| Row::since(options.body_idle_timeout(), self.read, End::TimeOut)),
-      Timer::RequestRate => (starved && invited)
+      Timer::RequestRate => (starved && invited || in_a_message())
         .then(|| Row::window(options.rate_window(), self.read, End::RequestWindow)),
       Timer::WriteStall => (!self.tx.is_empty())
         .then(|| Row::since(options.write_stall_timeout(), self.tx.moved(), End::Cut)),
@@ -168,7 +178,16 @@ impl<A: App> Connection<A> {
             .phase
             .socket()
             .is_some_and(|socket| socket.awaits_init_at(written));
-        waits.then(|| Row::since(options.init_timeout(), 0, End::Init))
+        // While there is no memory for its message, the client may have sent it long ago. It has the
+        // whole time again once this side reads on.
+        (waits && !self.waits_for_memory())
+          .then(|| Row::since(options.init_timeout(), 0, End::Init))
+      }
+      Timer::Memory => {
+        let waits = self.waits_for_memory() && self.is_reading();
+        let socket = self.phase.socket().filter(|_| waits)?;
+        let is_ending = socket.is_closing() || socket.drain().is_some();
+        (!is_ending).then(|| Row::since(options.memory_timeout(), 0, End::Overloaded))
       }
       Timer::WsClose => {
         let written = self.tx.written();
@@ -189,6 +208,10 @@ impl<A: App> Connection<A> {
   /// Sets every timer by its row.
   pub(super) fn keep_timers(&mut self) {
     let now = self.clock.mono();
+    let request = || Rated::Request(self.phase.http().map_or(0, Http::heads));
+    let socket = self.phase.socket();
+    let rated = socket.map_or_else(request, |socket| Rated::Message(socket.messages()));
+    self.timers.rate(rated);
     for timer in Timer::ALL {
       let wanted = self.row(timer).map(|row| row.wait);
       self.timers.keep(timer, now, wanted);
@@ -224,6 +247,12 @@ impl<A: App> Connection<A> {
       End::KeepAlive => self.keep_stream_alive(),
       End::WsKeepAlive => self.keep_socket_alive(),
       End::Init => self.close(Code::INIT_TIMEOUT, EndReason::Closed),
+      End::Overloaded => {
+        self.events.push_back(Event::LimitHit {
+          limit: LimitKind::Memory,
+        });
+        self.drain(Code::TRY_AGAIN_LATER, EndReason::Closed);
+      }
       End::Close => self.raise(TransportState::Closed),
       End::Expired => self.credential_ended(Cause::Expired),
       End::Drained => self.drained(),

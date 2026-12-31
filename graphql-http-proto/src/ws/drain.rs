@@ -17,8 +17,17 @@ use crate::{
   },
 };
 
-/// Said to the client of a mutation that did not finish in time.
-const CUT: &str = "operation cut: credential revoked or expired";
+/// Said to the client of a mutation that did not finish in time, where the socket closes with
+/// `code`.
+fn cut(code: Code) -> &'static str {
+  match code {
+    // It is told to try again, and has to know that this one may have run.
+    Code::TRY_AGAIN_LATER => {
+      "operation cut: the server is out of memory, and what became of it is not known"
+    }
+    _ => "operation cut: credential revoked or expired",
+  }
+}
 
 impl<A: App> Socket<A> {
   /// Whether the socket must still wait before it closes: a mutation that has begun runs, or the
@@ -51,11 +60,11 @@ impl<A: App> Connection<A> {
   /// | the socket | then |
   /// |---|---|
   /// | is not acknowledged, or owes nothing | it closes |
-  /// | drains for a shutdown, and its credential ends | it closes with that code instead, in time |
+  /// | drains for a shutdown or for want of memory, and its credential ends | it closes with that code instead, and no later |
   /// | drains already | nothing changes |
   pub(crate) fn drain(&mut self, code: Code, why: EndReason) {
     // A shutdown has its grace, which is the connection's.
-    let bound = (code == Code::FORBIDDEN)
+    let bound = (code != Code::GOING_AWAY)
       .then(|| Bound::after(self.options.drain_timeout(), self.clock.mono()));
     let written = self.tx.written();
     let Phase::WebSocket(socket) = &mut self.phase else {
@@ -67,7 +76,7 @@ impl<A: App> Connection<A> {
       }
       drain.code = code;
       drain.why = why;
-      drain.bound = bound;
+      drain.bound = drain.bound.into_iter().chain(bound).min();
     } else {
       if !socket.owes(written) || !socket.start_draining(code, why, bound) {
         self.close(code, why);
@@ -90,21 +99,21 @@ impl<A: App> Connection<A> {
     let Some(socket) = self.phase.socket_mut() else {
       return;
     };
-    let Some(&Drain { why, .. }) = socket.drain() else {
+    let Some(&Drain { code, why, .. }) = socket.drain() else {
       return;
     };
     // Every other operation ended when the drain began. These end before the socket does, which
     // would spare them past their time.
-    let cut = mem::take(&mut socket.ops);
-    for op in cut.keys() {
+    let ops = mem::take(&mut socket.ops);
+    for op in ops.keys() {
       let had_opened = self.end_op(*op, why, unopened(why));
       self.expects(had_opened);
     }
-    for record in cut.into_values().filter(|record| !record.silent) {
+    for record in ops.into_values().filter(|record| !record.silent) {
       if !self.tx.under_high_water() {
         break;
       }
-      if !self.say_error(&record.id, CUT, true) {
+      if !self.say_error(&record.id, cut(code), true) {
         break;
       }
     }
