@@ -39,7 +39,7 @@
 //!    its applications state a field's default, as its package says;
 //! 4. its direct members, contribution by contribution and as written within each: an object's or
 //!    an interface's fields, an input object's fields, an enum's values, a directive definition's
-//!    arguments;
+//!    arguments, an operation's variables;
 //! 5. then the arguments of its fields, field by field, each field's as written.
 //!
 //! So a definition's direct members come before every argument of its fields, which is the
@@ -67,7 +67,8 @@
 //! A second walk over the definitions, in `DefId` order, appends every type occurrence and
 //! directive application in the order the model's walk reaches it, and reads every written value:
 //! each type parameter's default, then each bound; the `implements` entries, then the union
-//! members, then the applications, each over every contribution in turn; then each direct member's
+//! members, then the type a fragment is on, then the applications, each over every contribution in
+//! turn; then each direct member's
 //! type, default and applications, and right after a field's, each of its arguments' the same way.
 //! The first walk has appended every member by then, the arguments of every directive definition
 //! among them, so each one's id is known, whichever definition comes first.
@@ -172,7 +173,7 @@
 //! # Generic once
 //!
 //! This is the last step that sees a parsed document, and so the last that is generic: a document
-//! is `TypeSystemDocument<&str>`, or `TypeSystemDocument<&[u8]>` for a byte text that is not UTF-8,
+//! is `PackageDocument<&str>`, or `PackageDocument<&[u8]>` for a byte text that is not UTF-8,
 //! never the caller's own text type. Each walk is written once, generic over the slice type, and
 //! each item is dispatched on its document's parser where it is walked. Lowering copies every
 //! spelling the model keeps, so the model it builds borrows nothing; the trees it answers borrow
@@ -194,11 +195,11 @@ use morandi_lexer::{
 use morandi_parser::graphqlx::ast::{
   self, BinaryOperatorKind, ConstArgument, ConstDefinition, ConstDirective, ConstDirectives,
   ConstInputValue, ConstObjectField, DefaultInputValue, DefinitionName,
-  DescribedTypeSystemDefinition, EnumValueDefinition, ExecutableDirectiveLocation, Expression,
-  ExtensionName, FieldDefinition, ImplementInterfaces, InputValueDefinition, Name, PackageItem,
-  Path, PrefixOperatorKind, RootOperationTypeDefinition, StringValue, TermOperators, Type,
-  TypeDefinition, TypeExtension, TypePath, TypeSystemDefinition, TypeSystemDirectiveLocation,
-  TypeSystemExtension, WhereClause,
+  DescribedTypeSystemDefinition, DescribedVariableDefinition, EnumValueDefinition,
+  ExecutableDirectiveLocation, Expression, ExtensionName, FieldDefinition, ImplementInterfaces,
+  InputValueDefinition, Name, PackageItem, Path, PrefixOperatorKind, RootOperationTypeDefinition,
+  StringValue, TermOperators, Type, TypeDefinition, TypeExtension, TypePath, TypeSystemDefinition,
+  TypeSystemDirectiveLocation, TypeSystemExtension, WhereClause,
 };
 use tokora::{
   SimpleSpan,
@@ -230,6 +231,10 @@ use super::{
   set::{PackageView, ROOT},
   source::SourceMap,
 };
+
+mod executable;
+
+use executable::Heading;
 
 /// The length of a schema item's first keyword, `schema` or `extend`.
 const KEYWORD: usize = 6;
@@ -563,6 +568,8 @@ enum Occurrences {
   UnionMembers,
   /// An alias's aliased type.
   AliasedType,
+  /// The type a fragment is on.
+  Condition,
   /// A constant's type and value.
   Constant,
   /// The applications.
@@ -619,6 +626,8 @@ struct Shape<'d, S> {
   union_members: &'d [Type<S>],
   /// An alias's aliased type.
   aliased: Option<&'d Type<S>>,
+  /// The type a fragment is on.
+  condition: Option<&'d TypePath<S>>,
   /// A constant definition.
   constant: Option<&'d ConstDefinition<S>>,
   /// Its applications.
@@ -629,6 +638,8 @@ struct Shape<'d, S> {
   input_values: &'d [InputValueDefinition<S>],
   /// An enum's values.
   enum_values: &'d [EnumValueDefinition<S>],
+  /// An operation's variables.
+  variables: &'d [DescribedVariableDefinition<S>],
   /// A scalar's, an enum's or an interface's own default.
   default: Option<&'d DefaultInputValue<S>>,
 }
@@ -787,7 +798,8 @@ impl Lowering<'_, '_, '_> {
       PackageItem::Definition(_)
       | PackageItem::Use(_)
       | PackageItem::Mod(_)
-      | PackageItem::Const(_) => {
+      | PackageItem::Const(_)
+      | PackageItem::Executable(_) => {
         return None;
       }
       // `PackageItem` is `#[non_exhaustive]`: an item of a kind lowering does not know is
@@ -1031,8 +1043,13 @@ impl Lowering<'_, '_, '_> {
         Step::Members => self.extension_members(at, extension),
         Step::Arguments => self.extension_arguments(at, extension),
       },
+      // A field alone has arguments.
+      PackageItem::Executable(described) => match step {
+        Step::Members => self.executable(at, described.node()),
+        Step::Arguments => {}
+      },
       // A contribution is written by a definition or an extension, and by no other kind of item. A
-      // constant, which the collect walk reported, is lowered not at all.
+      // constant has no member.
       PackageItem::Use(_) | PackageItem::Mod(_) | PackageItem::Const(_) => {}
       // `PackageItem` is `#[non_exhaustive]`: an item of a kind lowering does not know is
       // reported, and nothing of it is lowered.
@@ -1295,6 +1312,7 @@ impl Lowering<'_, '_, '_> {
         at,
         MemberKind::Field,
         field.name(),
+        *field.name().as_span(),
         *field.span(),
         field.description(),
       ) else {
@@ -1312,6 +1330,7 @@ impl Lowering<'_, '_, '_> {
           at,
           MemberKind::EnumValue,
           value.value(),
+          *value.value().as_span(),
           *value.span(),
           value.description(),
         )
@@ -1332,7 +1351,14 @@ impl Lowering<'_, '_, '_> {
   ) {
     for value in values {
       if self
-        .member(at, kind, value.name(), *value.span(), value.description())
+        .member(
+          at,
+          kind,
+          value.name(),
+          *value.name().as_span(),
+          *value.span(),
+          value.description(),
+        )
         .is_none()
       {
         return;
@@ -1340,14 +1366,15 @@ impl Lowering<'_, '_, '_> {
     }
   }
 
-  /// Appends a direct member of `kind`, which `at` writes, named `name`, spanning `extent`, with
-  /// its description. A directive definition's argument is also kept by its directive and its
-  /// name, the first of each name.
+  /// Appends a direct member of `kind`, which `at` writes, named `name`, its name written at
+  /// `named`, spanning `extent`, with its description. A directive definition's argument is also
+  /// kept by its directive and its name, the first of each name.
   fn member<S: AsRef<[u8]>>(
     &mut self,
     at: Writer,
     kind: MemberKind,
     name: &Name<S>,
+    named: SimpleSpan,
     extent: SimpleSpan,
     description: Option<&StringValue<S>>,
   ) -> Option<MemberId> {
@@ -1357,7 +1384,7 @@ impl Lowering<'_, '_, '_> {
       at.contribution,
       kind,
       sym,
-      Location::new(at.source, *name.as_span()),
+      Location::new(at.source, named),
       Location::new(at.source, extent),
     );
     self.next_member = member.get().saturating_add(1);
@@ -1446,10 +1473,10 @@ impl Lowering<'_, '_, '_> {
       tables.push(resolve::params(names.get(from..to).unwrap_or_default()));
     }
     let replaces = replaces_built_in(&*self.builder, def, declaration);
-    let steps: &[Occurrences] = if declaration.kind == DefKind::Alias {
-      &[Occurrences::Generics, Occurrences::AliasedType]
-    } else {
-      &[
+    let steps: &[Occurrences] = match declaration.kind {
+      DefKind::Alias => &[Occurrences::Generics, Occurrences::AliasedType],
+      DefKind::Operation | DefKind::Fragment => &[Occurrences::Condition, Occurrences::Members],
+      _ => &[
         Occurrences::Generics,
         Occurrences::Implements,
         Occurrences::UnionMembers,
@@ -1457,7 +1484,7 @@ impl Lowering<'_, '_, '_> {
         Occurrences::Applications,
         Occurrences::Members,
         Occurrences::Default,
-      ]
+      ],
     };
     for &step in steps {
       if matches!(step, Occurrences::Constant) && declaration.kind != DefKind::Constant {
@@ -1600,6 +1627,14 @@ impl Lowering<'_, '_, '_> {
             return;
           };
           self.builder.set_aliased(part.def, ty);
+        }
+      }
+      Occurrences::Condition => {
+        if let Some(condition) = shape.condition {
+          let Some(ty) = self.type_path(part.site, condition, Position::Type) else {
+            return;
+          };
+          self.builder.set_condition(part.def, ty);
         }
       }
       Occurrences::Constant => {
@@ -1845,6 +1880,14 @@ impl Lowering<'_, '_, '_> {
         shape.constant = Some(constant);
         Some(shape)
       }
+      PackageItem::Executable(described) => {
+        // The first walk reported one of a kind it does not know.
+        let heading = Heading::of(described.node())?;
+        let mut shape = shape_of(None, None, None, None);
+        shape.condition = heading.condition;
+        shape.variables = heading.variables;
+        Some(shape)
+      }
       PackageItem::Use(_) | PackageItem::Mod(_) => None,
       // `PackageItem` is `#[non_exhaustive]`: an item of a kind lowering does not know is
       // reported, and nothing of it is lowered.
@@ -2043,6 +2086,20 @@ impl Lowering<'_, '_, '_> {
       let member = self.next_direct();
       self.member_applications(site, member, AppliedOn::Other, value.directives());
     }
+    for variable in shape.variables {
+      if self.builder.names_refused() {
+        return;
+      }
+      let member = self.next_direct();
+      let variable = variable.node();
+      self.typed_member(
+        site,
+        member,
+        variable.ty(),
+        variable.default_value(),
+        variable.directives(),
+      );
+    }
   }
 
   /// Gives `member`, an output field, the default whose tree is `tree`: one that leans on types'
@@ -2067,20 +2124,39 @@ impl Lowering<'_, '_, '_> {
     member: MemberId,
     value: &InputValueDefinition<S>,
   ) {
-    let Some(ty) = self.ty(site, value.ty(), Position::Type) else {
+    self.typed_member(
+      site,
+      member,
+      value.ty(),
+      value.default_value(),
+      value.directives(),
+    );
+  }
+
+  /// What `member`, an input value or a variable written where `site` says, holds: its type `ty`,
+  /// its default and its applications.
+  fn typed_member<S: AsRef<[u8]>>(
+    &mut self,
+    site: Site<'_>,
+    member: MemberId,
+    ty: &Type<S>,
+    default: Option<&DefaultInputValue<S>>,
+    directives: Option<&ConstDirectives<S>>,
+  ) {
+    let Some(ty) = self.ty(site, ty, Position::Type) else {
       return;
     };
     self.builder.set_member_type(member, ty);
     if self.builder.names_refused() {
       return;
     }
-    if let Some(default) = value.default_value() {
+    if let Some(default) = default {
       let Some(tree) = self.value(site, default.value(), false) else {
         return;
       };
       self.values.defaults.insert(member, tree);
     }
-    self.member_applications(site, member, AppliedOn::Other, value.directives());
+    self.member_applications(site, member, AppliedOn::Other, directives);
   }
 
   /// The applications `directives` of `member`, which is what `on` says, written where `site` says.
@@ -3718,7 +3794,10 @@ impl Lowering<'_, '_, '_> {
         }),
         TypeSystemExtension::Type(_) | TypeSystemExtension::Directive(_) => None,
       },
-      PackageItem::Const(_) | PackageItem::Use(_) | PackageItem::Mod(_) => None,
+      PackageItem::Const(_)
+      | PackageItem::Use(_)
+      | PackageItem::Mod(_)
+      | PackageItem::Executable(_) => None,
       // `PackageItem` is `#[non_exhaustive]`: an item of a kind lowering does not know is
       // reported, and nothing of it is lowered.
       _ => {
@@ -3780,7 +3859,10 @@ impl Lowering<'_, '_, '_> {
         }),
         TypeSystemExtension::Type(_) | TypeSystemExtension::Directive(_) => None,
       },
-      PackageItem::Const(_) | PackageItem::Use(_) | PackageItem::Mod(_) => None,
+      PackageItem::Const(_)
+      | PackageItem::Use(_)
+      | PackageItem::Mod(_)
+      | PackageItem::Executable(_) => None,
       // `PackageItem` is `#[non_exhaustive]`: an item of a kind lowering does not know is
       // reported, and nothing of it is lowered.
       _ => {
@@ -3838,11 +3920,13 @@ fn shape_of<'d, S>(
     implements,
     union_members: &[],
     aliased: None,
+    condition: None,
     constant: None,
     directives,
     fields: &[],
     input_values: &[],
     enum_values: &[],
+    variables: &[],
     default: None,
   }
 }
@@ -4260,6 +4344,8 @@ fn keyword_of(kind: DefKind) -> &'static str {
     DefKind::Directive => "directive",
     DefKind::Constant => "const",
     DefKind::Alias => "type",
+    DefKind::Operation => "query",
+    DefKind::Fragment => "fragment",
   }
 }
 
@@ -4275,6 +4361,8 @@ fn noun_of(kind: DefKind) -> &'static str {
     DefKind::Directive => "a directive",
     DefKind::Constant => "a constant",
     DefKind::Alias => "a type alias",
+    DefKind::Operation => "an operation",
+    DefKind::Fragment => "a fragment",
   }
 }
 

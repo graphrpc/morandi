@@ -7,10 +7,12 @@
 //! analysis was given: such a text is a syntax error wherever its bad byte stands, so no layer has
 //! a document for it.
 //!
+//! A supplied file is read as a package's, where operations and fragments stand beside the types.
+//!
 //! A file that holds nothing but what the lexer skips, white space, commas, byte order marks and
-//! comments, is accepted here as a document with no item, before any layer sees it: the
-//! type-system document production wants one item at least, and a directory may hold a file that
-//! only documents it. Such a file has no tree.
+//! comments, is accepted here as a document with no item, before any layer sees it: a document's
+//! production wants one item at least, and a directory may hold a file that only documents it. Such
+//! a file has no tree.
 //!
 //! The built-in packages' files are read by the syntactic layer under its default limits, whatever
 //! layer the analysis was given, and have no tree.
@@ -29,7 +31,7 @@ use std::{
   vec::Vec,
 };
 
-use morandi_parser::graphqlx::{Layer, ParsedComponents, Report, Syntactic, ast::TypeSystemDocument};
+use morandi_parser::graphqlx::{Layer, ParsedComponents, Report, Syntactic, ast::PackageDocument};
 use tokora::{
   SimpleSpan,
   diagnostic::{Diagnose, DiagnoseExt, Location},
@@ -55,7 +57,7 @@ use super::{
 pub(crate) struct Documents<'a> {
   /// `None` for a package source, a file the parser refused, a byte text that is not UTF-8, and
   /// every supplied file when the supplied sources were over their size limit.
-  entries: Vec<Option<TypeSystemDocument<&'a str>>>,
+  entries: Vec<Option<PackageDocument<&'a str>>>,
   /// Whether each source was read whole: a document was answered for it, and its recovery is
   /// complete, every element of the text having an image in it. Never for a package source, and
   /// never for a file with no document.
@@ -70,7 +72,7 @@ impl<'a> Documents<'a> {
 
   /// The document of `source`: `None` for a package source, a file the parser refused, a byte
   /// text that is not UTF-8, and a supplied file past the size limit.
-  pub(crate) fn get(&self, source: SourceId) -> Option<&TypeSystemDocument<&'a str>> {
+  pub(crate) fn get(&self, source: SourceId) -> Option<&PackageDocument<&'a str>> {
     self.entries.get(source.get() as usize)?.as_ref()
   }
 
@@ -91,7 +93,7 @@ impl<'a> Documents<'a> {
 /// What parsing one file answered.
 struct ReadFile<'a, T> {
   /// Its document, when a document was answered.
-  document: Option<TypeSystemDocument<&'a str>>,
+  document: Option<PackageDocument<&'a str>>,
   /// Whether a document was answered and its recovery is complete: every element of the text has
   /// an image in it.
   whole: bool,
@@ -118,7 +120,7 @@ where
   P: Layer<'a>,
 {
   let built_in = Syntactic::new();
-  let mut entries: Vec<Option<TypeSystemDocument<&'a str>>> =
+  let mut entries: Vec<Option<PackageDocument<&'a str>>> =
     Vec::with_capacity(sources.len() as usize);
   let mut whole: Vec<bool> = Vec::with_capacity(sources.len() as usize);
   for (index, package) in packages.iter().enumerate() {
@@ -179,7 +181,7 @@ where
     },
   };
   if blank(text.as_bytes()) {
-    let document = TypeSystemDocument::<&'a str>::new(SimpleSpan::new(0, text.len()), Vec::new());
+    let document = PackageDocument::<&'a str>::new(SimpleSpan::new(0, text.len()), Vec::new());
     return ReadFile {
       document: Some(document),
       whole: true,
@@ -187,7 +189,7 @@ where
     };
   }
   let mut sink = Syntax::new(reporter, source);
-  match parser.type_system_document(text, &mut sink) {
+  match parser.package_document(text, &mut sink) {
     Ok(parsed) => {
       let ParsedComponents {
         document,
@@ -220,7 +222,7 @@ where
 fn read_bytes(bytes: &[u8], source: SourceId, reporter: &mut Reporter) {
   let mut sink = Syntax::new(reporter, source);
   // Whatever the layer answers, the file has no document.
-  let _ = Syntactic::new().type_system_document(bytes, &mut sink);
+  let _ = Syntactic::new().package_document(bytes, &mut sink);
   sink.unread();
 }
 

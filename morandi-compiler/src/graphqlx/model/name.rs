@@ -11,18 +11,21 @@ use crate::graphqlx::id::{DefId, ModuleId, Sym};
 use super::{
   Model,
   def::DefKind,
+  schema::RootOperation,
   table::{AliasRow, DescriptionRow, PackageRow, UNSET_MODULE},
 };
 
-/// The two kinds of name a module gives: a type definition's and a directive definition's are
-/// apart, so one module may hold a type and a directive with one name.
+/// The three kinds of name a module gives: a type's, a directive's and an operation's are apart, so
+/// one module may hold a type, a directive and an operation with one name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, IsVariant)]
 #[non_exhaustive]
 pub enum Namespace {
-  /// The name of every definition but a directive's.
+  /// The name of every definition but a directive's and an operation's, a fragment's among them.
   Type,
   /// The name of a directive definition.
   Directive,
+  /// The name of an operation. No path names one, and no `use` item brings it.
+  Operation,
 }
 
 impl Namespace {
@@ -30,6 +33,7 @@ impl Namespace {
   pub(super) const fn of(kind: DefKind) -> Self {
     match kind {
       DefKind::Directive => Self::Directive,
+      DefKind::Operation => Self::Operation,
       _ => Self::Type,
     }
   }
@@ -56,13 +60,14 @@ impl Model {
       .unwrap_or("")
   }
 
-  /// The canonical name of `def`: `^::package::module::path::Name` for a type, and
-  /// `@^::package::module::path::name` for a directive. Its `Display` writes it.
+  /// The canonical name of `def`: `^::package::module::path::Name` for a type,
+  /// `@^::package::module::path::name` for a directive, and `query ^::package::module::path::Name`
+  /// for an operation, whose keyword it begins with. Its `Display` writes it.
   ///
   /// It is the definition's identity across analyses, spelled as a dependency path:
   /// a valid path in every package that may reach the definition's package, and in none of that
   /// package's own modules, which say `~::`. A definition in a package's root module has no
-  /// module segment: `^::core::i32`.
+  /// module segment: `^::core::i32`. An operation's names it here and in no document.
   ///
   /// # Panics
   ///
@@ -81,21 +86,28 @@ impl Model {
   /// The definition the canonical name `name` names in `namespace`, or `None` when none does.
   ///
   /// `name` is spelled as [`canonical_name`](Self::canonical_name) writes it, the `@` included
-  /// for a directive, or as a second name a module gives a definition: `^::core::Int` finds
-  /// `i32`. A name that is not UTF-8, or not a dependency path, finds nothing. A module may give
-  /// one name to a type and to a directive, and each is found in its own namespace. When a module
-  /// gives one name twice in `namespace`, which is an error, a definition it holds is found before
-  /// a second name it gives: the first in id order among its definitions, and the first added
-  /// among its second names.
+  /// for a directive and the keyword for an operation, or as a second name a module gives a
+  /// definition: `^::core::Int` finds `i32`, and so does `^::app::Int` when the root package `app`
+  /// replaces it with a `scalar Int` of its own. A name that is not UTF-8, or not a dependency
+  /// path, finds nothing. A module may give one name to a type, to a directive and to an operation,
+  /// and each is found in its own namespace. When a module gives one name twice in `namespace`,
+  /// which is an error, the definition that keeps the name is found, the one that a path of the name
+  /// means, and never one that was refused it.
   pub fn lookup(&self, namespace: Namespace, name: impl AsRef<[u8]>) -> Option<DefId> {
     let text = core::str::from_utf8(name.as_ref()).ok()?;
-    let path = match namespace {
-      Namespace::Type => text,
-      Namespace::Directive => text.strip_prefix('@')?,
+    let (keyword, path) = match namespace {
+      Namespace::Type => (None, text),
+      Namespace::Directive => (None, text.strip_prefix('@')?),
+      Namespace::Operation => {
+        let (keyword, path) = text.split_once(' ')?;
+        (Some(keyword), path)
+      }
     };
     let (module, item) = path.strip_prefix("^::")?.rsplit_once("::")?;
     let module = self.find_module(module)?;
-    self.named_in(module, namespace, item)
+    let def = self.named_in(module, namespace, item)?;
+    let operation = self.def(def).operation().map(RootOperation::as_str);
+    (operation == keyword).then_some(def)
   }
 
   /// The module the dependency path `path` names: `^::package` for a package's root module, and
@@ -133,7 +145,9 @@ impl Model {
     Some(self.name(*last))
   }
 
-  /// The definition named `item` in `namespace` that `module` holds, or else gives a second name.
+  /// The definition that has the name `item` in `namespace` of `module`: one that the module holds,
+  /// or else one that it gives a second name. Which of two that write one name has it was settled
+  /// where the module was declared.
   fn named_in(&self, module: ModuleId, namespace: Namespace, item: &str) -> Option<DefId> {
     let row = self.modules.get(module.get() as usize)?;
     let first = self
@@ -144,7 +158,7 @@ impl Model {
       .into_iter()
       .find(|id: &DefId| {
         let def = &self.defs[id.get() as usize];
-        Namespace::of(def.kind) == namespace && self.name(def.name) == item
+        !def.outnamed && Namespace::of(def.kind) == namespace && self.name(def.name) == item
       })
       .or_else(|| {
         self.aliases[first..]
@@ -160,7 +174,8 @@ impl Model {
 }
 
 /// The canonical name of a definition, as [`Model::canonical_name`] answers it: its `Display`
-/// writes `^::package::module::path::Name`, or `@^::package::module::path::name` for a directive.
+/// writes `^::package::module::path::Name`, behind an `@` for a directive and behind its keyword
+/// for an operation.
 ///
 /// `Copy`: it holds the model and the definition, and borrows its spelling from the model as it
 /// writes it.
@@ -177,6 +192,10 @@ impl fmt::Display for CanonicalName<'_> {
     let module = &model.modules[def.module.get() as usize];
     if def.kind == DefKind::Directive {
       f.write_str("@")?;
+    }
+    if let Some(operation) = model.def(self.def).operation() {
+      f.write_str(operation.as_str())?;
+      f.write_str(" ")?;
     }
     f.write_str("^::")?;
     f.write_str(

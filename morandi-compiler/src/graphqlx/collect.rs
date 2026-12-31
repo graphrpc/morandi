@@ -10,6 +10,9 @@
 //! description; each extension, `use` item, and schema definition or extension with its module.
 //! The same walk reads every item's type positions for the widths it writes ([`Widths`]).
 //!
+//! An operation and a fragment are definitions of the module they stand in, as a type is. An
+//! operation with no name is reported and not kept, since a program calls one by its name.
+//!
 //! A file is placed nowhere when the package set refused its path (an invalid path, or one that
 //! two files share, which nothing but their texts tells apart), when a directory on its way is not
 //! a Name, and when a directory on its way sits deeper than `Limits::max_module_depth` or would
@@ -24,11 +27,11 @@
 //! is still collected. A `mod` of a module the package already has adds none.
 //!
 //! The walk counts every definition the model will hold as it meets it, against
-//! `Limits::max_definitions`: each type and directive definition but one that takes a GraphQL
-//! built-in's place, and each primitive the first time a package writes it, or a root package's
-//! definition makes it. The built-in library counts, and is always collected whole. The first
-//! definition a supplied package would add past the limit is reported, and the walk collects
-//! nothing after it: no item of the rest of its file, nor of any file after it.
+//! `Limits::max_definitions`: each definition but one that takes a GraphQL built-in's place, and
+//! each primitive the first time a package writes it, or a root package's definition makes it. The
+//! built-in library counts, and is always collected whole. The first definition a supplied package
+//! would add past the limit is reported, and the walk collects nothing after it: no item of the
+//! rest of its file, nor of any file after it.
 //!
 //! An item of a kind the walk does not know, or one holding a part the width pass does not know,
 //! which only a parser newer than the walk can make, is reported once per file, at the first such
@@ -46,8 +49,9 @@ use std::{
 };
 
 use morandi_parser::graphqlx::ast::{
-  ConstDefinition, DescribedTypeSystemDefinition, ModDefinition, Name, PackageItem, StringValue,
-  TypeDefinition, TypeSystemDefinition, TypeSystemDocument, TypeSystemExtension,
+  ConstDefinition, DescribedExecutableDefinition, DescribedTypeSystemDefinition,
+  ExecutableDefinition, ModDefinition, Name, OperationDefinition, PackageDocument, PackageItem,
+  StringValue, TypeDefinition, TypeSystemDefinition, TypeSystemExtension,
 };
 use tokora::{diagnostic::Location, span::AsSpan};
 
@@ -76,8 +80,8 @@ pub(crate) struct Collected<'d, 'a> {
   /// `mod`'s items right after it: what [`Placed::item`] indexes. `None` for a source the walk did
   /// not read.
   pub(crate) items: Vec<Option<Items<'d, 'a>>>,
-  /// Every type and directive definition, in the order the walk met them: by package, then
-  /// source, then position.
+  /// Every definition, a type, a directive, a constant, an operation or a fragment, in the order
+  /// the walk met them: by package, then source, then position.
   pub(crate) definitions: Vec<Found<'d>>,
   /// Every `use` item, in the same order.
   pub(crate) uses: Vec<Placed>,
@@ -112,7 +116,7 @@ pub(crate) struct Placed {
   pub(crate) item: u32,
 }
 
-/// A type or directive definition the walk found.
+/// A definition the walk found: a type, a directive, a constant, an operation or a fragment.
 pub(crate) struct Found<'d> {
   /// Where it is.
   pub(crate) placed: Placed,
@@ -133,13 +137,14 @@ pub(crate) struct Found<'d> {
 
 /// A definition the definition limit counts.
 enum Counted<'n> {
-  /// A type or a directive, of its kind, spelled so.
+  /// A definition a package writes, of its kind, spelled so.
   Definition(CountedDefinition<'n>),
   /// A primitive's, which `core` makes.
   Primitive(Primitive),
 }
 
-/// A type or a directive the definition limit counts: [`Counted::Definition`]'s payload.
+/// A definition a package writes that the definition limit counts: [`Counted::Definition`]'s
+/// payload.
 struct CountedDefinition<'n> {
   /// Its kind.
   kind: DefKind,
@@ -425,7 +430,7 @@ impl<'d> Walk<'d, '_> {
   /// answers them, flattened in the order walked.
   fn document<S: AsRef<[u8]>>(
     &mut self,
-    document: &'d TypeSystemDocument<S>,
+    document: &'d PackageDocument<S>,
     source: SourceId,
     module: u32,
   ) -> Vec<&'d PackageItem<S>> {
@@ -486,6 +491,7 @@ impl<'d> Walk<'d, '_> {
           self.uses.push(placed);
         }
         PackageItem::Const(constant) => self.constant(constant, placed),
+        PackageItem::Executable(described) => self.executable(described, placed),
         // `PackageItem` is `#[non_exhaustive]`, and an item of a kind this walk does not know
         // may declare what it cannot place. It is counted, and reported below, once per file; and a
         // debug build refuses the count once the walk ends, so a parser that grows a kind fails
@@ -600,13 +606,87 @@ impl<'d> Walk<'d, '_> {
     });
   }
 
+  /// Keeps the operation or the fragment `described`, at `placed`, when the model may hold it. An
+  /// operation with no name is reported in its place.
+  fn executable<S: AsRef<[u8]>>(
+    &mut self,
+    described: &'d DescribedExecutableDefinition<S>,
+    placed: Placed,
+  ) {
+    let source = placed.source.get();
+    let (kind, name): (DefKind, &'d Name<S>) = match described.node() {
+      ExecutableDefinition::Operation(OperationDefinition::Named(operation)) => {
+        let keyword = operation.operation_type();
+        match operation.name() {
+          Some(name) => (DefKind::Operation, name.name()),
+          None => {
+            self.unnamed(Location::new(source, *keyword.span()), keyword.as_str());
+            return;
+          }
+        }
+      }
+      // No layer answers a shorthand in a package's file. It has no name either.
+      ExecutableDefinition::Operation(OperationDefinition::Shorthand(selections)) => {
+        self.unnamed(Location::new(source, *selections.span()), "query");
+        return;
+      }
+      ExecutableDefinition::Fragment(fragment) => {
+        (DefKind::Fragment, fragment.name().name().name())
+      }
+      // Both enums are `#[non_exhaustive]`: counted, as a kind of type definition this walk does
+      // not know is.
+      _ => {
+        self.unknown = self.unknown.saturating_add(1);
+        return;
+      }
+    };
+    let spelling: &'d [u8] = name.source().as_ref();
+    let location = Location::new(source, *name.as_span());
+    if !self.admit(kind, spelling, location, None) {
+      return;
+    }
+    self.widths.executable(described.node());
+    self.admit_written();
+    let description: Option<(&'d [u8], Location)> =
+      described
+        .description()
+        .map(|text: &'d StringValue<S>| -> (&'d [u8], Location) {
+          (text.source().as_ref(), Location::new(source, *text.span()))
+        });
+    self.definitions.push(Found {
+      placed,
+      kind,
+      name: spelling,
+      location,
+      extent: Location::new(source, *described.span()),
+      description,
+      replaces: None,
+    });
+  }
+
+  /// Reports the operation at `at`, whose keyword is `keyword`, for having no name.
+  fn unnamed(&mut self, at: Location, keyword: &str) {
+    let kind = DiagnosticKind::UnnamedOperation;
+    self.reporter.report(
+      Diagnostic::builder(kind.code(), at)
+        .severity(kind.severity())
+        .message(format!("this {keyword} has no name"))
+        .primary_label(kind.title())
+        .help(format!(
+          "write `{keyword} Name {{ .. }}`: the name is what a program calls it by"
+        ))
+        .build(),
+    );
+  }
+
   /// What the definition `spelling` of `kind`, in the module `module`, replaces: a GraphQL
   /// built-in, when it is the first definition of its name in its namespace in the root package's
-  /// root module, and of the built-in's kind.
+  /// root module, a fragment aside, which gives way to a type, and of the built-in's kind.
   fn replaces(&mut self, kind: DefKind, spelling: &'d [u8], module: u32) -> Option<Replaced> {
     let space = namespace(kind);
     if self.package != ROOT
       || module != self.root
+      || kind == DefKind::Fragment
       || !replaceable(space, spelling)
       || !self.graphql_names.insert(NamespacedName {
         namespace: space,
@@ -820,6 +900,18 @@ impl<'d> Walk<'d, '_> {
         name,
       }) => {
         format!("the constant `{}`", Excerpt(name))
+      }
+      Counted::Definition(CountedDefinition {
+        kind: DefKind::Operation,
+        name,
+      }) => {
+        format!("the operation `{}`", Excerpt(name))
+      }
+      Counted::Definition(CountedDefinition {
+        kind: DefKind::Fragment,
+        name,
+      }) => {
+        format!("the fragment `{}`", Excerpt(name))
       }
       Counted::Definition(CountedDefinition { name, .. }) => {
         format!("the type `{}`", Excerpt(name))

@@ -159,7 +159,12 @@ impl<'a> Build<'a> {
           self.fix(def.id(), index, shows);
         }
       }
-      DefKind::Enum | DefKind::Directive | DefKind::Constant | DefKind::Alias => {}
+      DefKind::Enum
+      | DefKind::Directive
+      | DefKind::Constant
+      | DefKind::Alias
+      | DefKind::Operation
+      | DefKind::Fragment => {}
     }
   }
 

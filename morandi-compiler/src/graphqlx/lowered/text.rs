@@ -772,7 +772,11 @@ impl<'l, 'a> Writer<'l, 'a> {
         }
         self.push("\n")
       }
-      DefKind::Directive | DefKind::Constant | DefKind::Alias => Ok(()),
+      DefKind::Directive
+      | DefKind::Constant
+      | DefKind::Alias
+      | DefKind::Operation
+      | DefKind::Fragment => Ok(()),
     }
   }
 

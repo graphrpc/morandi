@@ -1,4 +1,4 @@
-//! Members: the fields, arguments, input fields and enum values of definitions.
+//! Members: the fields, arguments, input fields, enum values and variables of definitions.
 
 use derive_more::IsVariant;
 use tokora::diagnostic::Location;
@@ -19,6 +19,8 @@ pub enum MemberKind {
   InputField,
   /// A value of an enum.
   EnumValue,
+  /// A variable of an operation or of a fragment.
+  Variable,
 }
 
 impl Model {
@@ -39,7 +41,7 @@ impl Model {
   }
 }
 
-/// One member of the model: a field, an argument, an input field or an enum value.
+/// One member of the model: a field, an argument, an input field, an enum value or a variable.
 ///
 /// `Copy`: it holds the model and an id, and everything it answers is borrowed from the model.
 #[derive(Clone, Copy)]
@@ -61,7 +63,7 @@ impl<'a> Member<'a> {
     self.row().kind
   }
 
-  /// Its name.
+  /// Its name, a variable's without its `$`.
   #[inline]
   pub fn name(&self) -> &'a str {
     let model: &'a Model = self.model;
@@ -86,8 +88,8 @@ impl<'a> Member<'a> {
     self.row().parent
   }
 
-  /// Where its name is written. Its source is its own, which for a member an extension
-  /// contributed is the extension's.
+  /// Where its name is written, a variable's with its `$`. Its source is its own, which for a
+  /// member an extension contributed is the extension's.
   #[inline]
   pub fn location(&self) -> Location {
     self.row().location
@@ -118,8 +120,8 @@ impl<'a> Member<'a> {
     self.row().ty
   }
 
-  /// Its default value, or `None` when it has none. A field, an argument or an input field may
-  /// have one.
+  /// Its default value, or `None` when it has none. A field, an argument, an input field or a
+  /// variable may have one.
   ///
   /// A field's is what it writes after its `=`, or what an application of a directive that
   /// [states a default](crate::graphqlx::Def::states_default) gives: the model does not say which.

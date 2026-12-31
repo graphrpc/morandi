@@ -103,7 +103,7 @@ model_id! {
 }
 
 model_id! {
-  /// A type or directive definition of one analysis.
+  /// A definition of one analysis: a type, a directive, a constant, an operation or a fragment.
   ///
   /// Dense from 0, ordered by package, then module path (as [`ModuleId`] orders it), then source
   /// id, then position. The definitions materialised for intrinsic primitives sit at `core`'s
@@ -113,13 +113,14 @@ model_id! {
 }
 
 model_id! {
-  /// A field, argument, input field or enum value of one analysis.
+  /// A field, argument, input field, enum value or variable of one analysis.
   ///
-  /// Dense from 0, ordered by the owner's [`DefId`]. Within an owner, its direct members come
-  /// first (fields, input fields, enum values, or a directive definition's arguments) in
-  /// contribution order: the definition, then each extension by source id and position, and in
-  /// written order within each. Then, field by field in that order, each field's arguments. So an
-  /// owner's direct members, and each field's arguments, are runs of consecutive ids.
+  /// Dense from 0, ordered by the owner's [`DefId`]. Within an owner, its direct members come first
+  /// (fields, input fields, enum values, a directive definition's arguments, or an operation's
+  /// variables) in contribution order: the definition, then each extension by source id and
+  /// position, and in written order within each. Then, field by field in that order, each field's
+  /// arguments. So an owner's direct members, and each field's arguments, are runs of consecutive
+  /// ids.
   MemberId
 }
 
@@ -173,6 +174,35 @@ model_id! {
   ///
   /// Dense from 0, in the order the walk over every package reaches them.
   ApplicationId
+}
+
+model_id! {
+  /// A place of one analysis: where a value stands that a document chooses something from.
+  ///
+  /// Dense from 0, in the order of the operations and the fragments, and within one a place before
+  /// each one below it. See [`plan`](super::plan).
+  PlaceId
+}
+
+model_id! {
+  /// A case of one analysis: what the values of some types get at a place.
+  ///
+  /// Dense from 0, in the order of the places. A place's cases are a run of consecutive ids.
+  CaseId
+}
+
+model_id! {
+  /// A site of one analysis: one field of an answer.
+  ///
+  /// Dense from 0, in the order of the cases. A case's sites are a run of consecutive ids.
+  SiteId
+}
+
+model_id! {
+  /// A spread of one analysis: a fragment that a case holds.
+  ///
+  /// Dense from 0, in the order of the cases. A case's spreads are a run of consecutive ids.
+  SpreadId
 }
 
 model_id! {

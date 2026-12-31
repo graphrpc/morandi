@@ -24,7 +24,9 @@
 //!    and never its own name.
 //!
 //! Types and modules share one namespace, and directives have their own: a type parameter, a type
-//! and a module of one name stand in each other's way, and a directive stands in none's. A later
+//! and a module of one name stand in each other's way, and a directive stands in none's. A constant
+//! and a fragment are named among the types, and where a type is wanted a path that names one is
+//! refused. An operation is named apart, and no path names one. A later
 //! segment is looked up among the declarations and the child modules of the module the segments
 //! before it name, and nowhere else: what a module's `use` items bind is the module's own, and is
 //! never re-exported. How the `use` items are resolved is [`uses`]'s.
@@ -126,6 +128,9 @@ pub(crate) struct Scopes<'x> {
   /// Whether any constant definition exists in the program: guards constant checks on plain
   /// GraphQL paths.
   has_constants: bool,
+  /// Whether any definition of the type namespace is no type, a constant or a fragment: guards the
+  /// checks for one likewise.
+  has_others: bool,
 }
 
 /// What orders the explicit `use` bindings: module, namespace, name, `use` item, and the order the
@@ -725,6 +730,7 @@ pub(crate) fn scopes<'x>(
     max_use_depth: limits.max_use_depth(),
     near: Cell::new(limits.max_near_miss_comparisons()),
     has_constants: declarations.has_constants,
+    has_others: declarations.has_constants || declarations.has_fragments,
   };
   let non_zero: Option<DefId> = builder
     .find(b"NonZero")
@@ -1156,7 +1162,7 @@ impl Scopes<'_> {
   ) -> Result<Resolved, Why<'static>> {
     match (target, wanted) {
       (Target::Def(def), Wanted::Type) => {
-        if self.has_constants && names.def_kind(def) == Some(DefKind::Constant) {
+        if self.no_type(names, def) {
           return Err(Why::WrongKind(KindMismatch {
             found: target,
             wanted,
@@ -1164,6 +1170,14 @@ impl Scopes<'_> {
         }
         self.usable(def, package)?;
         Ok(Resolved::Def(def))
+      }
+      (Target::Def(def), Wanted::TypeOrConstant)
+        if self.has_others && names.def_kind(def) == Some(DefKind::Fragment) =>
+      {
+        Err(Why::WrongKind(KindMismatch {
+          found: target,
+          wanted,
+        }))
       }
       (Target::Def(def), Wanted::TypeOrConstant | Wanted::Directive) => {
         self.usable(def, package)?;
@@ -1186,6 +1200,15 @@ impl Scopes<'_> {
       (Target::Module(module), Wanted::Module) => Ok(Resolved::Module(module)),
       (found, wanted) => Err(Why::WrongKind(KindMismatch { found, wanted })),
     }
+  }
+
+  /// Whether `def`, a definition of the type namespace, is no type: a constant or a fragment.
+  fn no_type(&self, names: &ModelBuilder, def: DefId) -> bool {
+    self.has_others
+      && matches!(
+        names.def_kind(def),
+        Some(DefKind::Constant | DefKind::Fragment)
+      )
   }
 
   /// Whether the package at `package` may have `def`: any definition but a primitive whose width
@@ -1945,14 +1968,14 @@ impl Scopes<'_> {
           }
         }
         let packages = wanted == Wanted::Module;
-        let skip_constants = wanted == Wanted::Type && self.has_constants;
+        let types_alone = wanted == Wanted::Type && self.has_others;
         self.offer_scope(
           &mut search,
           names,
           module,
           wanted.namespace(),
           packages,
-          skip_constants,
+          types_alone,
         );
         wanted
       }
@@ -1962,14 +1985,8 @@ impl Scopes<'_> {
         Wanted::Module
       }
       Why::NotIn(NotInModule { module, wanted, .. }) => {
-        let skip_constants = wanted == Wanted::Type && self.has_constants;
-        self.offer_declared(
-          &mut search,
-          names,
-          module,
-          wanted.namespace(),
-          skip_constants,
-        );
+        let types_alone = wanted == Wanted::Type && self.has_others;
+        self.offer_declared(&mut search, names, module, wanted.namespace(), types_alone);
         wanted
       }
       Why::NotDeclared(ModuleWithin { module, .. }) => {
@@ -1997,9 +2014,9 @@ impl Scopes<'_> {
     module: ModuleId,
     namespace: u8,
     packages: bool,
-    skip_constants: bool,
+    types_alone: bool,
   ) {
-    self.offer_declared(search, names, module, namespace, skip_constants);
+    self.offer_declared(search, names, module, namespace, types_alone);
     let from = ExplicitKey {
       module,
       namespace,
@@ -2018,7 +2035,7 @@ impl Scopes<'_> {
       if !search.open() {
         return;
       }
-      if skip_constants && is_constant_target(names, bound.target) {
+      if types_alone && matches!(bound.target, Target::Def(def) if self.no_type(names, def)) {
         search.visit(&self.near);
         continue;
       }
@@ -2038,13 +2055,13 @@ impl Scopes<'_> {
       if !search.open() {
         return;
       }
-      self.offer_declared(search, names, target, namespace, skip_constants);
+      self.offer_declared(search, names, target, namespace, types_alone);
     }
     for &root in self.roots.iter().take(ROOT) {
       if !search.open() {
         return;
       }
-      self.offer_bindings(search, names, root, namespace, skip_constants);
+      self.offer_bindings(search, names, root, namespace, types_alone);
     }
     if packages && namespace == TYPE {
       self.offer_packages(search, self.package_of(module));
@@ -2059,9 +2076,9 @@ impl Scopes<'_> {
     names: &'c ModelBuilder,
     module: ModuleId,
     namespace: u8,
-    skip_constants: bool,
+    types_alone: bool,
   ) {
-    self.offer_bindings(search, names, module, namespace, skip_constants);
+    self.offer_bindings(search, names, module, namespace, types_alone);
     if namespace != TYPE {
       return;
     }
@@ -2086,7 +2103,7 @@ impl Scopes<'_> {
     names: &'c ModelBuilder,
     module: ModuleId,
     namespace: u8,
-    skip_constants: bool,
+    types_alone: bool,
   ) {
     let from = self.bindings.partition_point(|binding: &Binding| {
       (binding.module, binding.namespace) < (module, namespace)
@@ -2098,7 +2115,7 @@ impl Scopes<'_> {
       if !search.open() {
         return;
       }
-      if skip_constants && names.def_kind(binding.def) == Some(DefKind::Constant) {
+      if types_alone && self.no_type(names, binding.def) {
         search.visit(&self.near);
         continue;
       }
@@ -2295,9 +2312,7 @@ impl Scopes<'_> {
             Lookup::Found(FoundTarget {
               target: Target::Def(def),
               ..
-            }) if !self.has_constants || names.def_kind(def) != Some(DefKind::Constant) => {
-              Some(def)
-            }
+            }) if !self.no_type(names, def) => Some(def),
             _ => None,
           };
         }
@@ -2335,11 +2350,7 @@ impl Scopes<'_> {
     }
     let sym = names.find(last.name)?;
     match self.declared(cur, TYPE, sym, false) {
-      Some(Target::Def(def))
-        if !self.has_constants || names.def_kind(def) != Some(DefKind::Constant) =>
-      {
-        Some(def)
-      }
+      Some(Target::Def(def)) if !self.no_type(names, def) => Some(def),
       _ => None,
     }
   }
@@ -2469,10 +2480,10 @@ impl Scopes<'_> {
         continue;
       }
       let name = names.spelling(binding.name);
-      let noun = if self.has_constants && names.def_kind(binding.def) == Some(DefKind::Constant) {
-        "constant"
-      } else {
-        "type"
+      let noun = match names.def_kind(binding.def) {
+        Some(DefKind::Constant) => "constant",
+        Some(DefKind::Fragment) => "fragment",
+        _ => "type",
       };
       let Some(help) = shadowing(name, noun) else {
         continue;
@@ -2678,8 +2689,12 @@ fn place(within: Within<'_>) -> String {
 /// What `target` is, as a message names it.
 fn kind_of(names: &ModelBuilder, target: Target) -> &'static str {
   match target {
-    Target::Def(def) if names.def_kind(def) == Some(DefKind::Constant) => "a constant",
-    Target::Def(_) | Target::NonZero(_) => "a type",
+    Target::Def(def) => match names.def_kind(def) {
+      Some(DefKind::Constant) => "a constant",
+      Some(DefKind::Fragment) => "a fragment",
+      _ => "a type",
+    },
+    Target::NonZero(_) => "a type",
     Target::Module(_) => "a module",
   }
 }
@@ -2696,10 +2711,10 @@ fn unavailable(primitive: Primitive) -> String {
   )
 }
 
-/// The help of a type or constant named `name` that shadows a primitive of the prelude, which says
-/// how the primitive is still reached; `None` when `name` names no primitive: neither `bool`,
-/// `char`, `f32`, `f64`, `iN` or `uN` of `core`, nor `string` or `bytes` of `alloc`, nor
-/// `NonZeroIN` or `NonZeroUN`.
+/// The help of a type, a constant or a fragment named `name` that shadows a primitive of the
+/// prelude, which says how the primitive is still reached; `None` when `name` names no primitive:
+/// neither `bool`, `char`, `f32`, `f64`, `iN` or `uN` of `core`, nor `string` or `bytes` of
+/// `alloc`, nor `NonZeroIN` or `NonZeroUN`.
 fn shadowing(name: &[u8], noun: &str) -> Option<String> {
   let shown = Excerpt(name);
   let package = if intrinsic(name).is_some() {

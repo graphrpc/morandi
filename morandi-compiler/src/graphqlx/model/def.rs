@@ -6,7 +6,9 @@ use derive_more::{IsVariant, TryUnwrap, Unwrap};
 use tokora::diagnostic::Location;
 
 use crate::graphqlx::{
-  id::{ApplicationId, DefId, IdRange, MemberId, ModuleId, Sym, TypeExprId, ValueId, dense},
+  id::{
+    ApplicationId, DefId, IdRange, MemberId, ModuleId, PlaceId, Sym, TypeExprId, ValueId, dense,
+  },
   package::Tier,
 };
 
@@ -14,7 +16,8 @@ use super::{
   Model,
   member::MemberKind,
   name::Description,
-  table::{ContributionRow, DefRow, Run},
+  schema::RootOperation,
+  table::{ContributionRow, DefRow, ExecutableRow, Run},
 };
 
 /// What kind of definition a definition is.
@@ -39,6 +42,10 @@ pub enum DefKind {
   Constant,
   /// A type alias.
   Alias,
+  /// An operation of a document: a query, a mutation or a subscription.
+  Operation,
+  /// A fragment of a document.
+  Fragment,
 }
 
 impl DefKind {
@@ -50,6 +57,7 @@ impl DefKind {
       Self::InputObject => Some(MemberKind::InputField),
       Self::Enum => Some(MemberKind::EnumValue),
       Self::Directive => Some(MemberKind::Argument),
+      Self::Operation | Self::Fragment => Some(MemberKind::Variable),
       Self::Scalar | Self::Union | Self::Constant | Self::Alias => None,
     }
   }
@@ -482,6 +490,44 @@ impl<'a> Def<'a> {
   #[inline]
   pub fn arguments(&self) -> IdRange<MemberId> {
     self.direct(MemberKind::Argument)
+  }
+
+  /// An operation's or a fragment's variables, in id order; empty for every other kind.
+  #[inline]
+  pub fn variables(&self) -> IdRange<MemberId> {
+    self.direct(MemberKind::Variable)
+  }
+
+  /// Whether an operation is a query, a mutation or a subscription. `None` for any other kind.
+  #[inline]
+  pub fn operation(&self) -> Option<RootOperation> {
+    self.executable()?.operation
+  }
+
+  /// The type a fragment is on, as written behind its `on`: its type condition. `None` for any
+  /// other kind, and for a fragment that writes type parameters, which is reported and of which
+  /// nothing more is in the model.
+  #[inline]
+  pub fn condition(&self) -> Option<TypeExprId> {
+    self.executable()?.condition
+  }
+
+  /// Where the braces of an operation or of a fragment begin, in the
+  /// [`plan`](crate::graphqlx::plan) of its document. `None` for any other kind, and for one of
+  /// which something was refused that the plan needs.
+  #[inline]
+  pub fn place(&self) -> Option<PlaceId> {
+    self.model.root_place(self.id)
+  }
+
+  /// What an operation or a fragment has beside its row.
+  fn executable(&self) -> Option<&'a ExecutableRow> {
+    let model: &'a Model = self.model;
+    let at = model
+      .executables
+      .binary_search_by_key(&self.id, |row: &ExecutableRow| row.def)
+      .ok()?;
+    model.executables.get(at)
   }
 
   /// A union's members, as written, every contribution's in order; empty for every other kind.

@@ -439,18 +439,22 @@ pub(crate) const META_TYPES: [&str; 8] = [
   "__DirectiveLocation",
 ];
 
-/// The rank of the type namespace, in which every definition but a directive is named.
+/// The rank of the type namespace, in which every definition but a directive and an operation is
+/// named.
 pub(crate) const TYPE: u8 = 0;
 
 /// The rank of the directive namespace.
 pub(crate) const DIRECTIVE: u8 = 1;
 
-/// The namespace a definition of `kind` is named in: `TYPE` or `DIRECTIVE`.
+/// The rank of the operations' namespace, in which no path looks a name up.
+pub(crate) const OPERATION: u8 = 2;
+
+/// The namespace a definition of `kind` is named in: `TYPE`, `DIRECTIVE` or `OPERATION`.
 pub(crate) fn namespace(kind: DefKind) -> u8 {
-  if kind == DefKind::Directive {
-    DIRECTIVE
-  } else {
-    TYPE
+  match kind {
+    DefKind::Directive => DIRECTIVE,
+    DefKind::Operation => OPERATION,
+    _ => TYPE,
   }
 }
 

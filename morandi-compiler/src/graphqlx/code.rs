@@ -51,6 +51,9 @@ pub enum DiagnosticKind {
   /// model. The walk that collects items and lowering each report it once per file, at the first
   /// they meet; name resolution reports each path whose root is of such a kind, at the path.
   UnknownItem,
+  /// An operation of a document has no name, `query { .. }`. A program calls an operation by its
+  /// name, so nothing could call this one. Reported at its keyword; nothing of it is in the model.
+  UnnamedOperation,
 
   // -- Name resolution ---------------------------------------------------------------------------
   /// A path names a package, after `^::` or as its first segment where a module is wanted, that
@@ -248,6 +251,10 @@ pub enum DiagnosticKind {
   /// extends it. Reported at the item's first keyword, `schema` or `extend`; the item gives the
   /// schema nothing.
   SchemaOutsideRoot,
+  /// A package other than the root package writes an operation. An operation asks the schema's
+  /// roots, and the schema is the root package's; a fragment may stand in any package. Reported at
+  /// the operation's name.
+  OperationOutsideRoot,
   /// An extension of a definition the package that writes it may not extend. A package extends
   /// its own definitions alone, so that a definition is the same in every program that holds it:
   /// an extension of another supplied package's type or directive is refused. A definition of
@@ -269,6 +276,10 @@ pub enum DiagnosticKind {
   /// enum takes no type parameter. Reported once, at the enum's first type parameter's name; each
   /// use of the enum is still counted and typed as any generic definition's is.
   GenericEnum,
+  /// An operation or a fragment that writes type parameters. An operation is of closed types, since
+  /// a program that calls it has no type to give, and a fragment has no use for one yet. Reported
+  /// once, at the first list it writes; nothing it holds is in the model but its name.
+  GenericExecutable,
   /// A marker, an interface `core`'s `@marker` makes one, used as a marker may not be. A marker
   /// has no field: one that declares any is reported once, at the first field its own package
   /// wrote, with a label at the marker's name. A marker is named only as an `implements` entry or
@@ -445,6 +456,7 @@ impl DiagnosticKind {
     Self::ModuleDefinedTwice,
     Self::ModuleTypeCollision,
     Self::UnknownItem,
+    Self::UnnamedOperation,
     Self::UnknownPackage,
     Self::UnresolvedPath,
     Self::AmbiguousGlob,
@@ -474,8 +486,10 @@ impl DiagnosticKind {
     Self::AmbiguousUnionValue,
     Self::ParameterTypedDefault,
     Self::SchemaOutsideRoot,
+    Self::OperationOutsideRoot,
     Self::OrphanExtension,
     Self::GenericEnum,
+    Self::GenericExecutable,
     Self::MarkerMisuse,
     Self::CollectionArity,
     Self::TypeRefMisuse,
@@ -510,6 +524,7 @@ impl DiagnosticKind {
       Self::ModuleDefinedTwice => Code::new("morandi::graphqlx::module-defined-twice"),
       Self::ModuleTypeCollision => Code::new("morandi::graphqlx::module-type-collision"),
       Self::UnknownItem => Code::new("morandi::graphqlx::unknown-item"),
+      Self::UnnamedOperation => Code::new("morandi::graphqlx::unnamed-operation"),
       Self::UnknownPackage => Code::new("morandi::graphqlx::unknown-package"),
       Self::UnresolvedPath => Code::new("morandi::graphqlx::unresolved-path"),
       Self::AmbiguousGlob => Code::new("morandi::graphqlx::ambiguous-glob"),
@@ -539,8 +554,10 @@ impl DiagnosticKind {
       Self::AmbiguousUnionValue => Code::new("morandi::graphqlx::ambiguous-union-value"),
       Self::ParameterTypedDefault => Code::new("morandi::graphqlx::parameter-typed-default"),
       Self::SchemaOutsideRoot => Code::new("morandi::graphqlx::schema-outside-root"),
+      Self::OperationOutsideRoot => Code::new("morandi::graphqlx::operation-outside-root"),
       Self::OrphanExtension => Code::new("morandi::graphqlx::orphan-extension"),
       Self::GenericEnum => Code::new("morandi::graphqlx::generic-enum"),
+      Self::GenericExecutable => Code::new("morandi::graphqlx::generic-executable"),
       Self::MarkerMisuse => Code::new("morandi::graphqlx::marker-misuse"),
       Self::CollectionArity => Code::new("morandi::graphqlx::collection-arity"),
       Self::TypeRefMisuse => Code::new("morandi::graphqlx::typeref-misuse"),
@@ -575,6 +592,7 @@ impl DiagnosticKind {
       Self::ModuleDefinedTwice => "module defined twice",
       Self::ModuleTypeCollision => "module and type of one name",
       Self::UnknownItem => "item of an unknown kind",
+      Self::UnnamedOperation => "operation without a name",
       Self::UnknownPackage => "unknown package",
       Self::UnresolvedPath => "unresolved path",
       Self::AmbiguousGlob => "name two globs give",
@@ -604,8 +622,10 @@ impl DiagnosticKind {
       Self::AmbiguousUnionValue => "ambiguous union value",
       Self::ParameterTypedDefault => "default under a type parameter without a default type",
       Self::SchemaOutsideRoot => "schema outside the root package",
+      Self::OperationOutsideRoot => "operation outside the root package",
       Self::OrphanExtension => "orphan extension",
       Self::GenericEnum => "generic enum",
+      Self::GenericExecutable => "type parameters of an operation or a fragment",
       Self::MarkerMisuse => "marker misused",
       Self::CollectionArity => "wrong number of a collection's type parameters",
       Self::TypeRefMisuse => "`TypeRef` where it may not stand",
@@ -641,6 +661,7 @@ impl DiagnosticKind {
       | Self::ModuleDefinedTwice
       | Self::ModuleTypeCollision
       | Self::UnknownItem
+      | Self::UnnamedOperation
       | Self::UnknownPackage
       | Self::UnresolvedPath
       | Self::AmbiguousGlob
@@ -669,8 +690,10 @@ impl DiagnosticKind {
       | Self::AmbiguousUnionValue
       | Self::ParameterTypedDefault
       | Self::SchemaOutsideRoot
+      | Self::OperationOutsideRoot
       | Self::OrphanExtension
       | Self::GenericEnum
+      | Self::GenericExecutable
       | Self::MarkerMisuse
       | Self::CollectionArity
       | Self::TypeRefMisuse
@@ -1078,6 +1101,43 @@ pub mod schema {
   /// out: the schema builder's `InputObjectDefaultValueCycle`.
   pub const INPUT_OBJECT_DEFAULT_VALUE_CYCLE: Code =
     Code::new("morandi::schema::input-object-default-value-cycle");
+}
+
+/// The `morandi::validation` codes the analysis shares with GraphQL's own validator of documents.
+///
+/// Each is a rule of GraphQL's own over operations and fragments, which the analysis reports under
+/// the validator's code, as it does the rules over types under the codes in
+/// [`schema`](crate::graphqlx::schema); [`ALL`](crate::graphqlx::validation::ALL) lists them. The
+/// list grows as the analysis does.
+pub mod validation {
+  use tokora::diagnostic::Code;
+
+  /// Every shared code of this family the analysis reports, in declaration order.
+  pub const ALL: &[Code] = &[
+    OPERATION_NAME_UNIQUENESS,
+    FRAGMENT_NAME_UNIQUENESS,
+    VARIABLE_UNIQUENESS,
+    VARIABLES_ARE_INPUT_TYPES,
+  ];
+
+  /// Two operations of one module have one name: the validator's `OperationNameUniqueness`, over a
+  /// module in place of a document.
+  pub const OPERATION_NAME_UNIQUENESS: Code =
+    Code::new("morandi::validation::operation-name-uniqueness");
+
+  /// Two fragments of one module have one name: the validator's `FragmentNameUniqueness`, over a
+  /// module in place of a document. A fragment with the name of a type is
+  /// [`schema::DUPLICATE_TYPE_NAME`](super::schema::DUPLICATE_TYPE_NAME)'s.
+  pub const FRAGMENT_NAME_UNIQUENESS: Code =
+    Code::new("morandi::validation::fragment-name-uniqueness");
+
+  /// An operation or a fragment declares two variables of one name: the validator's
+  /// `VariableUniqueness`.
+  pub const VARIABLE_UNIQUENESS: Code = Code::new("morandi::validation::variable-uniqueness");
+
+  /// A variable's type is no input type: the validator's `VariablesAreInputTypes`.
+  pub const VARIABLES_ARE_INPUT_TYPES: Code =
+    Code::new("morandi::validation::variables-are-input-types");
 }
 
 #[cfg(test)]

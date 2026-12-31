@@ -7300,7 +7300,9 @@ impl<'p> Coercion<'_, 'p, '_> {
       | DefKind::Union
       | DefKind::Directive
       | DefKind::Constant
-      | DefKind::Alias => None,
+      | DefKind::Alias
+      | DefKind::Operation
+      | DefKind::Fragment => None,
     }
   }
 

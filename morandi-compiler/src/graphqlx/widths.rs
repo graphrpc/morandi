@@ -35,9 +35,9 @@ use std::{
 use morandi_lexer::graphqlx::FloatSuffix;
 use morandi_parser::graphqlx::ast::{
   BinaryOperatorKind, ConstDefinition, ConstDirectives, ConstInputValue, DefinitionName,
-  FieldDefinition, ImplementInterfaces, InputValueDefinition, Name, Path, Type, TypeDefinition,
-  TypeExtension, TypePath, TypeSystemDefinition, TypeSystemExtension, UseDefinition, UsePrefix,
-  UseTree, UseTreeKind, WhereClause,
+  ExecutableDefinition, FieldDefinition, ImplementInterfaces, InputValueDefinition, Name,
+  OperationDefinition, Path, Type, TypeDefinition, TypeExtension, TypePath, TypeSystemDefinition,
+  TypeSystemExtension, UseDefinition, UsePrefix, UseTree, UseTreeKind, WhereClause,
 };
 use tokora::{SimpleSpan, diagnostic::Location, span::AsSpan};
 
@@ -307,6 +307,31 @@ impl<'p> Widths<'p> {
   pub(crate) fn constant<S: AsRef<[u8]>>(&mut self, constant: &ConstDefinition<S>) {
     self.ty(constant.ty());
     self.value(constant.value().value());
+  }
+
+  /// Reads an operation or a fragment: its variables, and the type a fragment is on. Nothing in its
+  /// braces is lowered, so nothing there is read.
+  pub(crate) fn executable<S: AsRef<[u8]>>(&mut self, definition: &ExecutableDefinition<S>) {
+    match definition {
+      ExecutableDefinition::Operation(OperationDefinition::Named(operation)) => {
+        let variables = operation
+          .variable_definitions()
+          .map(|variables| variables.variable_definitions());
+        for variable in variables.unwrap_or_default() {
+          let variable = variable.node();
+          self.ty(variable.ty());
+          if let Some(default) = variable.default_value() {
+            self.value(default.value());
+          }
+          self.directives(variable.directives());
+        }
+      }
+      // A shorthand declares no variable, and is not kept.
+      ExecutableDefinition::Operation(OperationDefinition::Shorthand(_)) => {}
+      ExecutableDefinition::Fragment(fragment) => self.type_path(fragment.type_condition().name()),
+      // Both enums are `#[non_exhaustive]`: counted, as an unknown definition is.
+      _ => self.unknown = self.unknown.saturating_add(1),
+    }
   }
 
   /// Reads a `use` item: the last name of every path it binds an item by.

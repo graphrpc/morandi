@@ -5,7 +5,7 @@
 //! writes its own with, and walk them as a consumer walks an analysis. It is not API, and it
 //! changes with the builder.
 
-pub use super::model::{Counts, ModelBuilder};
+pub use super::model::{Counts, ModelBuilder, Plan};
 
 use std::{
   format,
@@ -45,6 +45,15 @@ pub fn analysis_of(model: Model, limits: &Limits) -> Analysis {
 /// gives it, its package source first, and every other one is a file with no path and no length.
 pub fn conclude<V: Visitor + ?Sized>(model: Model, limits: &Limits, rules: &mut V) -> Analysis {
   Analysis::of_model(model, limits, rules)
+}
+
+/// `analysis` with the plan of its documents as `write` writes it: for the tests of what reads a
+/// plan.
+pub fn planned(mut analysis: Analysis, write: impl FnOnce(&Model, &mut Plan)) -> Analysis {
+  let mut plan = Plan::default();
+  write(analysis.model(), &mut plan);
+  analysis.model_mut().set_plan(plan);
+  analysis
 }
 
 /// morandi's own rules, each by its type's name with the codes it reports: the table the liveness

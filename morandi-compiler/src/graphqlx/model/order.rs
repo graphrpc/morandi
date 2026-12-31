@@ -14,7 +14,7 @@
 //!    1. each type parameter's default, then each bound's interface, then each unresolved
 //!       where-predicate's bounded type;
 //!    2. its `implements` entries, then its union members, every contribution's in order, then an
-//!       alias's aliased type;
+//!       alias's aliased type, or the type a fragment is on;
 //!    3. its applications, every contribution's in order;
 //!    4. its direct members, in id order;
 //!    5. its own default;
@@ -48,8 +48,8 @@ use super::{
   module::ModuleKind,
   schema::Root,
   table::{
-    ApplicationRow, ContributionRow, DefRow, KIND_LIST, KIND_NAMED, KIND_UNRESOLVED, MemberRow,
-    ModuleRow, NO_EXPR, PackageRow, Run, UNSET_MODULE, UNSET_TY, VALUE_LIST, VALUE_MAP,
+    ApplicationRow, ContributionRow, DefRow, ExecutableRow, KIND_LIST, KIND_NAMED, KIND_UNRESOLVED,
+    MemberRow, ModuleRow, NO_EXPR, PackageRow, Run, UNSET_MODULE, UNSET_TY, VALUE_LIST, VALUE_MAP,
     VALUE_OBJECT, VALUE_SET, VALUE_VARIANT, ValueRow,
   },
   value::VariantValue,
@@ -65,6 +65,7 @@ pub(super) fn check(model: &Model) {
   packages(model);
   modules(model);
   defs(model);
+  executables(model);
   contributions(model);
   members(model);
   lists(model);
@@ -235,6 +236,33 @@ fn defs(model: &Model) {
       }
     }
     previous = Some(row);
+  }
+}
+
+/// What operations and fragments have beside their rows: by definition, and one for each of them
+/// that lowering reached.
+fn executables(model: &Model) {
+  let mut previous: Option<DefId> = None;
+  for (index, row) in model.executables.iter().enumerate() {
+    assert!(
+      previous.is_none_or(|before: DefId| before < row.def),
+      "operation or fragment {index} is of a later definition than the one before it"
+    );
+    let kind = model.defs[row.def.get() as usize].kind;
+    assert_eq!(
+      kind,
+      if row.operation.is_some() {
+        DefKind::Operation
+      } else {
+        DefKind::Fragment
+      },
+      "operation or fragment {index} is of its definition's kind"
+    );
+    assert!(
+      row.condition.is_none() || kind == DefKind::Fragment,
+      "only a fragment is on a type"
+    );
+    previous = Some(row.def);
   }
 }
 
@@ -489,7 +517,8 @@ fn walk(model: &Model) {
     ..Cursor::default()
   };
   let typed_from = cursor.typed;
-  for def in &model.defs {
+  let mut executables = model.executables.iter().peekable();
+  for (index, def) in model.defs.iter().enumerate() {
     for param in def.type_params.of(&model.type_params) {
       if let Some(default) = param.default {
         cursor.type_expr(model, default);
@@ -514,6 +543,12 @@ fn walk(model: &Model) {
         "only a type alias has an aliased type"
       );
       cursor.type_expr(model, aliased);
+    }
+    if let Some(row) =
+      executables.next_if(|row: &&ExecutableRow| row.def == DefId::new(dense(index)))
+      && let Some(condition) = row.condition
+    {
+      cursor.type_expr(model, condition);
     }
     if let Some(ty) = def.constant_ty {
       assert_eq!(
@@ -631,6 +666,13 @@ fn types(model: &Model) {
         model.defs[row.def.get() as usize].kind,
         DefKind::Constant,
         "type {index} names a constant; constants are never types"
+      );
+      assert!(
+        !matches!(
+          model.defs[row.def.get() as usize].kind,
+          DefKind::Operation | DefKind::Fragment
+        ),
+        "type {index} names an operation or a fragment; neither is a type"
       );
       assert_eq!(
         args.len(),

@@ -292,7 +292,9 @@ fn takes(model: &Model, def: DefId) -> Takes {
     | DefKind::Union
     | DefKind::Directive
     | DefKind::Constant
-    | DefKind::Alias => Takes::Other,
+    | DefKind::Alias
+    | DefKind::Operation
+    | DefKind::Fragment => Takes::Other,
   }
 }
 

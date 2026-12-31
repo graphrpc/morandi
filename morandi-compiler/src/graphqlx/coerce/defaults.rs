@@ -627,7 +627,14 @@ impl Coercion<'_, '_, '_> {
     };
     let kind = match builder.def_kind(def) {
       // No value is of one.
-      Some(DefKind::Directive | DefKind::Constant | DefKind::Alias) | None => return Given::Unmet,
+      Some(
+        DefKind::Directive
+        | DefKind::Constant
+        | DefKind::Alias
+        | DefKind::Operation
+        | DefKind::Fragment,
+      )
+      | None => return Given::Unmet,
       Some(kind) => kind,
     };
     if !builder.ty_non_null(ty) {
@@ -673,7 +680,11 @@ impl Coercion<'_, '_, '_> {
           Given::Unmet
         }
       }
-      DefKind::Directive | DefKind::Constant | DefKind::Alias => Given::Unmet,
+      DefKind::Directive
+      | DefKind::Constant
+      | DefKind::Alias
+      | DefKind::Operation
+      | DefKind::Fragment => Given::Unmet,
     }
   }
 

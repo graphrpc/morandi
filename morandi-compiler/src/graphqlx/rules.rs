@@ -92,6 +92,7 @@ mod non_zero_argument;
 mod one_of_field_has_default;
 mod one_of_field_not_nullable;
 mod one_of_on_input_object_extension;
+mod operation_outside_root;
 mod orphan_extension;
 mod repr_misuse;
 mod reserved_name;
@@ -121,7 +122,8 @@ use self::{
   missing_query_root_operation_type::MissingQueryRootOperationType,
   non_zero_argument::NonZeroArgument, one_of_field_has_default::OneOfFieldHasDefault,
   one_of_field_not_nullable::OneOfFieldNotNullable,
-  one_of_on_input_object_extension::OneOfOnInputObjectExtension, orphan_extension::OrphanExtension,
+  one_of_on_input_object_extension::OneOfOnInputObjectExtension,
+  operation_outside_root::OperationOutsideRoot, orphan_extension::OrphanExtension,
   repr_misuse::ReprMisuse, reserved_name::ReservedName,
   root_operation_type_not_object::RootOperationTypeNotObject,
   schema_extension_without_schema::SchemaExtensionWithoutSchema,
@@ -417,7 +419,8 @@ macro_rules! rule_set {
 rule_set! {
   /// morandi's own rules, which `analyze` runs over every supplied package once its phases have
   /// written the model: a program defines its schema at most once; only the root package defines
-  /// or extends the schema; a package extends its own definitions alone, but for the directives
+  /// or extends the schema, and only it
+  /// defines an operation; a package extends its own definitions alone, but for the directives
   /// the root package adds to a built-in, none of which may give it a built-in meaning or a host
   /// type; an enum takes no type parameter; a marker has no field and is named only in `implements`
   /// and in bounds, and a scalar, an enum, an input object or a union implements markers alone; a
@@ -430,7 +433,8 @@ rule_set! {
   /// writes `for` on the schema alone, and chooses once for each language at a position and for
   /// each type and language on the schema; a package uses nothing above the tier it declares; and
   /// of the definitions a supplied package wrote, GraphQL's own rules: a member's name does not
-  /// begin with `__`; a definition's members have distinct names, and so have a field's arguments;
+  /// begin with `__`; a definition's members have distinct names, an operation's variables among
+  /// them, and so have a field's arguments;
   /// a definition that holds members holds one at least, a marker holding none; a member's type is
   /// of the kind its position takes, and so are a collection's arguments there, and at each
   /// instantiation what it gives a type parameter where the parameter stands; an object or an
@@ -478,6 +482,7 @@ rule_set! {
       super::code::schema::DUPLICATE_ENUM_VALUE,
       super::code::schema::DUPLICATE_INPUT_FIELD_NAME,
       super::code::schema::DUPLICATE_DIRECTIVE_ARGUMENT_NAME,
+      super::code::validation::VARIABLE_UNIQUENESS,
     ],
     empty_definition: EmptyDefinition => [
       super::code::schema::EMPTY_FIELDS_DEFINITION,
@@ -490,6 +495,7 @@ rule_set! {
       super::code::schema::ARGUMENT_TYPE_NOT_INPUT_TYPE,
       super::code::schema::INPUT_FIELD_TYPE_NOT_INPUT_TYPE,
       super::code::schema::DIRECTIVE_ARGUMENT_TYPE_NOT_INPUT_TYPE,
+      super::code::validation::VARIABLES_ARE_INPUT_TYPES,
       super::DiagnosticKind::ConstantTypeNotInputType.code(),
     ],
     implements_non_interface: ImplementsNonInterface
@@ -537,6 +543,8 @@ rule_set! {
       super::code::schema::CIRCULAR_ONE_OF_INPUT_FIELD,
     ],
     alias_misuse: AliasMisuse => [super::DiagnosticKind::AliasMisuse.code()],
+    operation_outside_root: OperationOutsideRoot
+      => [super::DiagnosticKind::OperationOutsideRoot.code()],
   }
 }
 

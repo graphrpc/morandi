@@ -12,6 +12,8 @@ mod member;
 mod module;
 mod name;
 mod order;
+pub mod plan;
+mod planned;
 mod satisfy;
 mod schema;
 mod table;
@@ -36,6 +38,7 @@ pub use def::{
 pub use member::{Member, MemberKind};
 pub use module::{Module, ModuleKind};
 pub use name::{CanonicalName, Description, Namespace};
+pub use planned::Plan;
 pub(crate) use satisfy::{Keys, Steps};
 pub use schema::{Builtins, Root, RootOperation, Schema};
 pub(crate) use table::Run;
@@ -58,9 +61,9 @@ use super::{
   types::unions::UnionFacts,
 };
 use table::{
-  AliasRow, ApplicationRow, BuiltinsRow, ContributionRow, DefRow, ExternRow, FloatRow, IntRow,
-  LiteralRow, MemberRow, ModuleRow, PackageRow, SchemaRow, TyRow, TypeExprRow, TypeParamRow,
-  ValueRow,
+  AliasRow, ApplicationRow, BuiltinsRow, ContributionRow, DefRow, ExecutableRow, ExternRow,
+  FloatRow, IntRow, LiteralRow, MemberRow, ModuleRow, PackageRow, SchemaRow, TyRow, TypeExprRow,
+  TypeParamRow, ValueRow,
 };
 
 /// What the analyzed packages declare, resolved: the descriptor every consumer reads.
@@ -95,6 +98,8 @@ pub struct Model {
   module_children: Vec<ModuleId>,
 
   defs: Vec<DefRow>,
+  /// What each operation and each fragment has beside its row, by definition.
+  executables: Vec<ExecutableRow>,
   /// Every definition's contributions, then the schema's.
   contributions: Vec<ContributionRow>,
   /// The names each extension's own type parameter list writes, each with where it is written,
@@ -148,6 +153,8 @@ pub struct Model {
 
   schema: SchemaRow,
   builtins: BuiltinsRow,
+  /// What the documents choose.
+  plan: Plan,
   /// Every materialised primitive, in definition order.
   primitives: Vec<(Primitive, DefId)>,
 
@@ -189,6 +196,7 @@ impl Model {
       modules: Vec::new(),
       module_children: Vec::new(),
       defs: Vec::new(),
+      executables: Vec::new(),
       contributions: Vec::new(),
       written_params: Vec::new(),
       type_params: Vec::new(),
@@ -221,6 +229,7 @@ impl Model {
       applications: Vec::new(),
       application_type_args: Vec::new(),
       arguments: Vec::new(),
+      plan: Plan::default(),
       schema: SchemaRow::default(),
       builtins: BuiltinsRow::default(),
       primitives: Vec::new(),

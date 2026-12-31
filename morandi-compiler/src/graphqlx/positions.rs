@@ -836,7 +836,8 @@ impl Graph<'_> {
       (MemberKind::Argument, Some(_)) => Place::Argument,
       (MemberKind::Argument, None) => Place::DirectiveArgument,
       (MemberKind::InputField, _) => Place::InputField,
-      (MemberKind::EnumValue, _) => return,
+      // No type parameter stands in the type of a variable: an operation has none.
+      (MemberKind::EnumValue | MemberKind::Variable, _) => return,
     };
     let occurrence = model.type_expr(ty);
     let at = occurrence.location();
@@ -2437,6 +2438,8 @@ pub(crate) fn named(kind: DefKind) -> &'static str {
     DefKind::Directive => "the directive",
     DefKind::Constant => "the constant",
     DefKind::Alias => "the type alias",
+    DefKind::Operation => "the operation",
+    DefKind::Fragment => "the fragment",
   }
 }
 

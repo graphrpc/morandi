@@ -185,9 +185,10 @@ struct Edge {
 
 /// The tier `def` starts at, and whether edges reach it: a built-in's tag; a supplied package's
 /// scalar's externs' greatest tier, `core` with none, and `core` for its enum and its directive,
-/// none of which edges reach; and for its object, interface, input object or union, `alloc` when
+/// none of which edges reach; for its object, interface, input object or union, `alloc` when
 /// one of its positions applies `heap`, `core`'s `@heap`, and `core` otherwise, its types' edges
-/// reaching it.
+/// reaching it; and `core` for its operation and its fragment, on whose variables no `@heap` may
+/// stand, edges reaching them too.
 fn initial(builder: &ModelBuilder, def: DefId, heap: Option<DefId>) -> InitialTier {
   if builder.def_origin(def) != Some(Origin::User) {
     return InitialTier {
@@ -221,6 +222,10 @@ fn initial(builder: &ModelBuilder, def: DefId, heap: Option<DefId>) -> InitialTi
         reached: true,
       }
     }
+    Some(DefKind::Operation | DefKind::Fragment) => InitialTier {
+      tier: Tier::Core,
+      reached: true,
+    },
     _ => InitialTier {
       tier: Tier::Core,
       reached: false,
@@ -327,6 +332,18 @@ fn edges(builder: &ModelBuilder, defs: usize, pairs: &mut Vec<Edge>) {
         if let Some(constant_ty) = builder.def_constant_ty(def)
           && let Some(ty) = typed(constant_ty)
         {
+          pairs.push(Edge {
+            from: node(ty),
+            to: index,
+          });
+        }
+      }
+      Some(DefKind::Operation | DefKind::Fragment) => {
+        let variables = builder.def_members(def).into_iter();
+        let written = variables
+          .filter_map(|variable: MemberId| builder.member_ty(variable))
+          .chain(builder.def_condition(def));
+        for ty in written.filter_map(typed) {
           pairs.push(Edge {
             from: node(ty),
             to: index,

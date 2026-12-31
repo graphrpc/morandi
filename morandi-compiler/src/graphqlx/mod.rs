@@ -63,10 +63,10 @@
 //! |---|---|---|
 //! | The package set | The packages and their sources, numbered; each supplied package's name, file paths and dependencies, and the supplied sources' size, past which no supplied file is parsed | `morandi::graphqlx`: `duplicate-file-path`, `invalid-file-path`, `invalid-package-name`, `reserved-package-name`, `duplicate-package-name`, `missing-dependency`, `resource-limit` |
 //! | Parsing | Every supplied file that holds a token, read by the parser layer chosen into the document the model is lowered from; a file of nothing but what the lexer skips declares nothing, and reaches no layer | `morandi::syntax`: the parser's own; `morandi::graphqlx`: `resource-limit`, for a file a layer answered neither a document nor an error for |
-//! | Collection | Each package's module tree, from its directories and its inline `mod`s, and every item each module declares | `morandi::graphqlx`: `invalid-directory-name`, `module-defined-twice`, `unknown-item`, `resource-limit` |
-//! | Declaration | Every module and every definition, numbered, the built-in library's and the primitives the program writes included; a GraphQL built-in the root package's root module defines again, replaced; each module's names | `morandi::schema`: `duplicate-type-name`, `duplicate-directive-definition`, `reserved-type-name`, `reserved-directive-name`, `redefined-built-in-type`; `morandi::graphqlx`: `module-type-collision` |
+//! | Collection | Each package's module tree, from its directories and its inline `mod`s, and every item each module declares, an operation and a fragment of a document among them | `morandi::graphqlx`: `invalid-directory-name`, `module-defined-twice`, `unknown-item`, `unnamed-operation`, `resource-limit` |
+//! | Declaration | Every module and every definition, numbered, the built-in library's and the primitives the program writes included; a GraphQL built-in the root package's root module defines again, replaced; each module's names | `morandi::schema`: `duplicate-type-name`, `duplicate-directive-definition`, `reserved-type-name`, `reserved-directive-name`, `redefined-built-in-type`; `morandi::validation`: `operation-name-uniqueness`, `fragment-name-uniqueness`; `morandi::graphqlx`: `module-type-collision` |
 //! | Name resolution | Every module's scope, its `use` items resolved to a fixpoint; and each path, resolved where it stands for the phases after it | `morandi::schema`: `undefined-type`, `undefined-directive`, `undefined-extension-target`, `undefined-implements-interface`, `undefined-union-member`, `undefined-root-operation-type`; `morandi::graphqlx`: `unknown-package`, `unresolved-path`, `ambiguous-glob`, `url-unsupported`, `file-path-use`, `use-resolution-changed`, `use-declaration-collision`, `use-name-collision`, `shadowed-primitive`, `unknown-item`, `resource-limit` |
-//! | Lowering | What each definition holds beyond its identity: its contributions, its type parameters and bounds, a directive's locations, and its members; every type occurrence and application, its path resolved where it is written; every value, as written (including suffixed integer widths); and the schema's contributions and roots | `morandi::schema`: `extension-kind-mismatch`, `undefined-extension-target`, `undefined-directive-argument`, `undefined-type`, `duplicate-root-operation-type`; `morandi::graphqlx`: `generic-arity`, `invalid-bound`, `duplicate-default`, `unresolved-path`, `unknown-item`, `resource-limit` |
+//! | Lowering | What each definition holds beyond its identity: its contributions, its type parameters and bounds, a directive's locations, the type a fragment is on, and its members, an operation's variables among them; every type occurrence and application, its path resolved where it is written; every value, as written (including suffixed integer widths); and the schema's contributions and roots | `morandi::schema`: `extension-kind-mismatch`, `undefined-extension-target`, `undefined-directive-argument`, `undefined-type`, `duplicate-root-operation-type`; `morandi::graphqlx`: `generic-arity`, `generic-executable`, `invalid-bound`, `duplicate-default`, `unresolved-path`, `unknown-item`, `resource-limit` |
 //! | Instantiation | Each definition's built-in meaning, its defaults, and type alias cycles; every occurrence's type (expanding type aliases transparently), each type interned once; each application's complete type arguments; the bounds of every instantiation the program writes; and, last, which generic definitions grow, and what each union is | `morandi::graphqlx`: `alias-cycle`, `generic-arity`, `generic-default`, `invalid-bound`, `unsatisfied-bound`, `resource-limit` |
 //! | Coercion | Every value, by the type expected where it stands, including output fields' defaults and definitions' own, a value written with its type before it, constants, constant expressions in `const { … }` blocks, prefixed `b"…"` and `i"…"` strings, the member of a union each value of it is of, and filling omitted arguments or fields from their defaults; and a generic definition's values, at each closed instantiation of it a supplied package writes, and at each one such an instantiation derives through the definitions that do not grow; and, once the implementation check has made the last of them, which types have a default | `morandi::schema`: `invalid-default-value`, `invalid-directive-argument-value`, `missing-required-directive-argument`, `undefined-input-object-field`, `missing-required-input-object-field`, `input-object-default-value-cycle`; `morandi::graphqlx`: `width-overflow`, `nonzero-zero`, `collection-literal`, `invalid-constant-value`, `constant-cycle`, `constant-enum-collision`, `arithmetic-overflow`, `division-by-zero`, `shift-out-of-range`, `invalid-operand`, `missing-default`, `ambiguous-union-value`, `parameter-typed-default`, `resource-limit` |
 //! | Binding | Each scalar's host types, from the `@extern`s its own package writes on it | none |
@@ -91,7 +91,8 @@
 //! description; its contributions, its own and then its extensions', each a [`Contribution`] with
 //! its location, its extent and what it wrote; its type parameters with their defaults, and its
 //! bounds; its `implements` entries, union members, aliased type ([`Def::aliased`]), own default
-//! ([`Def::default`]), constant declaration ([`Def::constant`]) and applications; a directive
+//! ([`Def::default`]), constant declaration ([`Def::constant`]) and applications; which operation
+//! it is ([`Def::operation`]), and the type a fragment is on ([`Def::condition`]); a directive
 //! definition's locations, whether it is repeatable, and whether its applications state a field's
 //! default ([`Def::states_default`]); its members, by kind; what the language
 //! makes of it, an intrinsic primitive, or a marker or a collection when its own package says so; a
@@ -107,9 +108,13 @@
 //! error in it, a syntax error aside. GraphQL's introspection meta-types are definitions of
 //! [`Origin::Compat`], which a code generator skips.
 //!
-//! [`Model::member`] answers each field, argument, input field and enum value, a [`Member`]: its
-//! kind, name, owner, parent, location, extent and description, its type, its default, a field's
-//! arguments, and its applications.
+//! [`Model::member`] answers each field, argument, input field, enum value and variable, a
+//! [`Member`]: its kind, name, owner, parent, location, extent and description, its type, its
+//! default, a field's arguments, and its applications.
+//!
+//! [`Def::place`] answers where the braces of an operation or of a fragment begin in the [`plan`]
+//! of its document: what each value of an answer gets, read through views of its own. No phase
+//! writes a plan yet, so an analysis answers none.
 //!
 //! [`Model::type_expr`] answers each written type occurrence, a [`TypeExpr`]: what it resolved to,
 //! a [`TypeExprKind`] (including [`TypeExprKind::Alias`] for a type alias occurrence, carrying an
@@ -251,12 +256,14 @@
 //!
 //! Every diagnostic morandi reports has a code, `morandi::<family>::<rule>`, and the code is its key: a
 //! consumer filters and waives by code, and a message, a label or a help may be reworded in any
-//! release. The analysis reports three families: its own, `morandi::graphqlx`, which
-//! [`DiagnosticKind`] lists in [`DiagnosticKind::ALL`]; GraphQL's own, `morandi::schema`, for each
-//! rule that is GraphQL's rule too, under the schema builder's code so that a consumer sees one
-//! vocabulary across the two dialects, each a constant of [`schema`] and all of them in
-//! [`schema::ALL`]; and the parser's, `morandi::syntax`, for a file that does not parse. A code is a
-//! phase's or a rule's, never both. Every code is an error but
+//! release. The analysis reports four families: its own, `morandi::graphqlx`, which
+//! [`DiagnosticKind`] lists in [`DiagnosticKind::ALL`]; GraphQL's own two, for each rule that is
+//! GraphQL's rule too, so that a consumer sees one vocabulary across the two dialects:
+//! `morandi::schema` under the schema builder's codes, each a constant of [`schema`] and all of them
+//! in [`schema::ALL`], and `morandi::validation`, for a rule over operations and fragments, under the
+//! codes of the validator of documents, in [`validation`] and [`validation::ALL`]; and the
+//! parser's, `morandi::syntax`, for a file that does not parse. A code is a phase's or a rule's,
+//! never both. Every code is an error but
 //! `morandi::graphqlx::shadowed-primitive`, a warning, and
 //! [`DiagnosticKind::UnboundedInstantiation`] is the one `analyze` never reports.
 //!
@@ -403,6 +410,7 @@
 //! |---|---|
 //! | `morandi::schema`: `duplicate-schema-definition` | Each schema definition the root package writes after its first: a program defines its schema at most once |
 //! | `morandi::graphqlx`: `schema-outside-root` | A schema definition or extension a dependency writes: the schema is the root package's |
+//! | `morandi::graphqlx`: `operation-outside-root` | An operation a dependency writes: it asks the root package's schema |
 //! | `morandi::graphqlx`: `orphan-extension`; `morandi::schema`: `introspection-type-extension` | An extension of a definition another supplied package defines, or of a definition of `core`, `alloc` or `std` unless the root package writes it and adds directives alone, none of them `core`'s `@marker`, `@set`, `@map` or `@extern` on a built-in it did not write; one that adds more to one of GraphQL's introspection types keeps GraphQL's code |
 //! | `morandi::graphqlx`: `generic-enum` | An enum that declares a type parameter |
 //! | `morandi::graphqlx`: `marker-misuse` | A marker that declares a field, or is named anywhere but as the outermost type of an `implements` entry or of a bound; and an `implements` entry of a scalar, an enum, an input object or a union that names what is no marker |
@@ -411,9 +419,9 @@
 //! | `morandi::graphqlx`: `nonzero-argument` | `NonZero` of what is no integer primitive at least one bit wide, written without `!` |
 //! | `morandi::graphqlx`: `duplicate-type-parameter` | A type parameter with the name of an earlier one of its definition, or of its extension's own list |
 //! | `morandi::schema`: `reserved-field-name`, `reserved-argument-name`, `reserved-enum-value-name`, `reserved-input-field-name`, `reserved-directive-argument-name` | A member whose name begins with `__` |
-//! | `morandi::schema`: `duplicate-field-name`, `duplicate-argument-name`, `duplicate-enum-value`, `duplicate-input-field-name`, `duplicate-directive-argument-name` | A member with the name of an earlier one of its list, a definition's own members and its extensions' being one list and each field's arguments another |
+//! | `morandi::schema`: `duplicate-field-name`, `duplicate-argument-name`, `duplicate-enum-value`, `duplicate-input-field-name`, `duplicate-directive-argument-name`; `morandi::validation`: `variable-uniqueness` | A member with the name of an earlier one of its list, a definition's own members and its extensions' being one list and each field's arguments another |
 //! | `morandi::schema`: `empty-fields-definition`, `empty-union-members`, `empty-enum-values`, `empty-input-fields` | An object, an interface that is no marker, a union, an enum or an input object with no member, its extensions' counted |
-//! | `morandi::schema`: `field-type-not-output-type`, `argument-type-not-input-type`, `input-field-type-not-input-type`, `directive-argument-type-not-input-type`; `morandi::graphqlx`: `constant-type-not-input-type` | A member or constant typed by a definition of a kind its position does not take, a collection's arguments and a union's members there included; and an instantiation, or an application, that gives a type parameter such a type where the parameter stands |
+//! | `morandi::schema`: `field-type-not-output-type`, `argument-type-not-input-type`, `input-field-type-not-input-type`, `directive-argument-type-not-input-type`; `morandi::validation`: `variables-are-input-types`; `morandi::graphqlx`: `constant-type-not-input-type` | A member or constant typed by a definition of a kind its position does not take, a collection's arguments and a union's members there included; and an instantiation, or an application, that gives a type parameter such a type where the parameter stands |
 //! | `morandi::schema`: `implements-non-interface` | An `implements` entry of an object or an interface that names what is no interface |
 //! | `morandi::schema`: `self-implementing-interface` | An interface on a cycle of `implements` entries |
 //! | `morandi::graphqlx`: `union-member-non-null` | A non-null member of a union, and an instantiation that makes one non-null |
@@ -644,11 +652,11 @@ mod widths;
 pub mod test_support;
 
 pub use analysis::{Analysis, Trees, TreesIntoIter, TreesIter, analyze, analyze_with};
-pub use code::{DiagnosticKind, schema};
+pub use code::{DiagnosticKind, schema, validation};
 pub use diagnostic::{Diagnostic, DiagnosticBuilder, Diagnostics};
 pub use id::{
-  ApplicationId, DefId, IdIter, IdRange, MemberId, ModuleId, PackageId, SourceId, Sym, TyId,
-  TypeExprId, ValueId,
+  ApplicationId, CaseId, DefId, IdIter, IdRange, MemberId, ModuleId, PackageId, PlaceId, SiteId,
+  SourceId, SpreadId, Sym, TyId, TypeExprId, ValueId,
 };
 pub use limits::Limits;
 pub use lowered::{
@@ -662,7 +670,7 @@ pub use model::{
   Literal, LiteralKind, Member, MemberKind, Model, Module, ModuleKind, NamedTy, NamedTypeExpr,
   Namespace, ObjectEntry, Origin, PackageInfo, PackageKind, Path, PathRoot, Primitive, Resolution,
   Root, RootOperation, Schema, Ty, TyKind, TypeBound, TypeExpr, TypeExprKind, TypeParam,
-  TypeParamRef, TypeParams, UnaryExpr, UnaryOp, Value, ValueKind, VariantValue,
+  TypeParamRef, TypeParams, UnaryExpr, UnaryOp, Value, ValueKind, VariantValue, plan,
 };
 pub use options::{IntegerArithmetic, Options};
 pub use package::{IntegerProvider, Layout, Package, SourceFile, Tier};

@@ -122,6 +122,12 @@ impl Analysis {
     &self.model
   }
 
+  /// The model, for a test that writes a part of it by hand.
+  #[cfg(feature = "test-support")]
+  pub(crate) fn model_mut(&mut self) -> &mut Model {
+    &mut self.model
+  }
+
   /// The diagnostics, in their one total order, under the ceiling the analysis was given.
   #[inline]
   pub fn diagnostics(&self) -> &Diagnostics {
@@ -231,13 +237,18 @@ impl Analysis {
 ///   no module is added after it.
 /// - Collects every module's declarations and numbers them: each type and directive definition a
 ///   placed file declares is a definition of the model, the built-in packages' included, and so is
+///   each operation and each fragment of a document, and
 ///   every intrinsic primitive the packages write where they may have it, which `core` holds first
-///   in its root module. A file holding only white space, commas, byte order marks and comments
+///   in its root module. An operation with no name is `unnamed-operation`, at its keyword, and no
+///   definition. A file holding only white space, commas, byte order marks and comments
 ///   declares nothing, and is no syntax error. In the root package's root module, a scalar named
 ///   as a GraphQL scalar (`Int`, `Float`, `String`, `Boolean`, `ID`) and a directive named as a
-///   GraphQL specified directive replace the built-in of that name, which keeps its id. Two
-///   definitions of one name in one namespace of one module, a supplied definition named with
-///   `__`, and a type named as a child module of its module are reported. A type of the root
+///   GraphQL specified directive replace the built-in of that name, which keeps its id. Types,
+///   constants and fragments are named in one namespace, directives in another, and operations in a
+///   third. Two definitions of one name in one namespace of one module, a supplied type or
+///   directive named with `__`, and a type or a fragment named as a child module of its module are
+///   reported; a type keeps its name beside a fragment, which is reported wherever the two stand.
+///   A type of the root
 ///   package's root module named as one of GraphQL's introspection types, `__Type` and the seven
 ///   others, is `redefined-built-in-type`, as GraphQL reports it, and no reserved name. The first
 ///   definition a supplied package would add past [`Limits::max_definitions`] is reported, and
@@ -270,7 +281,8 @@ impl Analysis {
 ///   its target path is written; its type parameters, of which a definition that replaces a
 ///   GraphQL built-in declares none, a list it writes being `generic-arity`; a directive
 ///   definition's locations and
-///   whether it is `repeatable`; and its members, the direct members of each contribution in turn
+///   whether it is `repeatable`; the type a fragment is on; and its members, an operation's
+///   variables among them, the direct members of each contribution in turn
 ///   as written and then each field's arguments, each with its description. A replaced built-in
 ///   holds what the root package's definition writes, and morandi's own definition of it
 ///   contributes nothing. Every type written is then a type occurrence, and every directive
@@ -282,8 +294,11 @@ impl Analysis {
 ///   extension's own names naming its target's by position; one that names nothing is reported,
 ///   with the code of its place, and stays unresolved. A bound is a definition's own type
 ///   parameter's: any other left side of a `where` predicate, and any `where` clause on an
-///   extension, is `invalid-bound`; and so is a right side that names no interface, the bound
-///   still recorded as written. An application whose directive resolves keeps its type
+///   extension, an operation or a fragment, is `invalid-bound`; and so is a right side that names
+///   no interface, the bound still recorded as written. An operation or a fragment that writes type
+///   parameters is `generic-executable`, at the first list, and nothing it holds is lowered; of any
+///   other, the directives on it and what stands in its braces are not lowered yet.
+///   An application whose directive resolves keeps its type
 ///   arguments and the arguments its directive declares, in the directive's order, an argument
 ///   written twice twice; one it does not declare is `undefined-directive-argument`, with the
 ///   nearest name it does declare in its help. Each value written is read as it is written, for
@@ -561,7 +576,8 @@ impl Analysis {
 ///   Each schema definition the root package writes after its first is
 ///   `duplicate-schema-definition`, with a label at the first. Each schema definition and each
 ///   schema extension a dependency writes is `schema-outside-root`, and no duplicate of the root
-///   package's. An extension of a definition another supplied package defines is
+///   package's; and each operation one writes is `operation-outside-root`, at its name.
+///   An extension of a definition another supplied package defines is
 ///   `orphan-extension`, at its target path, with a label at the definition's name; and so is an
 ///   extension of a definition of `core`, `alloc` or `std`, a GraphQL built-in the root package
 ///   replaces among them, unless the root package writes it and it adds directives and nothing
@@ -584,7 +600,8 @@ impl Analysis {
 ///   argument a value of whose type can hold an input field of type `TypeRef`, through lists,
 ///   collections' arguments and input objects, each input object's arguments that its input
 ///   fields hold, over every package's input objects, is `typeref-misuse` too, at the argument's
-///   type, labelled at that field; and so is each instantiation, written or a directive's
+///   type, labelled at that field, and a variable is judged as such an argument is; and
+///   so is each instantiation, written or a directive's
 ///   application, that gives such a type to a type parameter an operation's argument reaches, or
 ///   whose defaults derive one that does, at the argument, labelled where the parameter is
 ///   reached and at that field, a default the rule refuses being reported where it is written, and
@@ -633,8 +650,8 @@ impl Analysis {
 ///   A member whose name an earlier member of its list has, the definition's own and its
 ///   extensions' members being one list and each field's arguments another, is
 ///   `duplicate-field-name`, `duplicate-argument-name`, `duplicate-enum-value`,
-///   `duplicate-input-field-name` or `duplicate-directive-argument-name`, at its name, with a label
-///   at the first. An object, or
+///   `duplicate-input-field-name` or `duplicate-directive-argument-name`, and a variable
+///   `variable-uniqueness`, at its name, with a label at the first. An object, or
 ///   an interface that is no marker, with no field, a union with no member, an enum with no value
 ///   and an input object with no field, its extensions' members counted, is
 ///   `empty-fields-definition`, `empty-union-members`, `empty-enum-values` or
@@ -643,7 +660,8 @@ impl Analysis {
 ///   `field-type-not-output-type`, and an argument, an input field or a directive's argument whose
 ///   base is an object, an interface or a union with one of them among its flattened members, under
 ///   lists and collections, is `argument-type-not-input-type`, `input-field-type-not-input-type` or
-///   `directive-argument-type-not-input-type`, at the base. A base that is a collection is
+///   `directive-argument-type-not-input-type`, and such a variable `variables-are-input-types`, at
+///   the base. A base that is a collection is
 ///   judged by its complete type's arguments, through the collections and lists they hold, and one
 ///   that is a union by those a value of it holds, and the same code is at the deepest occurrence
 ///   that writes the way to the one of the wrong kind, with a label at the default that fills a

@@ -487,7 +487,11 @@ impl<'a, F: Fn(Member<'_>) -> bool> Walk<'a, '_, F> {
         || def.is_marker()
         || matches!(
           def.kind(),
-          DefKind::Directive | DefKind::Constant | DefKind::Alias
+          DefKind::Directive
+            | DefKind::Constant
+            | DefKind::Alias
+            | DefKind::Operation
+            | DefKind::Fragment
         ))
     {
       return;
@@ -552,7 +556,12 @@ impl<'a, F: Fn(Member<'_>) -> bool> Walk<'a, '_, F> {
           self.judged(ty, def, lead)?;
         }
       },
-      DefKind::Enum | DefKind::Directive | DefKind::Constant | DefKind::Alias => {}
+      DefKind::Enum
+      | DefKind::Directive
+      | DefKind::Constant
+      | DefKind::Alias
+      | DefKind::Operation
+      | DefKind::Fragment => {}
     }
     Ok(())
   }

@@ -15,6 +15,7 @@
 //!   extensions;
 //! - members, by lowering: owner by owner, the direct members by contribution and as written, then
 //!   each field's arguments, field by field;
+//! - what an operation and a fragment have beside their rows, by lowering, by definition;
 //! - type occurrences and applications, by lowering, and values, by coercion: in the order of the
 //!   walk over every package, an occurrence before what it nests (`order` spells the walk out).
 //!   After them all lowering appends the occurrences of the types that values write, and before the
@@ -102,9 +103,9 @@ use super::{
   schema::{Root, RootOperation},
   table::{
     AliasRow, ApplicationRow, BUILTIN_DIRECTIVES, BUILTIN_TYPES, BuiltinsRow, ContributionRow,
-    DefRow, DescriptionRow, ExternRow, FloatRow, IntRow, KIND_ALIAS, KIND_LIST, KIND_NAMED,
-    KIND_PARAM, KIND_UNRESOLVED, LiteralRow, MemberRow, ModuleRow, NO_DEF, NO_EXPR, PackageRow,
-    PathRow, Run, TyRow, TypeExprRow, TypeParamRow, UNSET_MODULE, UNSET_TY, VALUE_BOOL,
+    DefRow, DescriptionRow, ExecutableRow, ExternRow, FloatRow, IntRow, KIND_ALIAS, KIND_LIST,
+    KIND_NAMED, KIND_PARAM, KIND_UNRESOLVED, LiteralRow, MemberRow, ModuleRow, NO_DEF, NO_EXPR,
+    PackageRow, PathRow, Run, TyRow, TypeExprRow, TypeParamRow, UNSET_MODULE, UNSET_TY, VALUE_BOOL,
     VALUE_BYTES, VALUE_CHAR, VALUE_ENUM, VALUE_FLOAT, VALUE_INT, VALUE_LIST, VALUE_LITERAL,
     VALUE_MAP, VALUE_NULL, VALUE_OBJECT, VALUE_SET, VALUE_STRING, VALUE_TYPE, VALUE_UNRESOLVED,
     VALUE_VARIANT, ValueRow,
@@ -400,6 +401,7 @@ impl ModelBuilder {
     self.model.defs.push(DefRow {
       kind,
       name,
+      outnamed: false,
       module,
       location,
       origin,
@@ -667,6 +669,40 @@ impl ModelBuilder {
     row.constant_value = Some(value);
   }
 
+  /// Says what the operation or the fragment `def` is: the operation `operation`, or, with none, a
+  /// fragment. Each is told once, in id order.
+  pub fn set_executable(&mut self, def: DefId, operation: Option<RootOperation>) {
+    debug_assert_eq!(
+      self.model.defs[def.get() as usize].kind,
+      if operation.is_some() {
+        DefKind::Operation
+      } else {
+        DefKind::Fragment
+      },
+      "an operation is told which one it is, and a fragment that it is none"
+    );
+    self.model.executables.push(ExecutableRow {
+      def,
+      operation,
+      condition: None,
+    });
+  }
+
+  /// Records `ty` as the type that the fragment `def` is on.
+  pub fn set_condition(&mut self, def: DefId, ty: TypeExprId) {
+    debug_assert_eq!(
+      self.model.defs[def.get() as usize].kind,
+      DefKind::Fragment,
+      "only a fragment is on a type"
+    );
+    let rows = &mut self.model.executables;
+    if let Ok(at) = rows.binary_search_by_key(&def, |row: &ExecutableRow| row.def)
+      && let Some(row) = rows.get_mut(at)
+    {
+      row.condition = Some(ty);
+    }
+  }
+
   /// Records `value` as `def`'s own default, a scalar's, an enum's, an interface's or a union's.
   pub(crate) fn set_def_default(&mut self, def: DefId, value: ValueId) {
     if let Some(row) = self.model.defs.get_mut(def.get() as usize) {
@@ -685,6 +721,14 @@ impl ModelBuilder {
   #[inline]
   pub(crate) const fn has_aliases(&self) -> bool {
     self.model.has_aliases
+  }
+
+  /// Records that the name of `def` is another definition's of its module, which was reported: no
+  /// path reaches it, and no lookup finds it.
+  pub(crate) fn outname(&mut self, def: DefId) {
+    if let Some(row) = self.model.defs.get_mut(def.get() as usize) {
+      row.outnamed = true;
+    }
   }
 
   /// Makes `name` in `module` a second name of `def`, as `Int` is of `i32`. Second names are added
@@ -1842,7 +1886,7 @@ impl Model {
 struct AliasKey {
   /// The module that gives the second name.
   module: ModuleId,
-  /// The namespace of the definition it names: 0 for a type, 1 for a directive.
+  /// The namespace of the definition it names: 0 for a type, 1 for a directive, 2 for an operation.
   namespace: u8,
   /// The second name.
   name: Sym,
@@ -1853,6 +1897,7 @@ fn alias_key(defs: &[DefRow], row: &AliasRow) -> AliasKey {
   let namespace = match Namespace::of(defs[row.def.get() as usize].kind) {
     Namespace::Type => 0,
     Namespace::Directive => 1,
+    Namespace::Operation => 2,
   };
   AliasKey {
     module: row.module,

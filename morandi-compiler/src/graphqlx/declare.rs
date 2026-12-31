@@ -17,22 +17,30 @@
 //! In the root package's root module, the first scalar named `Int`, `Float`, `String`, `Boolean`
 //! or `ID`, and the first directive named `@deprecated`, `@specifiedBy`, `@oneOf`, `@skip` or
 //! `@include`, replaces the built-in of that name: `i32`, `f64`, `string`, `bool`, `id`, or
-//! `core`'s directive. The built-in keeps its id, its module, its name and its origin; its
-//! location, its description and its definition contribution are the root package's; what morandi
-//! embeds for it contributes nothing; and nothing is reported. A definition of one of those names
-//! anywhere else, or of another kind, is an ordinary declaration. A primitive a root package
-//! replaces is materialised whether or not the program writes it.
+//! `core`'s directive. The built-in keeps its id, its module, its name and its origin, and has the
+//! name in the root module as a second one, as `core` gives it one; its location, its description
+//! and its definition contribution are the root package's; what morandi embeds for it contributes
+//! nothing; and nothing is reported. A definition of one of those names anywhere else, or of
+//! another kind, is an ordinary declaration. A primitive a root package replaces is materialised
+//! whether or not the program writes it.
 //!
 //! # Names
 //!
-//! A module names types and directives in two namespaces. Two definitions of one name in one
-//! namespace of one module, in one file or in two, keep their ids, and the first binds the name;
-//! the second is reported with the code GraphQL's rule has in the schema builder, with a label at
-//! the first. A supplied package's definition whose name begins with `__`, which introspection
-//! reserves, is reported with the schema builder's code too. A type of the root package's root
+//! A module names types, directives and operations in three namespaces. Two definitions of one name
+//! in one namespace of one module, in one file or in two, keep their ids, and the first binds the
+//! name; the second is reported with the code GraphQL's rule has in the schema builder, or in the
+//! validator for two operations or two fragments, with a label at the first, and is marked, so that
+//! `Model::lookup` finds what a path of the name means. **A fragment is named among the types,** so
+//! that a path and a `use` item reach it as they reach a type; where a type and a fragment of one
+//! module have one name the type binds it, wherever the two stand, and the fragment is reported. An
+//! operation's name binds nothing: no path reaches one.
+//!
+//! A supplied package's type or directive whose name begins with `__`, which introspection
+//! reserves, is reported with the schema builder's code too. An operation and a fragment may have
+//! such a name, as in GraphQL. A type of the root package's root
 //! module named as one of GraphQL's eight introspection types is the one exception: it redefines a
 //! built-in, and is reported as the schema builder reports it, with `redefined-built-in-type`, and
-//! not as a reserved name. A type that a module names as one of its child modules is
+//! not as a reserved name. A type or a fragment that a module names as one of its child modules is
 //! `morandi::graphqlx::module-type-collision`.
 
 use std::{collections::BTreeMap, format, string::String, vec, vec::Vec};
@@ -44,9 +52,9 @@ use tokora::diagnostic::Location;
 use super::{
   builtin::{
     ALIASES, BUILT_INS, BuiltinAlias, BuiltinDefinition, BuiltinName, CORE, DIRECTIVE, META_TYPES,
-    Replaced, TYPE, Target, namespace, spelled,
+    OPERATION, Replaced, TYPE, Target, namespace, spelled,
   },
-  code::{DiagnosticKind, schema},
+  code::{DiagnosticKind, schema, validation},
   collect::{Collected, Found, Items, Placed},
   diagnostic::{Diagnostic, Excerpt, Reporter},
   id::{DefId, ModuleId, SourceId, Sym},
@@ -71,9 +79,10 @@ pub(crate) struct Declarations<'d, 'a> {
   /// Each definition's declaration, by `DefId`: where it is written, which lowering appends the
   /// definition's own contribution from and walks for what the definition holds.
   pub(crate) defs: Vec<Declaration>,
-  /// The names each module declares, sorted by module, then namespace, then name: one binding per
-  /// name, the first declaration's. A built-in package's second names, `Int` to `ID`, are bindings
-  /// of its root module, each to the definition it names.
+  /// The names of types, fragments, constants and directives each module declares, sorted by
+  /// module, then namespace, then name: one binding per name, the first declaration's, but a type's
+  /// before a fragment's. A built-in package's second names, `Int` to `ID`, are bindings of its
+  /// root module, each to the definition it names. No operation is among them.
   pub(crate) names: Vec<Binding>,
   /// Every module, by `ModuleId`.
   pub(crate) modules: Vec<ModuleEntry>,
@@ -96,6 +105,8 @@ pub(crate) struct Declarations<'d, 'a> {
   pub(crate) reported: Vec<u32>,
   /// Whether any constant definition was declared in the program.
   pub(crate) has_constants: bool,
+  /// Whether any fragment was.
+  pub(crate) has_fragments: bool,
 }
 
 impl Declarations<'_, '_> {
@@ -339,11 +350,13 @@ pub(crate) fn declarations<'d, 'a>(
   // Every definition found, in id order; a root package's replacing definition takes the id of
   // what it replaces, which comes before it.
   let mut has_constants = false;
+  let mut has_fragments = false;
   for (at, found) in definitions.iter().enumerate() {
     if replacing[at] {
       continue;
     }
     has_constants |= found.kind == DefKind::Constant;
+    has_fragments |= found.kind == DefKind::Fragment;
     let module = modules[found.placed.module as usize];
     let package = tree.node(found.placed.module).package;
     let origin = if package >= ROOT {
@@ -422,7 +435,7 @@ pub(crate) fn declarations<'d, 'a>(
   }
 
   // Each module's names, module by module: the first of each name binds it, and each later one is
-  // a duplicate.
+  // a duplicate. A fragment comes after every type, whose name it may not take.
   let mut types: BTreeMap<(ModuleId, &'d [u8]), usize> = BTreeMap::new();
   let mut start = 0;
   while start < definitions.len() {
@@ -442,15 +455,40 @@ pub(crate) fn declarations<'d, 'a>(
       };
       keys.push((namespace(found.kind), sym));
     }
-    let mut duplicates = Duplicates::over(run.len(), |at: usize| keys[at]);
-    for (offset, found) in run.iter().enumerate() {
+    let is_fragment = |offset: &usize| run[*offset].kind == DefKind::Fragment;
+    let fragments = has_fragments && (0..run.len()).any(|offset: usize| is_fragment(&offset));
+    let mut turns: Vec<usize> = Vec::new();
+    if fragments {
+      turns.extend(0..run.len());
+      turns.sort_by_key(is_fragment);
+    }
+    // The definition whose turn it is.
+    let of = |turn: usize| turns.get(turn).copied().unwrap_or(turn);
+    let mut duplicates = Duplicates::over(run.len(), |turn: usize| keys[of(turn)]);
+    for turn in 0..run.len() {
+      let offset = of(turn);
+      let found = &run[offset];
       let (space, name) = keys[offset];
-      if let Some(first) = duplicates.first(offset, (space, name)) {
-        duplicate(reporter, found, &run[first]);
+      let at = start + offset;
+      if let Some(first) = duplicates.first(turn, (space, name)) {
+        duplicate(reporter, found, &run[of(first)]);
+        // The definition a replacement is keeps its own name, in its own module.
+        if !replacing[at]
+          && let Some(def) = ids[at]
+        {
+          builder.outname(def);
+        }
         continue;
       }
-      let at = start + offset;
+      if space == OPERATION {
+        continue;
+      }
       if let Some(def) = ids[at] {
+        // What replaces a built-in is the built-in, which is named in its own module: here the name
+        // is a second one.
+        if replacing[at] {
+          builder.push_alias(module, name, def);
+        }
         names.push(Binding {
           module,
           namespace: space,
@@ -463,7 +501,7 @@ pub(crate) fn declarations<'d, 'a>(
         types.insert((module, found.name), at);
       }
       let node = tree.node(found.placed.module);
-      if node.package >= ROOT && found.name.starts_with(b"__") {
+      if node.package >= ROOT && found.name.starts_with(b"__") && found.kind != DefKind::Fragment {
         // GraphQL's own document is the root package's root module, where a type of a meta-type's
         // name is a second definition of GraphQL's introspection type.
         if node.package == ROOT
@@ -486,7 +524,7 @@ pub(crate) fn declarations<'d, 'a>(
   names.sort_by_key(|binding: &Binding| (binding.module, binding.namespace, binding.name));
   names.dedup_by_key(|binding: &mut Binding| (binding.module, binding.namespace, binding.name));
 
-  // A type and a child module of one name, in one module's scope.
+  // A type or a fragment and a child module of one name, in one module's scope.
   for node in tree.nodes() {
     let Some(parent) = node.parent else {
       continue;
@@ -510,6 +548,7 @@ pub(crate) fn declarations<'d, 'a>(
     schemas: placed_entries(&modules, schemas),
     reported,
     has_constants,
+    has_fragments,
   })
 }
 
@@ -706,27 +745,60 @@ fn placed_entries(modules: &[ModuleId], placed: Vec<Placed>) -> Vec<Entry> {
 
 /// Reports `found`, a second definition of `first`'s name in `first`'s namespace and module.
 fn duplicate(reporter: &mut Reporter, found: &Found<'_>, first: &Found<'_>) {
-  let builder = if found.kind == DefKind::Directive {
-    Diagnostic::builder(schema::DUPLICATE_DIRECTIVE_DEFINITION, found.location)
-      .message(format!(
-        "the directive `@{}` is defined twice in one module",
-        Excerpt(found.name)
-      ))
-      .primary_label("duplicate directive definition")
-      .help(
-        "`repeatable` governs repeated *use*, not repeated definition; a directive is defined \
-         once.",
-      )
-  } else {
-    Diagnostic::builder(schema::DUPLICATE_TYPE_NAME, found.location)
-      .message(format!(
-        "the type `{}` is defined twice in one module",
-        Excerpt(found.name)
-      ))
+  let name = Excerpt(found.name);
+  let mut label = "first defined here";
+  let builder = match found.kind {
+    DefKind::Directive => {
+      Diagnostic::builder(schema::DUPLICATE_DIRECTIVE_DEFINITION, found.location)
+        .message(format!(
+          "the directive `@{name}` is defined twice in one module"
+        ))
+        .primary_label("duplicate directive definition")
+        .help(
+          "`repeatable` governs repeated *use*, not repeated definition; a directive is defined \
+           once.",
+        )
+    }
+    DefKind::Operation => {
+      Diagnostic::builder(validation::OPERATION_NAME_UNIQUENESS, found.location)
+        .message(format!(
+          "the operation `{name}` is defined twice in one module"
+        ))
+        .primary_label("duplicate operation name")
+        .help("rename one of the two: a program calls an operation by its name")
+    }
+    DefKind::Fragment if first.kind == DefKind::Fragment => {
+      Diagnostic::builder(validation::FRAGMENT_NAME_UNIQUENESS, found.location)
+        .message(format!(
+          "the fragment `{name}` is defined twice in one module"
+        ))
+        .primary_label("duplicate fragment name")
+        .help("rename one of the two, or move it to another module")
+    }
+    // A type goes before a fragment of its name, so `first` is no fragment here.
+    DefKind::Fragment => {
+      let what = if first.kind == DefKind::Constant {
+        "a constant"
+      } else {
+        "a type"
+      };
+      label = "it is defined here";
+      Diagnostic::builder(schema::DUPLICATE_TYPE_NAME, found.location)
+        .message(format!(
+          "the fragment `{name}` has the name of {what} of this module"
+        ))
+        .primary_label("one name for two things")
+        .help(format!(
+          "a fragment and a type share their names, here and in the code that is generated: name it \
+           after what it is for, such as `{name}Card`"
+        ))
+    }
+    _ => Diagnostic::builder(schema::DUPLICATE_TYPE_NAME, found.location)
+      .message(format!("the type `{name}` is defined twice in one module"))
       .primary_label("duplicate type definition")
-      .help("rename one of the definitions, or make the second an `extend` of the first.")
+      .help("rename one of the definitions, or make the second an `extend` of the first."),
   };
-  reporter.report(builder.label(first.location, "first defined here").build());
+  reporter.report(builder.label(first.location, label).build());
 }
 
 /// Reports `found`, a supplied package's definition whose name begins with `__`.
@@ -771,14 +843,19 @@ fn redefined(reporter: &mut Reporter, found: &Found<'_>) {
   );
 }
 
-/// Reports `found`, a type its module names as it names its child module `module`, whose package's
-/// package source is `whole`.
+/// Reports `found`, a type or a fragment its module names as it names its child module `module`,
+/// whose package's package source is `whole`.
 fn collision(reporter: &mut Reporter, found: &Found<'_>, module: &Node<'_>, whole: Location) {
   let kind = DiagnosticKind::ModuleTypeCollision;
+  let what = if found.kind == DefKind::Fragment {
+    "fragment"
+  } else {
+    "type"
+  };
   let mut builder = Diagnostic::builder(kind.code(), found.location)
     .severity(kind.severity())
     .message(format!(
-      "the type `{}` has the name of a module beside it",
+      "the {what} `{}` has the name of a module beside it",
       Excerpt(found.name)
     ))
     .primary_label(kind.title());
@@ -793,7 +870,9 @@ fn collision(reporter: &mut Reporter, found: &Found<'_>, module: &Node<'_>, whol
   };
   reporter.report(
     builder
-      .help("a name in a module's scope names one thing; rename the type or the module")
+      .help(format!(
+        "a name in a module's scope names one thing; rename the {what} or the module"
+      ))
       .build(),
   );
 }

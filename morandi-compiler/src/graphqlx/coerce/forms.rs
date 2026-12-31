@@ -314,7 +314,8 @@ impl<'p> Coercion<'_, 'p, '_> {
         | DefKind::InputObject
         | DefKind::Alias,
       ) => true,
-      Some(DefKind::Directive | DefKind::Constant) | None => false,
+      Some(DefKind::Directive | DefKind::Constant | DefKind::Operation | DefKind::Fragment)
+      | None => false,
     }
   }
 
