@@ -565,14 +565,14 @@ fn sdl_scalar<'a>(
 #[test]
 fn four_definitions_write_a_default_at_their_end() {
   let document =
-    drive_str(ast::TypeSystemDocument::graphqlx, "scalar S = 0").expect("a scalar's default");
+    drive_str(syntactic::type_system_document, "scalar S = 0").expect("a scalar's default");
   let scalar = sdl_scalar(&document);
   let default = scalar.default_value().expect("a default");
   assert_eq!(*default.span(), SimpleSpan::new(9, 12));
   assert_eq!(*scalar.span(), SimpleSpan::new(0, 12));
 
   let document = drive_str(
-    ast::TypeSystemDocument::graphqlx,
+    syntactic::type_system_document,
     "scalar D<T> @x where T: I = 0",
   )
   .expect("a default after a where clause");
@@ -584,7 +584,7 @@ fn four_definitions_write_a_default_at_their_end() {
   );
 
   let definition = |text: &'static str| {
-    let document = drive_str(ast::TypeSystemDocument::graphqlx, text).expect(text);
+    let document = drive_str(syntactic::type_system_document, text).expect(text);
     let ast::PackageItem::Definition(described) = &document.definitions()[0] else {
       panic!("{text}: the first item is a definition");
     };
@@ -630,7 +630,7 @@ fn four_definitions_write_a_default_at_their_end() {
 
   // What goes on with an expression after a default is refused at its operator, against the block.
   let span = assert_unexpected(
-    |inp| ast::TypeSystemDocument::graphqlx(inp).map(|_| ()),
+    |inp| syntactic::type_system_document(inp).map(|_| ()),
     "scalar S = 1 + 2",
     Expectation::ConstBlock,
     Some(SyntacticTokenKind::Plus),
@@ -642,8 +642,8 @@ fn four_definitions_write_a_default_at_their_end() {
 /// an extension.
 #[test]
 fn a_unions_members_are_types() {
-  let document = drive_str(ast::TypeSystemDocument::graphqlx, "union U = A | [B] | C!")
-    .expect("a union of types");
+  let document =
+    drive_str(syntactic::type_system_document, "union U = A | [B] | C!").expect("a union of types");
   let ast::PackageItem::Definition(described) = &document.definitions()[0] else {
     panic!("the first item is a definition");
   };
@@ -660,7 +660,7 @@ fn a_unions_members_are_types() {
   assert!(matches!(&members[1], ast::Type::List(_)));
   assert!(matches!(&members[2], ast::Type::Path(path) if path.required()));
   assert_eq!(*members[1].span(), SimpleSpan::new(14, 17));
-  drive_str(ast::TypeSystemDocument::graphqlx, "extend union U = [A]").expect("an extension");
+  drive_str(syntactic::type_system_document, "extend union U = [A]").expect("an extension");
 }
 
 /// An object's and an input object's default is derived from their fields, so an `=` after their
@@ -687,7 +687,7 @@ fn an_object_and_an_input_object_refuse_a_default() {
 #[test]
 fn a_constant_is_an_item() {
   let document = drive_str(
-    ast::TypeSystemDocument::graphqlx,
+    syntactic::type_system_document,
     "const KB: u32 = 1024\n\"d\" const HOME: Link = Url(\"x\")",
   )
   .expect("two constants");
@@ -727,7 +727,7 @@ fn a_constant_is_an_item() {
     .expect("a constant and a query");
   assert_eq!(document.definitions().len(), 2);
   let span = assert_unexpected(
-    |inp| ast::TypeSystemDocument::graphqlx(inp).map(|_| ()),
+    |inp| syntactic::type_system_document(inp).map(|_| ()),
     "const X: Shape = Circle { r: 1 }",
     Expectation::BlockAtItemEnd,
     Some(SyntacticTokenKind::LBrace),
@@ -751,26 +751,26 @@ fn a_constant_is_an_item() {
     "const X: T = U(1)",
     "const X: T = const { Circle { r: 1 } }",
   ] {
-    drive_str(ast::TypeSystemDocument::graphqlx, text).expect(text);
+    drive_str(syntactic::type_system_document, text).expect(text);
     drive_str(ast::Document::graphqlx, text).expect(text);
   }
 
   // A type parameter, a missing `=` and an expression after the value are each refused.
   let span = assert_unexpected(
-    |inp| ast::TypeSystemDocument::graphqlx(inp).map(|_| ()),
+    |inp| syntactic::type_system_document(inp).map(|_| ()),
     "const MAX<T>: T = 1",
     Expectation::ConstantColon,
     Some(SyntacticTokenKind::LAngle),
   );
   assert_eq!(span, SimpleSpan::new(9, 10));
   assert_unexpected(
-    |inp| ast::TypeSystemDocument::graphqlx(inp).map(|_| ()),
+    |inp| syntactic::type_system_document(inp).map(|_| ()),
     "const X: i32",
     Expectation::Equal,
     None,
   );
   let span = assert_unexpected(
-    |inp| ast::TypeSystemDocument::graphqlx(inp).map(|_| ()),
+    |inp| syntactic::type_system_document(inp).map(|_| ()),
     "const X: i32 = 1 + 2",
     Expectation::ConstBlock,
     Some(SyntacticTokenKind::Plus),
@@ -783,7 +783,7 @@ fn a_constant_is_an_item() {
 #[test]
 fn a_type_definition_is_an_alias_behind_an_equal() {
   let document = drive_str(
-    ast::TypeSystemDocument::graphqlx,
+    syntactic::type_system_document,
     "type Ids = [id!]\ntype Dict<K, V> = HashMap<K, V> where K: MapKey\ntype T implements I { a: Int }",
   )
   .expect("two aliases and an object");
@@ -834,7 +834,7 @@ fn a_typed_object_stands_at_no_items_end() {
     ("interface I { a: Int } = Impl { a: 1 }", (30, 31)),
   ] {
     let span = assert_unexpected(
-      |inp| ast::TypeSystemDocument::graphqlx(inp).map(|_| ()),
+      |inp| syntactic::type_system_document(inp).map(|_| ()),
       text,
       Expectation::BlockAtItemEnd,
       Some(SyntacticTokenKind::LBrace),
@@ -866,11 +866,11 @@ fn a_typed_object_stands_at_no_items_end() {
     "scalar S = [Circle { r: 1 }]",
     "scalar S = { a: Circle { r: 1 } }",
   ] {
-    drive_str(ast::TypeSystemDocument::graphqlx, text).expect(text);
+    drive_str(syntactic::type_system_document, text).expect(text);
     drive_str(ast::Document::graphqlx, text).expect(text);
   }
   let document =
-    drive_str(ast::TypeSystemDocument::graphqlx, "scalar S = Url(\"x\")").expect("a typed value");
+    drive_str(syntactic::type_system_document, "scalar S = Url(\"x\")").expect("a typed value");
   assert!(matches!(
     sdl_scalar(&document)
       .default_value()
@@ -1739,7 +1739,7 @@ fn inline_modules_hold_type_system_items_and_their_own_description() {
     assert!(items[3].is_extension());
   }
   accept_all!(
-    ast::TypeSystemDocument::graphqlx,
+    syntactic::type_system_document,
     "\"doc\" mod store { use a::b mod empty {} type T { f: Int } extend type T @d }",
     check_module
   );
@@ -1991,7 +1991,7 @@ fn a_scalar_ends_on_its_where_clause_and_the_next_entry_is_its_own() {
     assert!(definitions[1].is_use());
   }
   accept_all!(
-    ast::TypeSystemDocument::graphqlx,
+    syntactic::type_system_document,
     "scalar S<A> where A: Node\nuse ^::dep::X",
     check_regression
   );

@@ -48,9 +48,9 @@ fn drive_owned_bytes<'inp, Output>(
 
 macro_rules! accept_document {
   ($source:expr) => {{
-    drive_str(ast::TypeSystemDocument::graphqlx, $source)
+    drive_str(syntactic::type_system_document, $source)
       .expect(concat!("str accepts fixture: ", stringify!($source)));
-    drive_slice(ast::TypeSystemDocument::graphqlx, $source.as_bytes())
+    drive_slice(syntactic::type_system_document, $source.as_bytes())
       .expect(concat!("slice accepts fixture: ", stringify!($source)));
   }};
 }
@@ -106,7 +106,7 @@ fn type_system_document_accepts_graphqlx_sdl_and_use_fixtures() {
 #[test]
 fn type_system_document_preserves_use_items_generic_paths_and_descriptions() {
   let document = drive_str(
-    ast::TypeSystemDocument::graphqlx,
+    syntactic::type_system_document,
     "use \"./domain\"::{User as DomainUser}\n\"doc\" type Box<T> where T: Node { value: T }",
   )
   .expect("type-system document");
@@ -160,7 +160,7 @@ fn type_system_definitions_commit_where_and_delimiter_diagnostics() {
       if unexpected.expected() == &Expectation::LBrace && unexpected.found().is_none()
   ));
 
-  let error = drive_str(ast::TypeSystemDocument::graphqlx, "type User { id: ID")
+  let error = drive_str(syntactic::type_system_document, "type User { id: ID")
     .expect_err("unclosed fields definition")
     .into_iter()
     .next()
@@ -644,5 +644,47 @@ fn a_packages_root_reads_a_type_system_as_that_root_does() {
       }
       (types, package) => panic!("{text}: {types:?} and {package:?}"),
     }
+  }
+}
+
+/// `PackageDocument::graphqlx` and `PackageItem::graphqlx` read a whole package (operations,
+/// fragments, and modules holding them), while `type_system_document` and `type_system_item`
+/// refuse those same inputs.
+#[test]
+fn package_methods_read_executables_while_type_system_functions_refuse_them() {
+  for text in [
+    "query Q { f }",
+    "fragment F on T { f }",
+    "mod m { query Q { f } }",
+    "mod m { fragment F on T { f } }",
+  ] {
+    let doc = drive_str(ast::PackageDocument::graphqlx, text).expect(text);
+    assert_eq!(doc.definitions().len(), 1, "{text}");
+    assert!(
+      drive_slice(ast::PackageDocument::graphqlx, text.as_bytes()).is_ok(),
+      "{text}"
+    );
+    let item = drive_str(ast::PackageItem::graphqlx, text).expect(text);
+    assert_eq!(doc.definitions()[0], item, "{text}");
+    assert!(
+      drive_slice(ast::PackageItem::graphqlx, text.as_bytes()).is_ok(),
+      "{text}"
+    );
+    assert!(
+      drive_str(syntactic::type_system_document, text).is_err(),
+      "{text}"
+    );
+    assert!(
+      drive_slice(syntactic::type_system_document, text.as_bytes()).is_err(),
+      "{text}"
+    );
+    assert!(
+      drive_str(syntactic::definition::type_system_item, text).is_err(),
+      "{text}"
+    );
+    assert!(
+      drive_slice(syntactic::definition::type_system_item, text.as_bytes()).is_err(),
+      "{text}"
+    );
   }
 }
