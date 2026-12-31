@@ -113,9 +113,8 @@ impl<A: App> Connection<A> {
       if !self.tx.under_high_water() {
         break;
       }
-      if !self.say_error(&record.id, cut(code), true) {
-        break;
-      }
+      // One that is too large is left out alone: an operation behind it may be owed only its `complete`.
+      self.say_fallback(&record.id, cut(code), record.fallback_form(false), true);
     }
     self.close_drained();
   }

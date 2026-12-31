@@ -3,6 +3,8 @@
 //! Each result is one `next`, and `complete` follows the last one and nothing else. So a client can
 //! tell a stream that was cut from one that is finished.
 
+use std::vec::Vec;
+
 use ::fulmar::proto::h1;
 
 use crate::{
@@ -11,7 +13,7 @@ use crate::{
   fulmar::respond::{self, H1, Plan, RespondError},
   http::{
     Http,
-    encode::{RESPONSE_TOO_LARGE, RESPONSE_UNWRITABLE, Written, message},
+    encode::{RESPONSE_TOO_LARGE, RESPONSE_UNWRITABLE, Written, execution_message, message},
     op::Offer,
     status::{self, Head, Status},
   },
@@ -147,38 +149,43 @@ impl<A: App> Connection<A> {
         }
         self.end_stream(EndReason::Failed);
       }
-      Offer::Next(Written::TooLarge)
-      | Offer::Failed {
-        written: Written::TooLarge,
-        opened: false,
-      } => {
-        self.events.push_back(Event::LimitHit {
-          limit: LimitKind::ResponseBytes,
-        });
-        let fallback = message(RESPONSE_TOO_LARGE);
-        if fallback.len() <= self.scratch.max_bytes() {
-          self.finish_stream(Some(&fallback), EndReason::Failed);
-        } else {
-          self.end_stream(EndReason::Failed);
-        }
+      Offer::Next(written @ (Written::TooLarge | Written::Unwritable)) => {
+        self.stream_fallback(written, execution_message);
       }
-      Offer::Next(Written::Unwritable)
-      | Offer::Failed {
-        written: Written::Unwritable,
+      Offer::Failed {
+        written: written @ (Written::TooLarge | Written::Unwritable),
         opened: false,
       } => {
-        let fallback = message(RESPONSE_UNWRITABLE);
-        if fallback.len() <= self.scratch.max_bytes() {
-          self.finish_stream(Some(&fallback), EndReason::Failed);
-        } else {
-          self.events.push_back(Event::LimitHit {
-            limit: LimitKind::ResponseBytes,
-          });
-          self.end_stream(EndReason::Failed);
-        }
+        self.stream_fallback(written, message);
       }
     }
     self.scratch.put_back(result);
+  }
+
+  /// Sends a fallback event built by `build` when `written` could not be delivered, or closes the
+  /// stream if the fallback itself exceeds `response_bytes_max`.
+  fn stream_fallback(&mut self, written: Written, build: fn(&str) -> Vec<u8>) {
+    let text = match written {
+      Written::TooLarge => {
+        self.events.push_back(Event::LimitHit {
+          limit: LimitKind::ResponseBytes,
+        });
+        RESPONSE_TOO_LARGE
+      }
+      Written::Unwritable => RESPONSE_UNWRITABLE,
+      Written::Whole => return,
+    };
+    let fallback = build(text);
+    if fallback.len() <= self.scratch.max_bytes() {
+      self.finish_stream(Some(&fallback), EndReason::Failed);
+    } else {
+      if written == Written::Unwritable {
+        self.events.push_back(Event::LimitHit {
+          limit: LimitKind::ResponseBytes,
+        });
+      }
+      self.end_stream(EndReason::Failed);
+    }
   }
 
   /// Finishes the stream: `last` as one more event, if there is one, and `complete`. Its operation

@@ -10,7 +10,10 @@ use std::{
 
 use ::fulmar::proto::websocket::connection::Event as Frame;
 use bytes_1::Bytes;
-use morandi_proto::{json::Tape, session::OpId};
+use morandi_proto::{
+  json::Tape,
+  session::{OpId, OperationKind},
+};
 
 use crate::{
   App, Connection, EndReason, Instant, RequestHead, Ticket, TransportState,
@@ -366,6 +369,9 @@ pub(crate) struct SocketOp<A: App> {
   pub(super) id: Box<str>,
   /// Its client has completed it, and hears nothing more of it. The id may name another by now.
   pub(super) silent: bool,
+  /// A query or mutation whose own `next` result has already been queued, leaving only `complete`
+  /// owed.
+  pub(super) answered: bool,
   pub(super) stage: SocketStage<A>,
 }
 
@@ -374,6 +380,7 @@ impl<A: App> SocketOp<A> {
     Self {
       id,
       silent: false,
+      answered: false,
       stage,
     }
   }
@@ -383,6 +390,62 @@ impl<A: App> SocketOp<A> {
     match &self.stage {
       SocketStage::Running(run) => run.begun_mutation(),
       SocketStage::Ready { .. } => false,
+    }
+  }
+
+  /// Records that this operation's own `next` has been queued (for a query or mutation, whose sole
+  /// result is now delivered and only `complete` remains owed).
+  pub(super) fn mark_answered(&mut self) {
+    if matches!(
+      &self.stage,
+      SocketStage::Running(run)
+        if matches!(run.kind, OperationKind::Query | OperationKind::Mutation)
+    ) {
+      self.answered = true;
+    }
+  }
+
+  /// How a synthetic server error message is framed for this operation.
+  pub(super) const fn fallback_form(&self, replaces_result: bool) -> FallbackForm {
+    FallbackForm::of(&self.stage, self.answered, replaces_result)
+  }
+}
+
+/// How a synthetic server error message is framed for a WebSocket operation.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum FallbackForm {
+  /// Before execution began (not yet opened, or a subscription source that failed to open):
+  /// sends `error` (`GraphQLError[]`), without `data` or `complete`.
+  BeforeExecution,
+  /// A query or mutation whose execution has begun, or a subscription event whose result is
+  /// replaced on `Offer::Next`: sends `next` carrying `{"data":null,"errors":[{"message":…}]}`
+  /// followed by `complete`.
+  BegunExecution,
+  /// A subscription that has begun and ended without replacing an event (source failure after
+  /// opening, or a cut): sends `error` (`GraphQLError[]`), without `data` or `complete`.
+  BegunSubscription,
+  /// A query or mutation whose own `next` result was already queued: only `complete` is owed, and
+  /// no second `next` or `error` is sent.
+  Answered,
+}
+
+impl FallbackForm {
+  /// Decides how a synthetic server error message is framed from the operation's `stage`, whether
+  /// its sole `next` result was already queued (`answered`), and whether the message replaces an
+  /// executed result (`Offer::Next(TooLarge | Unwritable)`).
+  pub(super) const fn of<A: App>(
+    stage: &SocketStage<A>,
+    answered: bool,
+    replaces_result: bool,
+  ) -> Self {
+    match stage {
+      SocketStage::Ready { .. } => Self::BeforeExecution,
+      SocketStage::Running(run) => match run.kind {
+        OperationKind::Query | OperationKind::Mutation if answered => Self::Answered,
+        OperationKind::Query | OperationKind::Mutation => Self::BegunExecution,
+        OperationKind::Subscription if replaces_result => Self::BegunExecution,
+        OperationKind::Subscription => Self::BegunSubscription,
+      },
     }
   }
 }
@@ -640,7 +703,9 @@ impl<A: App> Socket<A> {
   }
 
   pub(crate) fn opened(&self, op: OpId) -> Option<Opened<'_>> {
-    let SocketOp { id, silent, stage } = self.ops.get(&op)?;
+    let SocketOp {
+      id, silent, stage, ..
+    } = self.ops.get(&op)?;
     match stage {
       SocketStage::Running(run) => Some(Opened {
         id: Some(id),

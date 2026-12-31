@@ -29,7 +29,7 @@ use crate::{
   ws::{
     close::Code,
     message::{self, ClientMessage},
-    socket::{SocketOp, SocketStage, State},
+    socket::{FallbackForm, SocketOp, SocketStage, State},
   },
 };
 
@@ -150,7 +150,7 @@ impl<A: App> Connection<A> {
           limit: LimitKind::Operations,
         });
         let text = "too many operations on this socket";
-        if !self.say_error(&id, text, true) {
+        if !self.say_fallback(&id, text, FallbackForm::BeforeExecution, true) {
           self.close(Code::INTERNAL, EndReason::Failed);
         }
         return;
@@ -325,22 +325,48 @@ impl<A: App> Connection<A> {
       write_request_error_result_with(out, errors, document, |_, json| json.null())
     });
     match message {
-      Message::Next(id) => self.say_last(id, written, true),
-      Message::Error(id) => self.say_last(id, written, false),
+      Message::Next(id) => self.say_last(id, written, true, FallbackForm::BeforeExecution),
+      Message::Error(id) => self.say_last(id, written, false, FallbackForm::BeforeExecution),
     }
   }
 
-  /// Queues an `error` message for `id` through `scratch` so `response_bytes_max` bounds its
-  /// payload. Returns `false` when the error payload itself exceeds the ceiling, raising
+  /// Queues a synthetic server error (or sole owed `complete`) for `id` according to `form`:
+  /// - `BegunExecution`: `next` (`{"data":null,"errors":[{"message":…}]}`) followed by `complete`;
+  /// - `BeforeExecution` / `BegunSubscription`: `error` (`GraphQLError[]`);
+  /// - `Answered`: `complete` alone, since the operation's own `next` was already queued.
+  ///
+  /// Non-`Answered` forms write through `scratch` so `response_bytes_max` bounds their payload,
+  /// returning `false` when the fallback itself exceeds the ceiling and raising
   /// [`LimitKind::ResponseBytes`] when `report_limit` is set.
-  pub(super) fn say_error(&mut self, id: &str, text: &str, report_limit: bool) -> bool {
-    let written = self.scratch.fill_in(Some(Message::Error(id)), |out| {
-      encode::write_message(out, text)
-    });
+  pub(super) fn say_fallback(
+    &mut self,
+    id: &str,
+    text: &str,
+    form: FallbackForm,
+    report_limit: bool,
+  ) -> bool {
+    let has_data = match form {
+      FallbackForm::Answered => {
+        self.say(&mut encode::complete(id), None);
+        return true;
+      }
+      FallbackForm::BegunExecution => true,
+      FallbackForm::BeforeExecution | FallbackForm::BegunSubscription => false,
+    };
+    let written = if has_data {
+      self.scratch.fill_in(Some(Message::Next(id)), |out| {
+        encode::write_execution_message(out, text)
+      })
+    } else {
+      self.scratch.fill_in(Some(Message::Error(id)), |out| {
+        encode::write_message(out, text)
+      })
+    };
     match written {
       Written::Whole => {
         let mut octets = self.scratch.take();
-        self.say(&mut octets, None);
+        let mut complete = has_data.then(|| encode::complete(id));
+        self.say(&mut octets, complete.as_deref_mut());
         self.scratch.put_back(octets);
         true
       }
@@ -357,11 +383,11 @@ impl<A: App> Connection<A> {
   }
 
   /// Says what the scratch holds as the last of the operation `id`, with a `complete` behind it
-  /// where it `completes`, or why it holds nothing whole.
-  fn say_last(&mut self, id: &str, written: Written, completes: bool) {
+  /// where it `completes`, or why it holds nothing whole using `form`.
+  fn say_last(&mut self, id: &str, written: Written, completes: bool, form: FallbackForm) {
     if let Some(text) = self.shortfall(written) {
       self.scratch.discard();
-      if !self.say_error(id, text, written != Written::TooLarge) {
+      if !self.say_fallback(id, text, form, written != Written::TooLarge) {
         self.close(Code::INTERNAL, EndReason::Failed);
       }
       return;
@@ -402,6 +428,13 @@ impl<A: App> Connection<A> {
       let mut text = self.scratch.take();
       self.say(&mut text, None);
       self.scratch.put_back(text);
+      if let Some(record) = self
+        .phase
+        .socket_mut()
+        .and_then(|socket| socket.ops.get_mut(&op))
+      {
+        record.mark_answered();
+      }
       return;
     }
     // Everything else is the last of it, and its id is free behind it.
@@ -428,10 +461,17 @@ impl<A: App> Connection<A> {
       Offer::Next(written) => {
         let had_opened = self.end_op(op, EndReason::Failed, DropReason::Closed);
         self.expects(had_opened);
-        self.say_last(id, written, false);
+        self.say_last(id, written, false, record.fallback_form(true));
       }
       Offer::Complete => self.say(&mut encode::complete(id), None),
-      Offer::Failed { written, opened } => self.say_last(id, written, !opened),
+      Offer::Failed { written, opened } => {
+        let form = if opened {
+          record.fallback_form(false)
+        } else {
+          FallbackForm::BeforeExecution
+        };
+        self.say_last(id, written, !opened, form);
+      }
     }
     if record.is_begun_mutation()
       && let Some(socket) = self.phase.socket_mut()

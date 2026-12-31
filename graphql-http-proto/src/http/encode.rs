@@ -131,12 +131,22 @@ pub(crate) const RESPONSE_TOO_LARGE: &str = "response too large";
 /// Said in the place of a result that has no JSON form.
 pub(crate) const RESPONSE_UNWRITABLE: &str = "response could not be written";
 
-/// `{"errors":[{"message":…}]}`: what this server itself has to say about a request, in the shape
-/// of any other request error.
+/// `{"errors":[{"message":…}]}`: what this server itself has to say about a request before
+/// execution, in the shape of any other request error.
 pub(crate) fn message(text: &str) -> Vec<u8> {
   let mut out = String::new();
   // A `String` refuses no write, and a text has a JSON form.
   let _ = write_message(&mut out, text);
+  out.into_bytes()
+}
+
+/// `{"data":null,"errors":[{"message":…}]}`: what this server writes in the place of a result
+/// that execution has already made, so a client does not take the absence of `data` to mean that
+/// nothing ran.
+pub(crate) fn execution_message(text: &str) -> Vec<u8> {
+  let mut out = String::new();
+  // A `String` refuses no write, and a text has a JSON form.
+  let _ = write_execution_message(&mut out, text);
   out.into_bytes()
 }
 
@@ -312,9 +322,26 @@ fn copy_string<W: fmt::Write>(out: &mut W, text: &str) {
   let _ = Json::new(out).string(text);
 }
 
+/// Writes `{"errors":[{"message":…}]}` for a refusal before execution.
 pub(crate) fn write_message<W: fmt::Write + ?Sized>(out: &mut W, text: &str) -> Result<(), Error> {
   let mut json = Json::new(out);
   let mut root = json.object()?;
+  let mut errors = root.key("errors")?.array()?;
+  let mut error = errors.element()?.object()?;
+  error.key("message")?.string(text)?;
+  error.end()?;
+  errors.end()?;
+  root.end()
+}
+
+/// Writes `{"data":null,"errors":[{"message":…}]}` in the place of a result that execution made.
+pub(crate) fn write_execution_message<W: fmt::Write + ?Sized>(
+  out: &mut W,
+  text: &str,
+) -> Result<(), Error> {
+  let mut json = Json::new(out);
+  let mut root = json.object()?;
+  root.key("data")?.null()?;
   let mut errors = root.key("errors")?.array()?;
   let mut error = errors.element()?.object()?;
   error.key("message")?.string(text)?;
