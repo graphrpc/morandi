@@ -890,7 +890,7 @@ fn a_path_no_line_carries_is_refused_before_any_line() {
     assert!(
       error
         .to_string()
-        .starts_with("the watched path \"schema/a\\xFFb.graphqlx\" is not UTF-8"),
+        .starts_with(&format!("the watched path {path:?} is not UTF-8")),
       "{error}"
     );
   }

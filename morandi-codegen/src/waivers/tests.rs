@@ -110,11 +110,9 @@ fn codes(analysis: &Analysis) -> Vec<Code> {
 }
 
 #[test]
-fn undefined_type_can_drop_a_bound_and_keep_no_occurrence_of_it() {
-  // Why `undefined-type` is denied: the where-predicate whose left side names nothing is dropped
-  // whole, so the scalar keeps no bound and the model no unresolved occurrence, and a walk of the
-  // model finds nothing refused. Once morandi keeps an occurrence for it, or reports it under a code
-  // of its own, this test fails, and the code may be classified again.
+fn undefined_type_on_a_bound_left_side_keeps_an_unresolved_occurrence() {
+  // A where-predicate whose left side names nothing keeps no `TypeBound`, and keeps an unresolved
+  // occurrence for its bounded type so a walk of the model still sees what was refused.
   let analysis = analyze(&[(
     "schema.graphqlx",
     "type Query { ok: Int }\nscalar Token<T> where Missing: MapKey\n",
@@ -124,8 +122,11 @@ fn undefined_type_can_drop_a_bound_and_keep_no_occurrence_of_it() {
   let token = model
     .lookup(Namespace::Type, "^::app::Token")
     .expect("`Token` is defined");
-  assert!(model.def(token).bounds().is_empty(), "the bound is kept");
-  assert_eq!(unresolved(&analysis), (0, 0));
+  assert!(
+    model.def(token).bounds().is_empty(),
+    "no valid bound is kept"
+  );
+  assert_eq!(unresolved(&analysis), (1, 0));
 }
 
 #[test]

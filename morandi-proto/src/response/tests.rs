@@ -508,35 +508,36 @@ fn the_root_is_the_empty_path() {
 // reads that: they truncate, and only `try_iter` refuses.
 
 /// A sink that allocates nothing, so that what a write costs is what the formatter cost.
-///
-/// [`Silent::low`] is how the native-stack axis is read: the lowest address the sink was reached
-/// at, against a local in the caller's frame, is how far down the formatter had gone by the time it
-/// produced a byte.
 struct Silent {
   bytes: usize,
-  low: usize,
 }
 
 impl Silent {
   const fn new() -> Self {
-    Self { bytes: 0, low: 0 }
-  }
-
-  /// How many bytes of frame the formatter had spent below `base` when it first wrote.
-  fn frame_below(&self, base: usize) -> usize {
-    base.saturating_sub(self.low)
+    Self { bytes: 0 }
   }
 }
 
 impl core::fmt::Write for Silent {
   fn write_str(&mut self, s: &str) -> core::fmt::Result {
-    let here = core::ptr::from_ref(&s) as usize;
-    if self.low == 0 || here < self.low {
-      self.low = here;
-    }
     self.bytes += s.len();
     Ok(())
   }
+}
+
+/// Runs `f` on a thread whose stack is `stack` bytes, so that spending more than that is fatal.
+///
+/// Surviving `N` levels on `S` bytes proves the formatter spent fewer than `S / N` bytes of native
+/// stack per level, whatever its frame layout, inlining, or build profile.
+fn on_a_small_stack<T: Send>(stack: usize, f: impl FnOnce() -> T + Send) -> T {
+  std::thread::scope(|scope| {
+    std::thread::Builder::new()
+      .stack_size(stack)
+      .spawn_scoped(scope, f)
+      .expect("a thread")
+      .join()
+      .expect("the formatter panicked on the small stack")
+  })
 }
 
 /// Runs the `levels`-deep chain and hands its finished response to `body`.
@@ -852,70 +853,52 @@ fn a_path_past_the_window_is_truncated_rather_than_answering_fmt_error() {
   );
 }
 
-/// The shallow reading of the response-tree formatter, and the deep one.
+/// Depth of the response formatted on [`FORMAT_STACK`].
 ///
-/// Four times apart rather than sixteen: what is being separated here is a constant from a term
-/// that grows by roughly a kilobyte a level, so four levels of separation is 26 KiB against a
-/// tolerance of 128 bytes — and the fixture stays cheap enough to interpret.
-const SHALLOW_TREE: usize = 8;
-const DEEP_TREE: usize = 32;
+/// Surviving 2 047 levels on 64 KiB proves the formatter spent fewer than 32 bytes of native stack
+/// per level. Recursive `Debug` on [`Node`](super::Node) spent 1 088 bytes per level (~2.2 MiB at
+/// this depth) and aborts on this stack.
+const DEEP_TREE: usize = 2_047;
 
-/// How much more frame the deeper reading may spend. A constant, because the claim is that the
-/// number does not move with the depth at all.
-const FRAME_SLACK: usize = 128;
+/// The small stack [`rendering_a_response_does_not_reach_the_native_stack`] formats on: 64 KiB.
+const FORMAT_STACK: usize = 64 * 1024;
 
 /// Rendering a response with `{:?}` does not put its depth on the native stack.
 ///
-/// # The second row the re-audit turned up, and it is not on the heap
-///
-/// [`Node`](super::Node)'s `Debug` used to descend into its children, which is one frame per level
-/// of a tree whose depth the client chooses: **1 088 bytes per level** measured on this host, and
-/// `{:?}` on a 4 000-deep response overflowed a test thread's stack and aborted the binary. It is
-/// the [`Path`] finding with the axis swapped — a public formatter, request-shaped input, off the
-/// serialiser's path and reached by anything that logs — which is why it is gated here beside it
-/// rather than reported and left.
-///
-/// Read as a difference of two addresses, because that is the only instrument that sees this: the
-/// allocation counter reads **0** for the recursive version and 0 for this one. That pairing is the
-/// whole reason both gates exist.
+/// [`Node`](super::Node)'s `Debug` used to descend into its children, spending roughly 1 088 bytes
+/// per level of a client-chosen tree and overflowing a test thread's stack at 4 000 levels.
+/// Witnessed by surviving [`DEEP_TREE`] levels on [`FORMAT_STACK`] while asserting zero allocator
+/// events: surviving rules out native recursion regardless of layout or build profile, and zero
+/// allocations rules out replacing recursion with a heap work stack.
+#[cfg_attr(
+  miri,
+  ignore = "A NATIVE-STACK WITNESS, AND AN INTERPRETER HAS NO NATIVE STACK. What is read below is \
+            that a 2 047-level response is formatted with `{:?}` on a 64 KiB thread, which an \
+            interpreter neither enforces nor overflows, so surviving it there proves nothing; and \
+            the fixture is executed and formatted at that depth. The formatter itself is \
+            interpreted on the shallow fixtures beside it. Declared in `ci/miri_scope.py`'s \
+            ignore table, which is what stops this from being a coverage cut nobody chose."
+)]
 #[test]
 fn rendering_a_response_does_not_reach_the_native_stack() {
   use core::fmt::Write as _;
 
-  let mut readings = Vec::new();
-  for levels in [SHALLOW_TREE, DEEP_TREE] {
-    let reading = with_response(levels, |response| {
-      let anchor = 0u8;
-      let base = core::ptr::from_ref(&anchor) as usize;
-
+  let (bytes, allocated) = with_response(DEEP_TREE, |response| {
+    on_a_small_stack(FORMAT_STACK, || {
       let mut sink = Silent::new();
       let before = allocations();
       write!(sink, "{response:?}").expect("a sink that cannot fail");
       let allocated = allocations() - before;
-
-      assert!(
-        sink.bytes > 0,
-        "the response rendered no bytes, so the frame reading is of nothing"
-      );
-      (sink.frame_below(base), allocated)
-    });
-    readings.push((levels, reading));
-  }
-
-  let (shallow_levels, (shallow_frame, shallow_allocs)) = readings[0];
-  let (deep_levels, (deep_frame, deep_allocs)) = readings[1];
+      (sink.bytes, allocated)
+    })
+  });
 
   assert!(
-    deep_frame <= shallow_frame + FRAME_SLACK,
-    "a {shallow_levels}-deep response rendered {shallow_frame} bytes below the caller's frame and \
-     a {deep_levels}-deep one rendered {deep_frame}; the formatter is descending"
+    bytes > 0,
+    "the response rendered no bytes, so surviving the small stack witnessed nothing"
   );
 
   // The other axis, in the same breath and for the reason the counters' header gives: a formatter
-  // that swapped the recursion for a work stack would pass the reading above and fail this one.
-  assert_eq!(
-    (shallow_allocs, deep_allocs),
-    (0, 0),
-    "rendering a response went to the allocator"
-  );
+  // that swapped the recursion for a work stack would survive the stack above and fail this one.
+  assert_eq!(allocated, 0, "rendering a response went to the allocator");
 }

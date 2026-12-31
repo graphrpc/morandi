@@ -18,40 +18,25 @@
 //! resolved, or what a draft §7.1.7 `extensions` map was handed, and every constructor it needs
 //! is public.
 //!
-//! # Neither reading here can abort the harness, and that is deliberate
+//! # The native-stack witness is survival on a small stack
 //!
-//! The deep fixture is **1 024** levels, which the *recursive* release survived with room to
-//! spare — about 180 KiB of the smallest stack this suite runs on. So a regression to recursing
-//! does not overflow anything: it moves the number the assertion reads, and the test goes red
-//! like any other. A fixture deep enough to abort would be a fixture that reports a regression by
-//! killing the run, which is the failure this file is about rather than a way to detect it.
+//! Subtracting two stack addresses can read zero under layout or optimisation changes
+//! (issue 191). Every deep release fixture therefore builds and drops [`DEEP`] = 16 384
+//! nested levels on a 256 KiB thread. Surviving proves the release spent fewer than 16 bytes of
+//! native stack per level, well below any recursive `Drop` glue (measured at 175 bytes per level
+//! unoptimised, ~2.8 MiB at this depth).
 //!
-//! `morandi/tests/json_writer.rs` holds the other half — three 20 000-deep fixtures released
-//! end-to-end through the executor and the writer — where the depth *is* past the boundary and a
-//! regression is loud rather than legible. Between them, both readings exist.
+//! # The allocator probe checks frees, leaks, and zero allocation on drop
 //!
-//! # The probe is the deallocator, because a release has no other callback
-//!
-//! There is nowhere to put an instrument inside a `Drop`: it takes no argument and returns
-//! nothing. But freeing a level's container is an allocator event, and the allocator sees the
-//! native stack it was called on. So the frame depth is read from the lowest address a `dealloc`
-//! is made from, against an anchor in this frame — the same difference-of-two-addresses shape as
-//! `morandi::json`'s writer probe, with the sink's callback replaced by the one call a release
-//! always makes.
-//!
-//! The same instrument answers the second question. A worklist that dropped a subtree on the
-//! floor would be worse than the abort it replaced, so every reading below also carries the
-//! outstanding-bytes balance across build **and** release, and asserts it returns to zero.
-//!
-//! And the third: a release asks for no memory, whatever the shape of the tree. It has nobody to tell
-//! that there is none, and a tree in a caller's arena is not to depend on the heap.
+//! A worklist that dropped a subtree on the floor would be worse than the abort it replaced, so
+//! every reading below also carries the deallocation count and outstanding-bytes balance across
+//! build **and** release, and asserts the balance returns to zero while release asks for no memory.
 
 #![cfg(all(feature = "graphql", feature = "materialized-numbers", feature = "std"))]
 
 use std::{
   alloc::{GlobalAlloc, Layout, System},
   cell::Cell,
-  ptr,
 };
 
 use morandi_parser::graphql::ast::{
@@ -69,8 +54,6 @@ thread_local! {
   /// Whether the probe is armed on this thread. Off for every other harness thread, so a
   /// concurrent test cannot move these readings.
   static PROBING: Cell<bool> = const { Cell::new(false) };
-  /// The lowest native-stack address a `dealloc` has been made from while armed.
-  static DEEPEST: Cell<usize> = const { Cell::new(usize::MAX) };
   /// Bytes requested minus bytes released, over the whole measurement.
   static LIVE: Cell<isize> = const { Cell::new(0) };
   /// How many `dealloc` calls the release made, so a fixture that is not the shape it claims is
@@ -80,7 +63,7 @@ thread_local! {
   static ASKED: Cell<usize> = const { Cell::new(0) };
 }
 
-/// A pass-through allocator that records where on the native stack a release is running.
+/// A pass-through allocator that tracks live bytes, frees, and allocation events during release.
 struct Probe;
 
 #[allow(unsafe_code)]
@@ -102,7 +85,7 @@ unsafe impl GlobalAlloc for Probe {
 
   unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
     charge(-(layout.size() as isize));
-    mark_frame();
+    count_free();
     unsafe { System.dealloc(ptr, layout) }
   }
 }
@@ -122,23 +105,18 @@ fn charge(delta: isize) {
   });
 }
 
-/// Records the caller's position on the native stack, from a local in this frame.
 #[inline]
-fn mark_frame() {
-  let here = 0u8;
-  let address = ptr::addr_of!(here) as usize;
+fn count_free() {
   let _ = PROBING.try_with(|probing| {
     if probing.get() {
       let _ = FREES.try_with(|frees| frees.set(frees.get().wrapping_add(1)));
-      let _ = DEEPEST.try_with(|deepest| deepest.set(deepest.get().min(address)));
     }
   });
 }
 
-/// One reading: the native stack the release descended through, the frees it made, how often it asked
-/// for memory, and whether the heap came back to where it started.
+/// One reading: the frees the release made, how often it asked for memory, and whether the heap
+/// came back to where it started.
 struct Reading {
-  stack: usize,
   frees: usize,
   asked: usize,
   live: isize,
@@ -149,12 +127,8 @@ struct Reading {
 /// The measurement spans the build as well, because [`Reading::live`] is the leak question and a
 /// release that forgot a subtree would balance only against what was allocated to make it.
 fn release<T>(build: impl FnOnce() -> T) -> Reading {
-  let anchor = 0u8;
-  let base = ptr::addr_of!(anchor) as usize;
-
   LIVE.with(|live| live.set(0));
   FREES.with(|frees| frees.set(0));
-  DEEPEST.with(|deepest| deepest.set(usize::MAX));
   PROBING.with(|probing| probing.set(true));
 
   let value = build();
@@ -163,77 +137,70 @@ fn release<T>(build: impl FnOnce() -> T) -> Reading {
 
   PROBING.with(|probing| probing.set(false));
   Reading {
-    stack: base.saturating_sub(DEEPEST.with(Cell::get)),
     frees: FREES.with(Cell::get),
     asked: ASKED.with(Cell::get),
     live: LIVE.with(Cell::get),
   }
 }
 
-/// The shallower of the two depths every reading is taken at.
-const SHALLOW: usize = 64;
+/// Runs `f` on a thread whose stack is `stack` bytes, so spending more than that is fatal.
+fn on_a_small_stack<T: Send>(stack: usize, f: impl FnOnce() -> T + Send) -> T {
+  #[cfg(miri)]
+  {
+    let _ = stack;
+    f()
+  }
+  #[cfg(not(miri))]
+  std::thread::scope(|scope| {
+    std::thread::Builder::new()
+      .stack_size(stack)
+      .spawn_scoped(scope, f)
+      .expect("a small-stack thread")
+      .join()
+      .expect("the release panicked on the small stack")
+  })
+}
 
-/// The deeper one, sixteen times further down. Past the recursive release's cost per level by a
-/// wide margin and nowhere near its boundary, which is what makes a regression legible instead of
-/// fatal — see the module header.
-const DEEP: usize = 1_024;
-
-/// What a difference of two depths may still contain: the constant part of the release's own
-/// frame, which cancels, plus whatever the platform puts between two calls at the same depth.
+/// Nesting depth released on [`RELEASE_STACK`].
 ///
-/// A release that recursed would put 175 bytes per level in it — about 168 KiB across these two
-/// depths, which is 164x this.
-const SLACK: usize = 1_024;
+/// Surviving 16 384 levels on 256 KiB proves the release spent fewer than 16 bytes of native stack
+/// per level, where recursive `Drop` glue spent 175 bytes per level unoptimised (~2.8 MiB).
+const DEEP: usize = if cfg!(miri) { 128 } else { 16_384 };
+
+/// The small stack every deep release fixture runs on: 256 KiB.
+const RELEASE_STACK: usize = 256 * 1024;
 
 /// A span, for fixtures that are pure containers and never hold a source slice.
 fn span() -> SimpleSpan {
   SimpleSpan::new(0, 0)
 }
 
-/// Asserts that a builder's release is flat in the depth and balances its allocations.
+/// Asserts that a builder's release survives [`DEEP`] levels on [`RELEASE_STACK`] without
+/// allocating or leaking.
 ///
 /// `build` takes a depth and returns a value nested that many levels.
-fn assert_release_is_flat<T>(what: &str, build: impl Fn(usize) -> T) {
-  let shallow = release(|| build(SHALLOW));
-  let deep = release(|| build(DEEP));
+fn assert_release_is_flat<T>(what: &str, build: impl FnOnce(usize) -> T + Send) {
+  let deep = on_a_small_stack(RELEASE_STACK, || release(|| build(DEEP)));
 
-  // The fixtures really are the depths they claim: one container freed per level, and the deep
-  // one has sixteen times as many of them.
+  // The fixture really is as deep as it claims: at least one container freed per level.
   assert!(
-    shallow.frees >= SHALLOW && deep.frees >= DEEP,
-    "{what}: {} and {} frees for {SHALLOW} and {DEEP} levels, so the fixture is not the shape \
-     this reading is about",
-    shallow.frees,
+    deep.frees >= DEEP,
+    "{what}: only {} frees for {DEEP} levels, so the fixture is not the shape this witness is \
+     about",
     deep.frees
   );
 
   assert_eq!(
-    (shallow.asked, deep.asked),
-    (0, 0),
+    deep.asked, 0,
     "{what}: a release has nobody to tell that there is no memory"
   );
 
   // Nothing was dropped on the floor. This is the half that a worklist gets wrong: an iterative
   // release that forgets a subtree is worse than the abort it replaced.
   assert_eq!(
-    shallow.live, 0,
-    "{what}: {} bytes outstanding after releasing a {SHALLOW}-deep value",
-    shallow.live
-  );
-  assert_eq!(
     deep.live, 0,
     "{what}: {} bytes outstanding after releasing a {DEEP}-deep value",
     deep.live
-  );
-
-  // And the reading this file exists for: sixteen times the nesting costs the same native stack.
-  let extra = deep.stack.saturating_sub(shallow.stack);
-  assert!(
-    extra < SLACK,
-    "{what}: {DEEP} levels used {extra} more bytes of native stack than {SHALLOW} did, which is \
-     past the {SLACK} a constant-frame release may drift by. A release that recursed would show \
-     roughly {}.",
-    175 * (DEEP - SHALLOW)
   );
 }
 

@@ -194,15 +194,13 @@ WORKFLOW = REPO_ROOT / ".github" / "workflows" / "miri.yml"
 #                                            itself on CI run 31318425279 and hit the six-hour job
 #                                            ceiling. Each file's header carries the measurement.
 #   morandi-proto/src/response/tests.rs      `a_deep_path_costs_its_depth_in_links_and_not_its_
-#                                            square`, a COST gate: it asserts slot traversals and
-#                                            allocator calls at depth 1 024, which is a claim about
-#                                            the shape of the work rather than about its soundness,
-#                                            and an interpreter answers the other question out of
-#                                            MIR the file's shallow legs already cover. Neither it
-#                                            nor its neighbour `execute::tests::a_flat_fragment_
-#                                            chain_is_linear` returned inside ten minutes under
-#                                            `cargo miri test`. The attribute's own `ignore = "..."`
-#                                            reason carries the argument.
+#                                            square` (COST gate at depth 1 024) and
+#                                            `rendering_a_response_does_not_reach_the_native_stack`
+#                                            (native-stack survival witness on a 64 KiB thread at
+#                                            depth 2 047, which an interpreter does not enforce).
+#                                            Neither is a question of undefined behaviour; the
+#                                            shallow legs cover the same code paths under Miri.
+#                                            Each attribute's `ignore = "..."` carries the argument.
 #   morandi-proto/src/execute/tests.rs       `a_colliding_set_of_document_variables_cannot_outrun_
 #                                            the_budget`, also a COST gate, and the one whose
 #                                            FIXTURE is what an interpreter cannot hold: its search
@@ -240,7 +238,7 @@ WORKFLOW = REPO_ROOT / ".github" / "workflows" / "miri.yml"
 MIRI_DECLARED_IGNORES = {
     "morandi/tests/syntactic_span_extent.rs": 2,
     "morandi/tests/syntactic_x_span_extent.rs": 2,
-    "morandi-proto/src/response/tests.rs": 1,
+    "morandi-proto/src/response/tests.rs": 2,
     "morandi-proto/src/execute/tests.rs": 21,
     "morandi-proto/src/request/error/tests.rs": 1,
     "morandi-proto/src/json/tests.rs": 6,

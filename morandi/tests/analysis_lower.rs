@@ -15,8 +15,8 @@ use morandi::{
     Analysis, ApplicationArgument, ApplicationId, Contribution, Cx, DefId, Description, Diagnostic,
     DirectiveLocation, IdRange, Layout, Limits, MemberId, MemberKind, Model, Namespace, Options,
     Origin, Package, PackageId, Packages, Path, PathRoot, Primitive, Resolution, Root,
-    RootOperation, SourceFile, SourceId, Sym, Tier, TyKind, TypeExprId, TypeExprKind, ValueId,
-    ValueKind, Visitor, analyze, visit,
+    RootOperation, Site, SourceFile, SourceId, Sym, Tier, TyKind, TypeExprId, TypeExprKind,
+    ValueId, ValueKind, Visitor, analyze, visit,
   },
   diagnostic::{Diagnose, Location},
   lexer::tokora::SimpleSpan,
@@ -1636,6 +1636,111 @@ fn a_bound_on_something_that_is_no_parameter_is_refused() {
   assert!(model.def(table).has_errors());
   let other = def(model, Namespace::Type, "^::app::Other");
   assert!(bounds(model, other).is_empty());
+}
+
+#[test]
+fn an_unresolved_bound_left_side_keeps_an_unresolved_occurrence() {
+  let text = "interface Ord @marker\n\
+              scalar Token<T> where Missing: Ord\n\
+              scalar Mixed<K> where Missing: Ord K: Ord\n\
+              scalar Args<T> where Missing<Int>: Ord\n";
+  let analysis = analyze_one(text);
+  let schema = schema_file(&analysis);
+  assert_eq!(
+    found(&analysis),
+    [
+      (
+        "morandi::schema::undefined-type",
+        at(schema, text, "Missing", 0),
+        None
+      ),
+      (
+        "morandi::schema::undefined-type",
+        at(schema, text, "Missing", 1),
+        None
+      ),
+      (
+        "morandi::schema::undefined-type",
+        at(schema, text, "Missing", 2),
+        None
+      ),
+    ]
+  );
+
+  let model = analysis.model();
+  let token = def(model, Namespace::Type, "^::app::Token");
+  let mixed = def(model, Namespace::Type, "^::app::Mixed");
+  let args = def(model, Namespace::Type, "^::app::Args");
+  assert!(bounds(model, token).is_empty());
+  assert_eq!(
+    bounds(model, mixed),
+    [(0, String::from("Ord=Ord"), at(schema, text, "K: Ord", 0))]
+  );
+  assert!(bounds(model, args).is_empty());
+
+  #[derive(Default)]
+  struct BoundWalk {
+    seen: Vec<(DefId, Option<Site>, bool, bool, Location)>,
+  }
+
+  impl Visitor for BoundWalk {
+    fn type_expr(&mut self, cx: &mut Cx<'_>, ty: TypeExprId) {
+      let model = cx.model();
+      let expr = model.type_expr(ty);
+      if let Some(owner) = cx.def() {
+        self.seen.push((
+          owner,
+          cx.site(),
+          matches!(expr.kind(), TypeExprKind::Unresolved),
+          matches!(model.ty(expr.ty()).kind(), TyKind::Unresolved),
+          expr.location(),
+        ));
+      }
+    }
+  }
+
+  let mut walked = BoundWalk::default();
+  let _ = visit(&analysis, Packages::Supplied, &mut walked);
+  assert_eq!(
+    walked.seen,
+    [
+      (
+        token,
+        Some(Site::Bound),
+        true,
+        true,
+        at(schema, text, "Missing", 0)
+      ),
+      (
+        mixed,
+        Some(Site::Bound),
+        false,
+        false,
+        at(schema, text, "Ord", 3)
+      ),
+      (
+        mixed,
+        Some(Site::Bound),
+        true,
+        true,
+        at(schema, text, "Missing", 1)
+      ),
+      (
+        args,
+        Some(Site::Bound),
+        true,
+        true,
+        at(schema, text, "Missing<Int>", 0)
+      ),
+      (
+        args,
+        Some(Site::Bound),
+        false,
+        false,
+        at(schema, text, "Int", 0)
+      ),
+    ]
+  );
 }
 
 #[test]

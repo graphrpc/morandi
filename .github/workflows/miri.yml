@@ -151,7 +151,7 @@ name: Miri
 # No cell in this file builds any of the 64 integration targets in `morandi/tests/`, on any target,
 # under either aliasing model: a cell selects one member of `ci/miri_scope.py`'s `MIRI_PACKAGES`,
 # and the umbrella `morandi` is not one. Of the members' own nine targets the cells build three,
-# and 40 of the tests inside the targets and libraries the guard declares are skipped — 36 in
+# and 41 of the tests inside the targets and libraries the guard declares are skipped — 37 in
 # what the cells build, and 4 in `morandi/tests/`, which `--selftest` alone holds to the table. All
 # of it is derived and all of it is printed by `ci/miri_scope.py`: per cell at its end, and for
 # `morandi/tests/`, the fixture `--selftest` partitions, before every cell starts:
@@ -163,13 +163,14 @@ name: Miri
 #       the reproduction and the upstream references; #73 and #77 carry the decision. The other
 #       20 are not rowan-gated, and what keeps them out is that no cell selects `morandi`:
 #       issue 228 owns that.
-#    6  of the members' own targets, excluded by their cell's partition: `morandi-parser`'s two
+#    7  of the members' own targets, excluded by their cell's partition: `morandi-parser`'s two
 #       rowan-gated `deep_projection` targets, its two behind `materialized-numbers`, which it
 #       does not default to, and `enum_attribute_parity`, a source census that excludes itself
-#       with `not(miri)`; and `morandi-compiler`'s `introspection_allocation`, behind `introspection`.
-#       Excluded / compiled per cell: morandi-lexer 0/0, morandi-parser 5/1, morandi-compiler 1/0,
+#       with `not(miri)`; and `morandi-compiler`'s `introspection_allocation` (behind
+#       `introspection`) and `schema_error_allocation` (`not(miri)`).
+#       Excluded / compiled per cell: morandi-lexer 0/0, morandi-parser 5/1, morandi-compiler 2/0,
 #       morandi-proto 0/2.
-#   40  individual tests, not targets, and not all of them in `morandi/tests/`:
+#   41  individual tests, not targets, and not all of them in `morandi/tests/`:
 #
 #       * the two corpus sweeps in each of `tests/syntactic_span_extent.rs` and
 #         `tests/syntactic_x_span_extent.rs`. These are why this workflow had never produced a
@@ -177,9 +178,11 @@ name: Miri
 #         spent 5h40m inside itself on CI run 31318425279 and hit the six-hour job ceiling without
 #         returning. The four witnesses in each file still run here.
 #       * `morandi-proto`'s `response::tests::a_deep_path_costs_its_depth_in_links_and_not_its_
-#         square`, a LIB unit test and a COST gate: it asserts slot traversals and allocator calls
-#         at depth 1 024, which is a claim about the shape of the work, and an interpreter answers
-#         a different question out of MIR that the same file's shallow legs already cover.
+#         square` (a COST gate at depth 1 024) and
+#         `response::tests::rendering_a_response_does_not_reach_the_native_stack` (a native-stack
+#         survival witness on a 64 KiB thread at depth 2 047, which an interpreter neither enforces
+#         nor overflows). Both are LIB unit tests covered behaviourally by the shallow legs beside
+#         them.
 #       * `morandi-proto`'s `execute::tests::a_colliding_set_of_document_variables_cannot_outrun_
 #         the_budget`, another LIB unit test and another COST gate — and the one whose FIXTURE is
 #         what an interpreter cannot hold rather than whose assertion is slow. Finding 512 names

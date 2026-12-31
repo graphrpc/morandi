@@ -16,22 +16,15 @@
 //! with `SIGABRT` — 4 080 bytes of frame per green level. 254 and 255 parse clean and 256 is
 //! refused, so the window was two bracket counts wide. issue 201.
 //!
-//! # Why the reading is a stack address and not a thread that is too small
+//! # The witness is survival on a small stack
 //!
-//! The property is *the projection returns at `HARD_MAX` on a small stack*, and a test that spawns
-//! a small thread to check it reports a regression by **aborting the harness**: a stack overflow is
-//! `SIGABRT`, which no `#[should_panic]` sees and which takes every other test in the binary with
-//! it. That is the failure this file is about rather than a way to detect it.
-//!
-//! So the depth is read the way `deep_value_release.rs` reads a release's: the projection
-//! allocates — every list, object and selection set it builds is a `Vec` — and the allocator sees
-//! the native stack it was called on. The reading is the difference between the lowest address an
-//! allocation was made from and an anchor in this frame, taken at two depths. A walk that recursed
-//! puts one frame per level in that difference; a walk that does not puts nothing.
-//!
-//! Both fixtures are also chosen so a regression is **legible rather than fatal**: the deeper one
-//! is 64 brackets, which a recursive projection descends in about 530 KiB — a quarter of the
-//! smallest stack this suite runs on. The assertion goes red; the harness lives.
+//! Subtracting two stack addresses can read zero under layout or optimisation changes
+//! (issue 191). Each fixture is therefore parsed on a roomy thread and projected on a
+//! 256 KiB thread at [`DEEP`] = 240 brackets (under the lexer's `HARD_MAX` of 256, producing over
+//! 240 green levels). Surviving proves the projection spent fewer than 1 092 bytes of native stack
+//! per bracket, well below any recursive descent (measured at 4 080 bytes per green level
+//! unoptimised, ~979 KiB–1.96 MiB at this depth). An allocation counter confirms the projection
+//! actually walked and built the tree.
 //!
 //! # One fixture per cycle, and one per carrier a cycle passes through
 //!
@@ -49,7 +42,6 @@
 use std::{
   alloc::{GlobalAlloc, Layout, System},
   cell::Cell,
-  ptr,
 };
 
 use morandi_parser::{
@@ -64,35 +56,32 @@ thread_local! {
   /// Whether the probe is armed on this thread. Off for every other harness thread, so a
   /// concurrent test cannot move these readings.
   static PROBING: Cell<bool> = const { Cell::new(false) };
-  /// The lowest native-stack address an allocation has been made from while armed.
-  static DEEPEST: Cell<usize> = const { Cell::new(usize::MAX) };
   /// How many allocations the projection made, so a fixture that allocates nothing is caught
   /// rather than measured as flat.
   static ALLOCS: Cell<usize> = const { Cell::new(0) };
 }
 
-/// A pass-through allocator that records where on the native stack a request is coming from.
+/// A pass-through allocator that counts allocations while the projection is running.
 struct Probe;
 
 #[allow(unsafe_code)]
 unsafe impl GlobalAlloc for Probe {
   unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-    mark_frame();
+    count_alloc();
     unsafe { System.alloc(layout) }
   }
 
   unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-    mark_frame();
+    count_alloc();
     unsafe { System.alloc_zeroed(layout) }
   }
 
   unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-    mark_frame();
+    count_alloc();
     unsafe { System.realloc(ptr, layout, new_size) }
   }
 
   unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-    mark_frame();
     unsafe { System.dealloc(ptr, layout) }
   }
 }
@@ -100,85 +89,84 @@ unsafe impl GlobalAlloc for Probe {
 #[global_allocator]
 static ALLOCATOR: Probe = Probe;
 
-/// Records the caller's position on the native stack, from a local in this frame.
 #[inline]
-fn mark_frame() {
-  let here = 0u8;
-  let address = ptr::addr_of!(here) as usize;
+fn count_alloc() {
   let _ = PROBING.try_with(|probing| {
     if probing.get() {
       let _ = ALLOCS.try_with(|allocs| allocs.set(allocs.get().wrapping_add(1)));
-      let _ = DEEPEST.try_with(|deepest| deepest.set(deepest.get().min(address)));
     }
   });
 }
 
-/// One reading: the native stack the projection descended through, and the allocations it made.
-struct Reading {
-  stack: usize,
-  allocs: usize,
+/// Runs `f` on a thread with generous stack room so the lossless parser can build and drop deep
+/// green trees without hitting libtest's default thread stack limit.
+fn with_room<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+  std::thread::Builder::new()
+    .stack_size(64 * 1024 * 1024)
+    .spawn(f)
+    .expect("a parser thread")
+    .join()
+    .expect("the parser thread panicked")
 }
 
-/// Projects `parse` against `source` with the probe armed, and reports what the walk cost.
-///
-/// The parse is built by the caller and the AST is released after the probe is disarmed, so the
-/// reading is the projection's own and nothing else's.
-fn project(parse: &Parse, source: &str, executable: bool) -> Reading {
-  let anchor = 0u8;
-  let base = ptr::addr_of!(anchor) as usize;
-
-  ALLOCS.with(|allocs| allocs.set(0));
-  DEEPEST.with(|deepest| deepest.set(usize::MAX));
-  PROBING.with(|probing| probing.set(true));
-
-  let projected = if executable {
-    project_executable_document(parse, source).map(|ast| ast.definitions().len())
-  } else {
-    project_type_system_document(parse, source).map(|ast| ast.definitions().len())
-  };
-
-  PROBING.with(|probing| probing.set(false));
-
-  assert_eq!(
-    projected.as_ref().map_err(ToString::to_string),
-    Ok(&1),
-    "the fixture did not project to one definition, so the reading is not of a whole walk"
-  );
-
-  Reading {
-    stack: base.saturating_sub(DEEPEST.with(Cell::get)),
-    allocs: ALLOCS.with(Cell::get),
-  }
+/// Runs `f` on a thread whose stack is `stack` bytes, so spending more than that is fatal.
+fn on_a_small_stack<T: Send>(stack: usize, f: impl FnOnce() -> T + Send) -> T {
+  std::thread::scope(|scope| {
+    std::thread::Builder::new()
+      .stack_size(stack)
+      .spawn_scoped(scope, f)
+      .expect("a small-stack thread")
+      .join()
+      .expect("the projection panicked on the small stack")
+  })
 }
 
-/// The shallower of the two depths every reading is taken at.
-const SHALLOW: usize = 8;
-
-/// The deeper one, eight times further down.
+/// Nesting depth projected on [`PROJECTION_STACK`].
 ///
-/// A recursive projection descends this in about 530 KiB, which is a quarter of the smallest stack
-/// this suite runs on — past the per-level cost by a wide margin and nowhere near the boundary,
-/// which is what makes a regression legible instead of fatal. See the module header.
-const DEEP: usize = 64;
+/// Stays below `morandi_lexer::limits::HARD_MAX` (256) including every fixture's outer brackets,
+/// while surviving 240 brackets on 256 KiB proves the walk spent fewer than 1 092 bytes per
+/// bracket (and fewer than 546 bytes per green level for object fixtures), where recursive
+/// projection spent 4 080 bytes per green level unoptimised (~979 KiB–1.96 MiB).
+const DEEP: usize = 240;
 
-/// What a difference of two depths may still contain: the constant part of the walk's own frames,
-/// which cancels, plus whatever the platform puts between two calls at the same depth.
-///
-/// A projection that recursed would put 4 080 bytes per green level in it — over 450 KiB across
-/// these two depths for the object-value fixture, which is 55x this.
-const SLACK: usize = 8 * 1024;
+/// The small stack every projection fixture runs on: 256 KiB.
+const PROJECTION_STACK: usize = 256 * 1024;
 
-/// A projection that recursed would spend this per green level, measured at `fcd7f5e` on
-/// `aarch64-apple-darwin`, unoptimised. Reported in the failure message so a red reading can be
-/// read against the defect rather than against a bare number.
-const RECURSIVE_BYTES_PER_LEVEL: usize = 4_080;
+/// Projects `parse` against `source` on [`PROJECTION_STACK`] and returns how many allocations it
+/// made.
+fn project_on_small_stack(parse: &Parse, source: &str, executable: bool) -> usize {
+  on_a_small_stack(PROJECTION_STACK, || {
+    ALLOCS.with(|allocs| allocs.set(0));
+    PROBING.with(|probing| probing.set(true));
 
-/// Asserts that a fixture's projection is flat in its nesting depth.
+    let projected = if executable {
+      project_executable_document(parse, source).map(|ast| ast.definitions().len())
+    } else {
+      project_type_system_document(parse, source).map(|ast| ast.definitions().len())
+    };
+
+    PROBING.with(|probing| probing.set(false));
+
+    assert_eq!(
+      projected.as_ref().map_err(ToString::to_string),
+      Ok(&1),
+      "the fixture did not project to one definition, so the survival is not of a whole walk"
+    );
+
+    ALLOCS.with(Cell::get)
+  })
+}
+
+/// Asserts that a fixture's projection survives [`DEEP`] brackets on [`PROJECTION_STACK`].
 ///
 /// `build` takes a bracket count and returns the source to project; `executable` picks the root.
-fn assert_projection_is_flat(what: &str, executable: bool, build: impl Fn(usize) -> String) {
-  let read = |brackets: usize| {
-    let source = build(brackets);
+fn assert_projection_is_flat(
+  what: &'static str,
+  executable: bool,
+  build: impl FnOnce(usize) -> String + Send + 'static,
+) {
+  let (levels, allocs) = with_room(move || {
+    let source = build(DEEP);
     let parse = if executable {
       parse_executable_document_with_limits(&source, LosslessLimits::unlimited())
     } else {
@@ -186,38 +174,23 @@ fn assert_projection_is_flat(what: &str, executable: bool, build: impl Fn(usize)
     };
     assert!(
       !parse.has_errors(),
-      "{what}: the lossless parser rejects the {brackets}-bracket fixture, so it is not the shape \
-       this reading is about"
+      "{what}: the lossless parser rejects the {DEEP}-bracket fixture, so it is not the shape \
+       this witness is about"
     );
     let levels = green_depth(parse.green());
-    (levels, project(&parse, &source, executable))
-  };
+    let allocs = project_on_small_stack(&parse, &source, executable);
+    (levels, allocs)
+  });
 
-  let (shallow_levels, shallow) = read(SHALLOW);
-  let (deep_levels, deep) = read(DEEP);
-
-  // The fixtures really are the depths they claim, and the walk really did allocate — a reading
-  // taken over a walk that allocated nothing would be flat for the wrong reason.
+  // The fixture really nested with its bracket count, and the walk really allocated.
   assert!(
-    deep_levels > shallow_levels + 32,
-    "{what}: {shallow_levels} and {deep_levels} green levels for {SHALLOW} and {DEEP} brackets, \
-     so the fixture does not nest with its bracket count"
+    levels >= DEEP,
+    "{what}: only {levels} green levels for {DEEP} brackets, so the fixture does not nest with \
+     its bracket count"
   );
   assert!(
-    shallow.allocs > 0 && deep.allocs > 0,
-    "{what}: the projection allocated {} and {} times, so the probe saw no walk at all",
-    shallow.allocs,
-    deep.allocs
-  );
-
-  // And the reading this file exists for: eight times the nesting costs the same native stack.
-  let extra = deep.stack.saturating_sub(shallow.stack);
-  assert!(
-    extra < SLACK,
-    "{what}: {DEEP} brackets ({deep_levels} green levels) used {extra} more bytes of native stack \
-     than {SHALLOW} did ({shallow_levels} levels), which is past the {SLACK} a constant-frame walk \
-     may drift by. A projection that recursed would show roughly {}. issue 201.",
-    RECURSIVE_BYTES_PER_LEVEL * (deep_levels - shallow_levels)
+    allocs > 0,
+    "{what}: the projection allocated {allocs} times, so the probe saw no walk at all"
   );
 }
 
