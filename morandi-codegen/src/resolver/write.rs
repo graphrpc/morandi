@@ -634,7 +634,7 @@ fn object(
             "the item of `{served}` has no field for `{}`, and nothing answers it",
             field.name()
           ),
-          "write `@resolve` on it, or let the generator keep it",
+          "write `@async`, `@sync`, or `@blocking` on it, or let the generator keep it",
         ));
       }
       continue;
@@ -653,7 +653,8 @@ fn object(
     }
   }
 
-  let kind = kind(all.calls);
+  let calls = all.effective_calls();
+  let kind = kind(calls);
   let (bound, trait_) = if methods.is_empty() {
     (quote!(::morandi_resolver::Resolver), None)
   } else {
@@ -662,7 +663,7 @@ fn object(
       Some(written(cx, def, &trait_, name, &methods)),
     )
   };
-  let shared = shared(all.calls);
+  let shared = shared(calls);
   let context = has_context_alias(all, cx, def).then(|| context(name));
   let object = unnamed(quote!(::morandi_resolver::object!(self::#name = #served);));
   let docs = doc(&[String::from("Its answers, for the table.")]);
@@ -717,17 +718,10 @@ fn method(
   is_root: bool,
 ) -> Option<Method> {
   let id = field.id();
-  let way = match (*all.ways.get(&id)?, all.calls) {
+  let calls = all.effective_calls();
+  let way = match (all.ways.get(&id)?.way, calls) {
     (Way::Later, Calls::Blocking) => Way::Blocks,
-    (Way::Blocks, Calls::Local) => {
-      cx.report(report(
-        DiagnosticKind::ResolveMisuse,
-        field.location(),
-        "`@resolve(blocking: true)` stands in a program whose calls stay on one thread, and would stop it",
-        "write an `async` resolver that gives a pool what it can send, or `with_calls(Calls::Blocking)`",
-      ));
-      return None;
-    }
+    (Way::Blocks, Calls::Local) => return None,
     (way, _) => way,
   };
   let (method, rt) = (cx.left_out_name(id)?.clone(), cx.left_out_type(id)?);
@@ -748,7 +742,7 @@ fn method(
   let taken: Vec<_> = parent.into_iter().chain(taken).collect();
   let result = quote!(::core::result::Result<#result, Self::Error>);
   let head = quote!(fn #method(&self, #(#taken,)* cx: #lends<'_, Self>));
-  let signature = match (way, all.calls) {
+  let signature = match (way, calls) {
     (Way::Later, Calls::Shared) => {
       quote!(#head -> impl ::core::future::Future<Output = #result> + ::core::marker::Send;)
     }
@@ -800,9 +794,16 @@ fn method(
         ::morandi_resolver::pin(#call(__morandi_resolver, #given __morandi_cx.wanting()))
       })
     },
+    (Way::Now, true) => quote! {
+      ::morandi_resolver::now(
+        |__morandi_resolver: &__MorandiR, _: &::morandi_resolver::Root, #takes, __morandi_cx| {
+          #call(__morandi_resolver, #given __morandi_cx.wanting())
+        },
+      )
+    },
     // A blocking root runs once per parent on its level: once for an operation's root, and once
     // per parent when a root type is reached through a field.
-    (_, true) => quote! {
+    (Way::Blocks, true) => quote! {
       ::morandi_resolver::blocking(
         |__morandi_resolver: &__MorandiR,
          __morandi_parents: ::morandi_resolver::Level<'_, ::morandi_resolver::Root>,
@@ -1021,7 +1022,8 @@ pub(super) fn root_items(all: &Resolvers, cx: &mut PluginCx<'_, '_>) -> Items {
   let Some(at) = at else {
     return out;
   };
-  let (kind, shared) = (kind(all.calls), shared(all.calls));
+  let calls = all.effective_calls();
+  let (kind, shared) = (kind(calls), shared(calls));
   let docs = doc(&[
     String::from(
       "The answers of each object of the schema, by the traits that the resolver implements. More by hand can",

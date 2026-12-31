@@ -18,18 +18,24 @@
 //!
 //! # Who answers a field
 //!
-//! | The field | Its answer |
-//! |---|---|
-//! | of a root | a method: a root has no value |
-//! | with arguments | a method, which is given all the parents of a level |
-//! | with `@resolve` | the same; with `now: true` a plain one that is given one parent |
-//! | any other | is read off the struct |
+//! Two separate questions decide a field:
 //!
-//! `@resolve(blocking: true)` is a plain method that may block its thread. A blocking root is called
-//! once for each parent on its level, so a root reached from a field (such as `type Payload { query: Query }`)
-//! runs once per parent there, while the operation's root has one parent. In the form of
-//! [`BaseForm::Package`] the directive is `^::resolver::resolve`. [`graphql`] uses the other form, in
-//! which it is `@resolve`.
+//! 1. **Has the field a method?** A root's field; a field with arguments; a field with `@async`,
+//!    `@sync`, or `@blocking` on itself, or on the field of the same name of an interface that its
+//!    object implements. Every other field is read off the struct. A mark on a type or on the
+//!    schema makes no method.
+//! 2. **Which form has a method that is there?** The nearest mark: own field, own type, the
+//!    interface's field, the interface, the schema; without any, `@async` (or a plain blocking
+//!    function under [`Calls::Blocking`]).
+//!
+//! `@async` answers a whole level by a future; `@sync` answers for each object by a plain
+//! function; `@blocking` answers a whole level by a plain function that may block its thread. A
+//! root reached from a field (such as `type Payload { query: Query }`) has one object per parent
+//! there, while the operation's root has one object. `extend schema @local` selects
+//! [`Calls::Local`] from the schema. In the form of [`BaseForm::Package`] the directives live in
+//! `^::resolver` (`^::resolver::async`, `^::resolver::sync`, `^::resolver::blocking`,
+//! `^::resolver::local`). [`graphql`] uses the other form, in which they are `@async`, `@sync`,
+//! `@blocking`, and `@local`.
 //!
 //! # A build of one's own
 //!
@@ -59,8 +65,8 @@ use std::{
 };
 
 use morandi_compiler::graphqlx::{
-  Analysis, Def, DefId, DefKind, Diagnostic, Layout, Limits, Lowering, MemberId, Model, Options,
-  Resolution, Root, RootOperation, Stands, Tier, TyKind, ValueKind,
+  Analysis, ApplicationId, Def, DefId, DefKind, Diagnostic, Layout, Limits, Lowering, MemberId,
+  Model, Options, Resolution, Root, RootOperation, Stands, Tier, TyKind,
 };
 use tokora::diagnostic::Location;
 
@@ -72,7 +78,8 @@ use crate::{
 
 mod write;
 
-/// The words that a schema may write, which [`Resolvers`] reads: `@resolve`.
+/// The words that a schema may write, which [`Resolvers`] reads: `@async`, `@sync`, `@blocking`,
+/// and `@local`.
 ///
 /// Add them with [`Schema::with_downstreams`](build::Schema::with_downstreams). Their package is
 /// `resolver`.
@@ -82,19 +89,34 @@ pub fn words(options: &CodegenOptions) -> Downstream {
 }
 
 const WORDS: &str = r#""""
-A resolver answers this field, though it has no argument.
+Answers this field, or the resolved fields under this place, with a future for a whole level.
 """
-directive @resolve(
-  """
-  A plain function answers it, for one parent at a time.
-  """
-  now: Boolean! = false
-  """
-  A plain function answers it, which may block its thread.
-  """
-  blocking: Boolean! = false
-) on FIELD_DEFINITION
+directive @async on SCHEMA | OBJECT | INTERFACE | FIELD_DEFINITION
+
+"""
+Answers this field, or the resolved fields under this place, with a plain function at once.
+"""
+directive @sync on SCHEMA | OBJECT | INTERFACE | FIELD_DEFINITION
+
+"""
+Answers this field, or the resolved fields under this place, with a plain function that may block its thread.
+"""
+directive @blocking on SCHEMA | OBJECT | INTERFACE | FIELD_DEFINITION
+
+"""
+Calls stay on one thread, as `Calls::Local` does.
+"""
+directive @local on SCHEMA
 "#;
+
+/// The four directive definitions in the `resolver` downstream package.
+#[derive(Clone, Copy, Debug)]
+struct Words {
+  async_: DefId,
+  sync_: DefId,
+  blocking: DefId,
+  local: DefId,
+}
 
 /// The form of the methods, by the program that calls them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -112,22 +134,49 @@ pub enum Calls {
 /// How a field that is left out of its object's struct is answered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Way {
-  /// By a future, for a whole level.
+  /// `@async`: by a future, for a whole level.
   Later,
-  /// By a plain function, for one parent.
+  /// `@sync`: by a plain function, for each object.
   Now,
-  /// By a plain function that may block, for a whole level.
+  /// `@blocking`: by a plain function that may block, for a whole level.
   Blocks,
+}
+
+impl Way {
+  const fn word(self) -> &'static str {
+    match self {
+      Self::Later => "@async",
+      Self::Now => "@sync",
+      Self::Blocks => "@blocking",
+    }
+  }
+}
+
+/// One written handler mark (`@async`, `@sync`, or `@blocking`) and its source location.
+#[derive(Clone, Copy, Debug)]
+struct Mark {
+  way: Way,
+  at: Location,
+}
+
+/// The resolved form of one method, and the written word that chose it (`None` when default).
+#[derive(Clone, Debug)]
+struct Decided {
+  way: Way,
+  by: Option<(Location, String)>,
 }
 
 /// What answers each field of one schema, and the plugin that writes the traits.
 #[derive(Debug)]
 pub struct Resolvers {
-  calls: Calls,
+  /// Explicit call form set via [`with_calls`](Self::with_calls), if any.
+  calls: Option<Calls>,
+  /// Location of `@local` on `schema` / `extend schema`, if written.
+  schema_local: Option<Location>,
   roots: BTreeSet<DefId>,
   events: Option<DefId>,
-  /// The fields that a method answers.
-  ways: BTreeMap<MemberId, Way>,
+  /// The fields that a method answers, and their resolved form.
+  ways: BTreeMap<MemberId, Decided>,
   /// The definitions that the served schema has.
   reached: BTreeSet<DefId>,
   sdl: String,
@@ -145,7 +194,8 @@ impl Resolvers {
   ) -> Self {
     let model = analysis.model();
     let mut all = Self {
-      calls: Calls::Shared,
+      calls: None,
+      schema_local: None,
       roots: BTreeSet::new(),
       events: None,
       ways: BTreeMap::new(),
@@ -172,19 +222,31 @@ impl Resolvers {
       }
     }
     all.lower(analysis);
-    let word = match schema.downstream_source(analysis, words) {
+    let found_words = match schema.downstream_source(analysis, words) {
       Some(source) => {
-        let found = model.defs().into_iter().find(|&id| {
-          let def = model.def(id);
-          def.kind() == DefKind::Directive
-            && def.name() == "resolve"
-            && def.location().source() == source.get()
-        });
+        let find = |name: &str| {
+          model.defs().into_iter().find(|&id| {
+            let def = model.def(id);
+            def.kind() == DefKind::Directive
+              && def.name() == name
+              && def.location().source() == source.get()
+          })
+        };
+        let found = match (find("async"), find("sync"), find("blocking"), find("local")) {
+          (Some(async_), Some(sync_), Some(blocking), Some(local)) => Some(Words {
+            async_,
+            sync_,
+            blocking,
+            local,
+          }),
+          _ => None,
+        };
         if found.is_none() {
           all.reports.push(report(
             DiagnosticKind::ModelError,
             crate::tree::package_source(model, model.root_package()),
-            "the downstream passed to `Resolvers::new` does not define `@resolve`",
+            "the downstream passed to `Resolvers::new` does not define the resolver words \
+             (`@async`, `@sync`, `@blocking`, `@local`)",
             "register `resolver::words(&options)` with `Schema::with_downstreams` and pass that \
              downstream to `Resolvers::new`",
           ));
@@ -202,9 +264,7 @@ impl Resolvers {
         None
       }
     };
-    for id in model.defs() {
-      all.read(model, model.def(id), word);
-    }
+    all.read_all(model, found_words);
     all.warn_unserved_interface_getters(model);
     all
   }
@@ -212,8 +272,18 @@ impl Resolvers {
   /// The same, whose methods have the form of `calls`.
   #[must_use]
   pub const fn with_calls(mut self, calls: Calls) -> Self {
-    self.calls = calls;
+    self.calls = Some(calls);
     self
+  }
+
+  /// Effective call form: explicit `with_calls` when set, otherwise `Calls::Local` when the schema
+  /// carries `@local`, otherwise `Calls::Shared`.
+  pub(super) fn effective_calls(&self) -> Calls {
+    match (self.calls, self.schema_local) {
+      (Some(calls), _) => calls,
+      (None, Some(_)) => Calls::Local,
+      (None, None) => Calls::Shared,
+    }
   }
 
   /// The schema that a server is given, in GraphQL's own language and without a word of the build.
@@ -245,7 +315,7 @@ impl Resolvers {
   }
 
   /// Warns with `morandi::codegen::getter-left-out` when an unserved object removes an interface's
-  /// getter from served implementors via `@resolve` or a field with arguments.
+  /// getter from served implementors via a resolver mark or a field with arguments.
   fn warn_unserved_interface_getters(&mut self, model: &Model) {
     let mut served_left_out = BTreeSet::new();
     for &field in self.ways.keys() {
@@ -300,7 +370,7 @@ impl Resolvers {
                   model.def(owner).name()
                 ))
                 .label(member.location(), "the object's field")
-                .help("read the field through the object, or remove `@resolve` from the unserved object")
+                .help("read the field through the object, or remove the resolver mark from the unserved object")
                 .build(),
             );
           }
@@ -329,57 +399,264 @@ impl Resolvers {
     self.sdl = lowered.sdl().to_owned();
   }
 
-  /// Decides who answers each field of `def`.
-  fn read(&mut self, model: &Model, def: Def<'_>, word: Option<DefId>) {
-    let is_root = self.roots.contains(&def.id());
-    for id in fields(def) {
-      let field = model.member(id);
-      let written = field.applications().iter().find_map(|&at| {
-        let one = model.application(at);
-        let is_ours = word.is_some_and(|word| one.directive() == Resolution::Resolved(word));
-        is_ours.then_some(one)
-      });
-      let says = |name: &str| {
-        written.is_some_and(|one| {
-          one.arguments().iter().any(|argument| {
-            model.member(argument.argument()).name() == name
-              && matches!(model.value(argument.value()).kind(), ValueKind::Bool(true))
-          })
-        })
+  /// Reads marks across `applications` at `place`, reporting a second mark at the same place.
+  fn read_marks(
+    &mut self,
+    model: &Model,
+    applications: &[ApplicationId],
+    words: Words,
+    place: &str,
+  ) -> Option<Mark> {
+    let mut first: Option<Mark> = None;
+    for &at in applications {
+      let one = model.application(at);
+      let way = match one.directive() {
+        Resolution::Resolved(id) if id == words.async_ => Way::Later,
+        Resolution::Resolved(id) if id == words.sync_ => Way::Now,
+        Resolution::Resolved(id) if id == words.blocking => Way::Blocks,
+        _ => continue,
       };
-      let (now, blocking) = (says("now"), says("blocking"));
-      let refused = match () {
-        () if written.is_none() => None,
-        () if def.kind() == DefKind::Interface => Some((
-          "`@resolve` stands on an interface's field, and a resolver answers an object's",
-          "write it on the field of each object that implements the interface",
-        )),
-        () if now && blocking => Some((
-          "`@resolve` says both `now` and `blocking`",
-          "`now` answers one parent at once, and `blocking` a whole level that takes its time",
-        )),
-        () if now && is_root => Some((
-          "`@resolve(now: true)` stands on a root's field, which has no parent to read",
-          "leave it out: a root's field has a resolver by itself",
-        )),
-        () => None,
+      let mark = Mark {
+        way,
+        at: one.location(),
       };
-      if let Some((message, help)) = refused {
+      if let Some(prev) = first {
         let kind = DiagnosticKind::ResolveMisuse;
-        self
-          .reports
-          .push(report(kind, field.location(), message, help));
-      }
-      let is_asked = is_root || written.is_some() || !field.arguments().is_empty();
-      if def.kind() == DefKind::Object && is_asked {
-        let way = match (now, blocking) {
-          (true, _) => Way::Now,
-          (_, true) => Way::Blocks,
-          _ => Way::Later,
+        let (message, label, help) = if prev.way == mark.way {
+          (
+            format!("`{}` is written twice on {place}", mark.way.word()),
+            String::from("first written here"),
+            format!("leave `{}` once on {place}", mark.way.word()),
+          )
+        } else {
+          (
+            format!(
+              "`{}` and `{}` both stand on {place}",
+              prev.way.word(),
+              mark.way.word()
+            ),
+            format!("`{}` is written here", prev.way.word()),
+            String::from("write at most one of `@async`, `@sync`, and `@blocking` at one place"),
+          )
         };
-        self.ways.insert(id, way);
+        self.reports.push(
+          Diagnostic::builder(kind.code(), mark.at)
+            .severity(kind.severity())
+            .message(message)
+            .label(prev.at, label)
+            .help(help)
+            .build(),
+        );
+      } else {
+        first = Some(mark);
       }
     }
+    first
+  }
+
+  /// Decides which fields have methods and which form each method takes across the schema.
+  fn read_all(&mut self, model: &Model, words: Option<Words>) {
+    let schema_mark = if let Some(words) = words {
+      let apps = model.schema().applications();
+      for &at in apps {
+        let one = model.application(at);
+        if one.directive() == Resolution::Resolved(words.local) {
+          if let Some(prev) = self.schema_local {
+            let kind = DiagnosticKind::ResolveMisuse;
+            self.reports.push(
+              Diagnostic::builder(kind.code(), one.location())
+                .severity(kind.severity())
+                .message("`@local` is written twice on the schema")
+                .label(prev, "first written here")
+                .help("leave `@local` once on the schema")
+                .build(),
+            );
+          } else {
+            self.schema_local = Some(one.location());
+          }
+        }
+      }
+      self.read_marks(model, apps, words, "the schema")
+    } else {
+      None
+    };
+
+    let mut type_marks: BTreeMap<DefId, Mark> = BTreeMap::new();
+    let mut field_marks: BTreeMap<MemberId, Mark> = BTreeMap::new();
+    let mut iface_fields: BTreeMap<(DefId, &str), Mark> = BTreeMap::new();
+    if let Some(words) = words {
+      for id in model.defs() {
+        let def = model.def(id);
+        if !matches!(def.kind(), DefKind::Object | DefKind::Interface) {
+          continue;
+        }
+        let place = format!("`{}`", def.name());
+        if let Some(mark) = self.read_marks(model, def.applications(), words, &place) {
+          type_marks.insert(id, mark);
+        }
+        for field_id in fields(def) {
+          let field = model.member(field_id);
+          let fplace = format!("`{}.{}`", def.name(), field.name());
+          if let Some(mark) = self.read_marks(model, field.applications(), words, &fplace) {
+            field_marks.insert(field_id, mark);
+            if def.kind() == DefKind::Interface {
+              iface_fields.insert((id, field.name()), mark);
+            }
+          }
+        }
+      }
+    }
+
+    for id in model.defs() {
+      let def = model.def(id);
+      if def.kind() != DefKind::Object {
+        continue;
+      }
+      let is_root = self.roots.contains(&id);
+      let is_reached = self.reached.contains(&id);
+      // Interface marks apply only to objects that the served schema reaches; unreached objects
+      // keep their struct fields as if no interface mark were written.
+      let mut ifaces: Vec<DefId> = Vec::new();
+      if is_reached {
+        for &at in def.implements() {
+          let TyKind::Named(named) = model.ty(model.type_expr(at).ty()).kind() else {
+            continue;
+          };
+          let iface_id = named.def();
+          if model.def(iface_id).kind() == DefKind::Interface && !ifaces.contains(&iface_id) {
+            ifaces.push(iface_id);
+          }
+        }
+      }
+
+      let own_type = type_marks.get(&id).copied();
+
+      let iface_type_marks: Vec<(DefId, Mark)> = ifaces
+        .iter()
+        .filter_map(|&iface_id| type_marks.get(&iface_id).map(|&mark| (iface_id, mark)))
+        .collect();
+      let iface_type_conflict = own_type.is_none() && has_distinct_ways(&iface_type_marks);
+      if iface_type_conflict {
+        self.report_interface_conflict(model, def, None, &iface_type_marks);
+      }
+      let iface_type_winner = (!iface_type_conflict)
+        .then(|| iface_type_marks.first().copied())
+        .flatten();
+
+      for field_id in fields(def) {
+        let field = model.member(field_id);
+        let own_field = field_marks.get(&field_id).copied();
+        let iface_field_marks: Vec<(DefId, Mark)> = ifaces
+          .iter()
+          .filter_map(|&iface_id| {
+            iface_fields
+              .get(&(iface_id, field.name()))
+              .map(|&mark| (iface_id, mark))
+          })
+          .collect();
+
+        // Question 1: has the field a method?
+        let has_method = is_root
+          || !field.arguments().is_empty()
+          || own_field.is_some()
+          || !iface_field_marks.is_empty();
+        if !has_method {
+          continue;
+        }
+
+        // Question 2: which form does the method take, and which written word decided it?
+        let decided = if let Some(mark) = own_field {
+          Decided {
+            way: mark.way,
+            by: Some((mark.at, format!("`{}.{}`", def.name(), field.name()))),
+          }
+        } else if let Some(mark) = own_type {
+          Decided {
+            way: mark.way,
+            by: Some((mark.at, format!("`{}`", def.name()))),
+          }
+        } else if !iface_field_marks.is_empty() {
+          let conflict = has_distinct_ways(&iface_field_marks);
+          if conflict {
+            self.report_interface_conflict(model, def, Some(field.name()), &iface_field_marks);
+          }
+          let (iface_id, mark) = iface_field_marks[0];
+          Decided {
+            way: mark.way,
+            by: (!conflict).then(|| {
+              (
+                mark.at,
+                format!("`{}.{}`", model.def(iface_id).name(), field.name()),
+              )
+            }),
+          }
+        } else if let Some((iface_id, mark)) = iface_type_winner {
+          Decided {
+            way: mark.way,
+            by: Some((mark.at, format!("`{}`", model.def(iface_id).name()))),
+          }
+        } else if let Some(mark) = schema_mark {
+          Decided {
+            way: mark.way,
+            by: Some((mark.at, String::from("the schema"))),
+          }
+        } else {
+          Decided {
+            way: Way::Later,
+            by: None,
+          }
+        };
+        self.ways.insert(field_id, decided);
+      }
+    }
+  }
+
+  /// Reports conflicting marks across interfaces implemented by `object`.
+  fn report_interface_conflict(
+    &mut self,
+    model: &Model,
+    object: Def<'_>,
+    field_name: Option<&str>,
+    marks: &[(DefId, Mark)],
+  ) {
+    let mut words: Vec<&'static str> = Vec::new();
+    for &(_, mark) in marks {
+      let w = mark.way.word();
+      if !words.contains(&w) {
+        words.push(w);
+      }
+    }
+    let words_text = words
+      .iter()
+      .map(|w| format!("`{w}`"))
+      .collect::<Vec<_>>()
+      .join(" and ");
+    let message = match field_name {
+      Some(field) => format!(
+        "interfaces implemented by `{}` disagree on `{}.{}` ({words_text})",
+        object.name(),
+        object.name(),
+        field
+      ),
+      None => format!(
+        "interfaces implemented by `{}` disagree on its resolver form ({words_text})",
+        object.name()
+      ),
+    };
+    let kind = DiagnosticKind::ResolveMisuse;
+    let mut builder = Diagnostic::builder(kind.code(), object.location())
+      .severity(kind.severity())
+      .message(message)
+      .help("say it on the object");
+    for &(iface_id, mark) in marks {
+      let iface = model.def(iface_id).name();
+      let label = match field_name {
+        Some(field) => format!("`{iface}.{field}` says `{}`", mark.way.word()),
+        None => format!("`{iface}` says `{}`", mark.way.word()),
+      };
+      builder = builder.label(mark.at, label);
+    }
+    self.reports.push(builder.build());
   }
 
   /// Whether the served schema has `def`, and this run can write its half of the table.
@@ -419,6 +696,14 @@ impl Resolvers {
   }
 }
 
+/// Whether `marks` contains at least two different [`Way`] values.
+fn has_distinct_ways(marks: &[(DefId, Mark)]) -> bool {
+  let Some(&(_, first)) = marks.first() else {
+    return false;
+  };
+  marks[1..].iter().any(|&(_, mark)| mark.way != first.way)
+}
+
 /// The fields of `def`, one that the plan leaves out too.
 #[allow(
   clippy::disallowed_methods,
@@ -453,6 +738,62 @@ impl Plugin for Resolvers {
     for report in &self.reports {
       cx.report(report.clone());
     }
+    if let (Some(explicit), Some(local_at)) = (self.calls, self.schema_local)
+      && explicit != Calls::Local
+    {
+      cx.report(report(
+        DiagnosticKind::ResolveMisuse,
+        local_at,
+        &format!("`@local` on the schema disagrees with `with_calls(Calls::{explicit:?})`"),
+        "remove `@local` from the schema, or match it with `with_calls(Calls::Local)`",
+      ));
+    }
+    let calls = self.effective_calls();
+    let model = cx.model();
+    let mut reported: Vec<Location> = Vec::new();
+    for (&field_id, decided) in &self.ways {
+      let owner = model.member(field_id).owner();
+      let def = model.def(owner);
+      let is_written = def.kind() == DefKind::Object
+        && self.reached.contains(&owner)
+        && self.events != Some(owner)
+        && def.type_params().next().is_none()
+        && !cx.place(owner).is_elsewhere()
+        && cx.item(owner).is_some();
+      if !is_written {
+        continue;
+      }
+      let Some((at, place)) = &decided.by else {
+        continue;
+      };
+      match (decided.way, calls) {
+        (Way::Later, Calls::Blocking) if !reported.contains(at) => {
+          reported.push(*at);
+          cx.report(report(
+            DiagnosticKind::ResolveMisuse,
+            *at,
+            &format!(
+              "`@async` stands on {place} in a program of `Calls::Blocking`, which has no futures"
+            ),
+            "remove `@async` to use the blocking default, write `@sync` or `@blocking`, or choose \
+             `Calls::Shared` or `Calls::Local`",
+          ));
+        }
+        (Way::Blocks, Calls::Local) if !reported.contains(at) => {
+          reported.push(*at);
+          cx.report(report(
+            DiagnosticKind::ResolveMisuse,
+            *at,
+            &format!(
+              "`@blocking` stands on {place} in a program whose calls stay on one thread, and would \
+               stop it"
+            ),
+            "write `@async` or `@sync`, or choose `Calls::Shared` or `Calls::Blocking`",
+          ));
+        }
+        _ => {}
+      }
+    }
     write::root_items(self, cx)
   }
 
@@ -466,11 +807,11 @@ impl Plugin for Resolvers {
 }
 
 /// A build of the schema in the directory `dir`, in files of GraphQL or GraphQLx, where a schema writes
-/// `@resolve` and `@rust` by these names.
+/// `@async`, `@sync`, `@blocking`, `@local`, and `@rust` by these names.
 pub fn graphql(dir: impl Into<PathBuf>) -> Build {
   Build {
     dir: dir.into(),
-    calls: Calls::Shared,
+    calls: None,
     options: CodegenOptions::new().with_base_form(BaseForm::File),
   }
 }
@@ -501,14 +842,14 @@ impl Files {
 #[must_use = "nothing is written until `write` is called"]
 pub struct Build {
   dir: PathBuf,
-  calls: Calls,
+  calls: Option<Calls>,
   options: CodegenOptions,
 }
 
 impl Build {
   /// The same, whose methods have the form of `calls`.
   pub const fn with_calls(mut self, calls: Calls) -> Self {
-    self.calls = calls;
+    self.calls = Some(calls);
     self
   }
 
@@ -553,7 +894,10 @@ impl Build {
     let mut sdl = String::new();
     let file = format!("{name}.rs");
     build::write_runs_into(out, &schema, &Limits::new(), &Options::new(), |runs| {
-      let resolvers = Resolvers::new(&schema, runs.analysis(), words[0]).with_calls(self.calls);
+      let mut resolvers = Resolvers::new(&schema, runs.analysis(), words[0]);
+      if let Some(calls) = self.calls {
+        resolvers = resolvers.with_calls(calls);
+      }
       let run = Run::new(&generator).with_plan(resolvers.plan(runs.analysis()));
       runs.run(&file, run.with_plugins(&[&resolvers]));
       sdl = resolvers.sdl;

@@ -36,7 +36,8 @@ pub enum DiagnosticKind {
   /// given twice, or given a value of another kind than its type takes; an `@rust` where its
   /// definition lists no location, or a second one at one place.
   RustMisuse,
-  /// An `@resolve` that says what no resolver can do.
+  /// A resolver mark (`@async`, `@sync`, `@blocking`, or `@local`) that conflicts or cannot be
+  /// honoured.
   ResolveMisuse,
   /// Two different records of one fact for one Rust type: two views, two literal constructors
   ///. Its help names a newtype for each scalar.
