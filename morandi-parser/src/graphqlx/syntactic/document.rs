@@ -57,7 +57,8 @@ pub fn document_item<'inp, C: GraphqlxContext<'inp>>(
   match peek_keyword(inp)? {
     Some(ContextualKeyword::Mod) => {
       inp.take();
-      return mod_definition_after_keyword(inp, start, description).map(DocumentItem::Mod);
+      return mod_definition_after_keyword(inp, start, description, Place::TypeSystem)
+        .map(DocumentItem::Mod);
     }
     Some(ContextualKeyword::Const) => {
       inp.take();

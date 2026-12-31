@@ -62,6 +62,27 @@ fn eat_operation_type<'inp, C: GraphqlxContext<'inp>>(
   })
 }
 
+/// Parses the operation or the fragment that `keyword`, the head, begins. `None` says that it
+/// begins neither, and then nothing was taken.
+#[inline]
+pub(super) fn eat_keyworded_definition<'inp, C: GraphqlxContext<'inp>>(
+  inp: &mut GraphqlxInput<'inp, C>,
+  keyword: ContextualKeyword,
+) -> PResult<'inp, Option<ExecutableDefinition<C::Slice, SimpleSpan, C::Alloc>>, C> {
+  Ok(Some(match keyword {
+    ContextualKeyword::Fragment => {
+      let start = inp.take().start();
+      ExecutableDefinition::Fragment(fragment_definition_after_keyword(inp, start)?)
+    }
+    _ => match eat_operation_type(inp)? {
+      Some(operation_type) => {
+        ExecutableDefinition::Operation(named_operation_after_keyword(inp, operation_type)?)
+      }
+      None => return Ok(None),
+    },
+  }))
+}
+
 /// Refuses the shorthand operation in a position a description has already committed to.
 ///
 /// `OperationDefinition : Description? OperationType … | SelectionSet` — the second

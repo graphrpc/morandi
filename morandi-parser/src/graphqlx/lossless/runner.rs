@@ -235,8 +235,7 @@ pub fn parse_document_from_with_limits<Src: LosslessSource + ?Sized>(
 
 /// Parse a source as a GraphQLx **type-system** (SDL-only) document, losslessly.
 ///
-/// [`parse_document`]'s root without the executable half:
-/// `TypeSystemItem+`, the tree
+/// [`parse_document`]'s root without the executable half: the tree that
 /// [`ast::TypeSystemDocument`](super::ast::TypeSystemDocument) wraps. `use` items stay in — a
 /// GraphQLx schema is the thing that uses other modules — but an `operation`, a shorthand `{ … }`
 /// or a `fragment` is **reported here**, with the span the parser was standing on, rather than

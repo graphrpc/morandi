@@ -33,16 +33,26 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Place {
   /// Among executable definitions, at a mixed document's root, or parsed on its own: an executable
-  /// definition may begin behind it.
+  /// definition may begin behind it, the shorthand of an operation among them.
   Mixed,
-  /// At a type-system document's root or in a module's body: none may.
+  /// At the root of a package's document or in the body of a module there: an operation or a
+  /// fragment may begin behind it, by its keyword.
+  Package,
+  /// At a type-system document's root, or in a module's body there and in a mixed document: no
+  /// executable definition may.
   TypeSystem,
 }
 
 impl Place {
-  /// Whether an executable definition may begin behind what stands here.
+  /// Whether an operation or a fragment may begin by its keyword behind what stands here.
   #[inline]
   pub(super) const fn admits_executable(self) -> bool {
+    matches!(self, Self::Mixed | Self::Package)
+  }
+
+  /// Whether a `{` behind what stands here may begin the shorthand of an operation.
+  #[inline]
+  pub(super) const fn admits_shorthand(self) -> bool {
     matches!(self, Self::Mixed)
   }
 }

@@ -152,16 +152,16 @@ pub mod value;
 
 pub use document::{document, document_item};
 
-// The suite's three document roots, side by side, for the reason GraphQL's `syntactic/mod.rs`
+// The suite's four document roots, side by side, for the reason GraphQL's `syntactic/mod.rs`
 // records: each alternate was already `pub` where it is defined, but only the mixed one was
-// hoisted here, so the other two read as internals of the modules they happen to live in.
-pub use definition::type_system_document;
+// hoisted here, so the others read as internals of the modules they happen to live in.
+pub use definition::{package_document, type_system_document};
 pub use executable::executable_document;
 
 /// Runs `production` over `source` and gives what it gives, or its first error.
 ///
 /// `production` is one of this suite's functions, an AST type's `graphqlx`, or a closure over an
-/// input. It need not come to the end of `source`; the three document roots do.
+/// input. It need not come to the end of `source`; the four document roots do.
 ///
 /// ```rust,ignore
 /// use morandi::parser::graphqlx::syntactic;

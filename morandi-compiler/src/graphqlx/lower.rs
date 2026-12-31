@@ -195,10 +195,10 @@ use morandi_parser::graphqlx::ast::{
   self, BinaryOperatorKind, ConstArgument, ConstDefinition, ConstDirective, ConstDirectives,
   ConstInputValue, ConstObjectField, DefaultInputValue, DefinitionName,
   DescribedTypeSystemDefinition, EnumValueDefinition, ExecutableDirectiveLocation, Expression,
-  ExtensionName, FieldDefinition, ImplementInterfaces, InputValueDefinition, Name, Path,
-  PrefixOperatorKind, RootOperationTypeDefinition, StringValue, TermOperators, Type,
+  ExtensionName, FieldDefinition, ImplementInterfaces, InputValueDefinition, Name, PackageItem,
+  Path, PrefixOperatorKind, RootOperationTypeDefinition, StringValue, TermOperators, Type,
   TypeDefinition, TypeExtension, TypePath, TypeSystemDefinition, TypeSystemDirectiveLocation,
-  TypeSystemExtension, TypeSystemItem, WhereClause,
+  TypeSystemExtension, WhereClause,
 };
 use tokora::{
   SimpleSpan,
@@ -764,13 +764,13 @@ impl Lowering<'_, '_, '_> {
   fn target<S: AsRef<[u8]>>(
     &mut self,
     declarations: &Declarations<'_, '_>,
-    items: &[&TypeSystemItem<S>],
+    items: &[&PackageItem<S>],
     entry: Entry,
   ) -> Option<Attached> {
     let &item = items.get(entry.item.index as usize)?;
     let source = entry.item.source;
     let (keyword, name) = match item {
-      TypeSystemItem::Extension(extension) => match extension {
+      PackageItem::Extension(extension) => match extension {
         TypeSystemExtension::Type(ty) => match ty {
           TypeExtension::Scalar(scalar) => (DefKind::Scalar, scalar.name()),
           TypeExtension::Object(object) => (DefKind::Object, object.name()),
@@ -784,13 +784,13 @@ impl Lowering<'_, '_, '_> {
         TypeSystemExtension::Schema(_) => return None,
       },
       // An entry of the extensions is an extension.
-      TypeSystemItem::Definition(_)
-      | TypeSystemItem::Use(_)
-      | TypeSystemItem::Mod(_)
-      | TypeSystemItem::Const(_) => {
+      PackageItem::Definition(_)
+      | PackageItem::Use(_)
+      | PackageItem::Mod(_)
+      | PackageItem::Const(_) => {
         return None;
       }
-      // `TypeSystemItem` is `#[non_exhaustive]`: an item of a kind lowering does not know is
+      // `PackageItem` is `#[non_exhaustive]`: an item of a kind lowering does not know is
       // reported, and nothing of it is lowered.
       _ => {
         self.unknown(source.get(), *item.span());
@@ -1014,7 +1014,7 @@ impl Lowering<'_, '_, '_> {
   /// Walks the item at `index` of `items`, the items of the source `at` writes in, for `step`.
   fn written<S: AsRef<[u8]>>(
     &mut self,
-    items: &[&TypeSystemItem<S>],
+    items: &[&PackageItem<S>],
     index: u32,
     at: Writer,
     step: Step,
@@ -1023,18 +1023,18 @@ impl Lowering<'_, '_, '_> {
       return;
     };
     match item {
-      TypeSystemItem::Definition(described) => match step {
+      PackageItem::Definition(described) => match step {
         Step::Members => self.members(at, described),
         Step::Arguments => self.arguments(at, described),
       },
-      TypeSystemItem::Extension(extension) => match step {
+      PackageItem::Extension(extension) => match step {
         Step::Members => self.extension_members(at, extension),
         Step::Arguments => self.extension_arguments(at, extension),
       },
       // A contribution is written by a definition or an extension, and by no other kind of item. A
       // constant, which the collect walk reported, is lowered not at all.
-      TypeSystemItem::Use(_) | TypeSystemItem::Mod(_) | TypeSystemItem::Const(_) => {}
-      // `TypeSystemItem` is `#[non_exhaustive]`: an item of a kind lowering does not know is
+      PackageItem::Use(_) | PackageItem::Mod(_) | PackageItem::Const(_) => {}
+      // `PackageItem` is `#[non_exhaustive]`: an item of a kind lowering does not know is
       // reported, and nothing of it is lowered.
       _ => self.unknown(at.source, *item.span()),
     }
@@ -1505,7 +1505,7 @@ impl Lowering<'_, '_, '_> {
   /// items of its source, writes to `names`.
   fn names_in<'d, S: AsRef<[u8]>>(
     &mut self,
-    items: &[&'d TypeSystemItem<S>],
+    items: &[&'d PackageItem<S>],
     item: Item,
     names: &mut Vec<&'d [u8]>,
   ) {
@@ -1544,7 +1544,7 @@ impl Lowering<'_, '_, '_> {
   /// its source, writes.
   fn occurrences_in<S: AsRef<[u8]>>(
     &mut self,
-    items: &[&TypeSystemItem<S>],
+    items: &[&PackageItem<S>],
     part: Part<'_>,
     step: Occurrences,
   ) {
@@ -1649,11 +1649,11 @@ impl Lowering<'_, '_, '_> {
   /// which is reported.
   fn shape<'d, S: AsRef<[u8]>>(
     &mut self,
-    item: &'d TypeSystemItem<S>,
+    item: &'d PackageItem<S>,
     source: u32,
   ) -> Option<Shape<'d, S>> {
     match item {
-      TypeSystemItem::Definition(described) => match described.node() {
+      PackageItem::Definition(described) => match described.node() {
         TypeSystemDefinition::Type(definition) => match definition {
           TypeDefinition::Scalar(scalar) => {
             let mut shape = shape_of(
@@ -1757,7 +1757,7 @@ impl Lowering<'_, '_, '_> {
         // A schema definition is the schema's.
         TypeSystemDefinition::Schema(_) => None,
       },
-      TypeSystemItem::Extension(extension) => match extension {
+      PackageItem::Extension(extension) => match extension {
         TypeSystemExtension::Type(ty) => match ty {
           TypeExtension::Scalar(scalar) => Some(shape_of(
             None,
@@ -1840,13 +1840,13 @@ impl Lowering<'_, '_, '_> {
         // A schema extension is the schema's.
         TypeSystemExtension::Schema(_) => None,
       },
-      TypeSystemItem::Const(constant) => {
+      PackageItem::Const(constant) => {
         let mut shape = shape_of(None, None, None, None);
         shape.constant = Some(constant);
         Some(shape)
       }
-      TypeSystemItem::Use(_) | TypeSystemItem::Mod(_) => None,
-      // `TypeSystemItem` is `#[non_exhaustive]`: an item of a kind lowering does not know is
+      PackageItem::Use(_) | PackageItem::Mod(_) => None,
+      // `PackageItem` is `#[non_exhaustive]`: an item of a kind lowering does not know is
       // reported, and nothing of it is lowered.
       _ => {
         self.unknown(source, *item.span());
@@ -3562,7 +3562,7 @@ impl Lowering<'_, '_, '_> {
   /// source, writes: it is the schema's contribution `part`.
   fn roots_in<S: AsRef<[u8]>>(
     &mut self,
-    items: &[&TypeSystemItem<S>],
+    items: &[&PackageItem<S>],
     part: usize,
     entry: Entry,
     kept: &mut [Option<Kept>; 3],
@@ -3620,7 +3620,7 @@ impl Lowering<'_, '_, '_> {
   /// generic parameter in scope.
   fn root_in<S: AsRef<[u8]>>(
     &mut self,
-    items: &[&TypeSystemItem<S>],
+    items: &[&PackageItem<S>],
     entry: Entry,
     index: usize,
   ) -> Option<TypeExprId> {
@@ -3657,7 +3657,7 @@ impl Lowering<'_, '_, '_> {
   /// source, writes, as the schema's contribution `contribution`'s.
   fn applications_in<S: AsRef<[u8]>>(
     &mut self,
-    items: &[&TypeSystemItem<S>],
+    items: &[&PackageItem<S>],
     entry: Entry,
     contribution: u32,
   ) {
@@ -3695,11 +3695,11 @@ impl Lowering<'_, '_, '_> {
   /// item that is no schema item, and for one of a kind lowering does not know, which is reported.
   fn schema_shape<'d, S: AsRef<[u8]>>(
     &mut self,
-    item: &'d TypeSystemItem<S>,
+    item: &'d PackageItem<S>,
     source: u32,
   ) -> Option<SchemaShape<'d, S>> {
     match item {
-      TypeSystemItem::Definition(described) => match described.node() {
+      PackageItem::Definition(described) => match described.node() {
         TypeSystemDefinition::Schema(schema) => Some(SchemaShape {
           directives: schema.directives(),
           roots: schema
@@ -3708,7 +3708,7 @@ impl Lowering<'_, '_, '_> {
         }),
         TypeSystemDefinition::Type(_) | TypeSystemDefinition::Directive(_) => None,
       },
-      TypeSystemItem::Extension(extension) => match extension {
+      PackageItem::Extension(extension) => match extension {
         TypeSystemExtension::Schema(schema) => Some(SchemaShape {
           directives: schema.directives(),
           roots: match schema.root_operation_types_definition() {
@@ -3718,8 +3718,8 @@ impl Lowering<'_, '_, '_> {
         }),
         TypeSystemExtension::Type(_) | TypeSystemExtension::Directive(_) => None,
       },
-      TypeSystemItem::Const(_) | TypeSystemItem::Use(_) | TypeSystemItem::Mod(_) => None,
-      // `TypeSystemItem` is `#[non_exhaustive]`: an item of a kind lowering does not know is
+      PackageItem::Const(_) | PackageItem::Use(_) | PackageItem::Mod(_) => None,
+      // `PackageItem` is `#[non_exhaustive]`: an item of a kind lowering does not know is
       // reported, and nothing of it is lowered.
       _ => {
         self.unknown(source, *item.span());
@@ -3746,14 +3746,14 @@ impl Lowering<'_, '_, '_> {
   /// reported.
   fn schema_part<'d, S: AsRef<[u8]>>(
     &mut self,
-    items: &[&'d TypeSystemItem<S>],
+    items: &[&'d PackageItem<S>],
     entry: Entry,
   ) -> Option<SchemaPart<'d>> {
     let &item = items.get(entry.item.index as usize)?;
     let source = entry.item.source.get();
     let extent = Location::new(source, *item.span());
     match item {
-      TypeSystemItem::Definition(described) => match described.node() {
+      PackageItem::Definition(described) => match described.node() {
         TypeSystemDefinition::Schema(schema) => Some(SchemaPart {
           entry,
           contribution: 0,
@@ -3769,7 +3769,7 @@ impl Lowering<'_, '_, '_> {
         // An entry of the schema's is a schema definition or extension.
         TypeSystemDefinition::Type(_) | TypeSystemDefinition::Directive(_) => None,
       },
-      TypeSystemItem::Extension(extension) => match extension {
+      PackageItem::Extension(extension) => match extension {
         TypeSystemExtension::Schema(schema) => Some(SchemaPart {
           entry,
           contribution: 0,
@@ -3780,8 +3780,8 @@ impl Lowering<'_, '_, '_> {
         }),
         TypeSystemExtension::Type(_) | TypeSystemExtension::Directive(_) => None,
       },
-      TypeSystemItem::Const(_) | TypeSystemItem::Use(_) | TypeSystemItem::Mod(_) => None,
-      // `TypeSystemItem` is `#[non_exhaustive]`: an item of a kind lowering does not know is
+      PackageItem::Const(_) | PackageItem::Use(_) | PackageItem::Mod(_) => None,
+      // `PackageItem` is `#[non_exhaustive]`: an item of a kind lowering does not know is
       // reported, and nothing of it is lowered.
       _ => {
         self.unknown(source, *item.span());

@@ -9,11 +9,11 @@ use tokora::{Lexer, SimpleSpan, Source, diagnostic::Diagnose};
 use super::lossless;
 use super::{
   GraphQLx,
-  ast::{TypeSystemDocument, TypeSystemItem},
+  ast::{PackageDocument, PackageItem, TypeSystemDocument},
   error::{self, ErrorData, GraphqlxErrors},
   syntactic::{
-    GraphqlxContext, GraphqlxFatalContext, GraphqlxLexer, GraphqlxSlice, GraphqlxToken, parse_with,
-    type_system_document,
+    GraphqlxContext, GraphqlxFatalContext, GraphqlxLexer, GraphqlxSlice, GraphqlxToken,
+    package_document, parse_with, type_system_document,
   },
 };
 use crate::layer::{Parsed, Recovery, Rejected, Report, sealed};
@@ -49,9 +49,9 @@ pub type Lossless = crate::layer::Lossless<GraphQLx>;
 /// its own or over a source of its own. Each layer has the trait's methods as inherent methods
 /// too, so a call on a concrete layer imports nothing.
 ///
-/// A consumer of text bounds `P: Layer<'a>`, and its document is `TypeSystemDocument<&'a str>`
-/// whichever layer `P` is. A consumer generic over the source states `Src: Source<usize>` to call
-/// a method.
+/// A consumer of text bounds `P: Layer<'a>`, and its document is `TypeSystemDocument<&'a str>` or
+/// `PackageDocument<&'a str>`, whichever layer `P` is. A consumer generic over the source states
+/// `Src: Source<usize>` to call a method.
 pub trait Layer<'src, Src: ?Sized = str>: sealed::Sealed<'src, Src> {
   /// One syntax error, as this layer records it.
   type Error: Diagnose;
@@ -73,6 +73,21 @@ pub trait Layer<'src, Src: ?Sized = str>: sealed::Sealed<'src, Src> {
     Parsed<TypeSystemDocument<<Src as Source<usize>>::Slice<'src>>, Self::Tree>,
     Self::Failure,
   >
+  where
+    Src: Source<usize>,
+    K: Report<Self::Error> + ?Sized;
+
+  /// Parses `source` as a file of a package: a type-system document in which operations and
+  /// fragments may stand too.
+  ///
+  /// It lends and answers as [`type_system_document`](Self::type_system_document) does. **The
+  /// lossless layer reads the type system alone here for now:** it reports an operation and a
+  /// fragment as that method does, and answers the other items.
+  fn package_document<K>(
+    &self,
+    source: &'src Src,
+    report: &mut K,
+  ) -> Result<Parsed<PackageDocument<<Src as Source<usize>>::Slice<'src>>, Self::Tree>, Self::Failure>
   where
     Src: Source<usize>,
     K: Report<Self::Error> + ?Sized;
@@ -117,6 +132,18 @@ macro_rules! syntactic_layer {
         K: Report<Self::Error> + ?Sized,
       {
         read_type_system_document(self.limits(), source, report)
+      }
+
+      #[inline]
+      fn package_document<K>(
+        &self,
+        source: &$src $source,
+        report: &mut K,
+      ) -> Result<Parsed<PackageDocument<GraphqlxSlice<$src, $source>>, ()>, Rejected>
+      where
+        K: Report<Self::Error> + ?Sized,
+      {
+        read_package_document(self.limits(), source, report)
       }
     }
   )*};
@@ -208,6 +235,17 @@ impl<'src> Layer<'src, str> for Lossless {
     let (document, recovery) = lossless::project::project_own_type_system_document(&parse, source);
     Ok(Parsed::new(document, recovery, errors, parse))
   }
+
+  fn package_document<K>(
+    &self,
+    source: &'src str,
+    report: &mut K,
+  ) -> Result<Parsed<PackageDocument<&'src str>, lossless::Parse>, Refused>
+  where
+    K: Report<Self::Error> + ?Sized,
+  {
+    <Self as Layer<'src, str>>::type_system_document(self, source, report)
+  }
 }
 
 impl Syntactic {
@@ -233,6 +271,24 @@ impl Syntactic {
     K: Report<<Self as Layer<'src, Src>>::Error> + ?Sized,
   {
     <Self as Layer<'src, Src>>::type_system_document(self, source, report)
+  }
+
+  /// Parses `source` as a file of a package: [`Layer::package_document`], callable with no trait in
+  /// scope.
+  ///
+  /// It reads the sources [`type_system_document`](Self::type_system_document) reads, and answers
+  /// and lends as that does.
+  pub fn package_document<'src, Src, K>(
+    &self,
+    source: &'src Src,
+    report: &mut K,
+  ) -> Result<Parsed<PackageDocument<<Src as Source<usize>>::Slice<'src>>, ()>, Rejected>
+  where
+    Src: Source<usize> + ?Sized,
+    Self: Layer<'src, Src, Failure = Rejected, Tree = ()>,
+    K: Report<<Self as Layer<'src, Src>>::Error> + ?Sized,
+  {
+    <Self as Layer<'src, Src>>::package_document(self, source, report)
   }
 }
 
@@ -265,35 +321,75 @@ impl Lossless {
   {
     <Self as Layer<'src, Src>>::type_system_document(self, source, report)
   }
+
+  /// Parses `source` as a file of a package: [`Layer::package_document`], callable with no trait in
+  /// scope.
+  ///
+  /// An operation and a fragment are no items here yet: each is reported, as in a type-system
+  /// document, and the answer holds the others.
+  pub fn package_document<'src, Src, K>(
+    &self,
+    source: &'src Src,
+    report: &mut K,
+  ) -> Result<Parsed<PackageDocument<<Src as Source<usize>>::Slice<'src>>, lossless::Parse>, Refused>
+  where
+    Src: Source<usize> + ?Sized,
+    Self: Layer<'src, Src, Failure = Refused, Tree = lossless::Parse>,
+    K: Report<<Self as Layer<'src, Src>>::Error> + ?Sized,
+  {
+    <Self as Layer<'src, Src>>::package_document(self, source, report)
+  }
 }
 
-/// What the syntactic layer answers for a type-system document over a source its lexer reads: the
-/// one body behind each of its [`Layer`] impls.
+/// Defines what the syntactic layer answers for one document over a source its lexer reads: the one
+/// body behind each of its [`Layer`] impls.
 ///
 /// The where-clause says that such a source is read by this dialect's lexer, in the context of a
 /// parse that ends at its first error. A source the lexer does not read does not satisfy it.
-fn read_type_system_document<'src, Src, K>(
-  limits: SyntacticLimits,
-  source: &'src Src,
+macro_rules! read_document {
+  ($($(#[$doc:meta])* $read:ident => $production:ident, $document:ident;)*) => {$(
+    $(#[$doc])*
+    fn $read<'src, Src, K>(
+      limits: SyntacticLimits,
+      source: &'src Src,
+      report: &mut K,
+    ) -> Result<Parsed<$document<GraphqlxSlice<'src, Src>>, ()>, Rejected>
+    where
+      Src: Source<usize> + ?Sized + 'src,
+      GraphqlxSlice<'src, Src>: Clone,
+      GraphqlxLexer<'src, Src>: Lexer<
+          'src,
+          State = SyntacticState,
+          Source = Src,
+          Token = GraphqlxToken<'src, Src>,
+          Span = SimpleSpan,
+          Offset = usize,
+        >,
+      GraphqlxFatalContext<'src, Src>:
+        GraphqlxContext<'src, Slice = GraphqlxSlice<'src, Src>, Alloc = Global>,
+      K: Report<error::GraphqlxError<GraphqlxSlice<'src, Src>>> + ?Sized,
+    {
+      answer(parse_with($production, source, limits), report)
+    }
+  )*};
+}
+
+read_document! {
+  /// Reads `source` as a type-system document.
+  read_type_system_document => type_system_document, TypeSystemDocument;
+  /// Reads `source` as a file of a package.
+  read_package_document => package_document, PackageDocument;
+}
+
+/// The answer to what a fail-fast parse gave: its document, whole, or its errors, each lent to
+/// `report`.
+fn answer<S, K>(
+  parsed: Result<PackageDocument<S>, GraphqlxErrors<S>>,
   report: &mut K,
-) -> Result<Parsed<TypeSystemDocument<GraphqlxSlice<'src, Src>>, ()>, Rejected>
+) -> Result<Parsed<PackageDocument<S>, ()>, Rejected>
 where
-  Src: Source<usize> + ?Sized + 'src,
-  GraphqlxSlice<'src, Src>: Clone,
-  GraphqlxLexer<'src, Src>: Lexer<
-      'src,
-      State = SyntacticState,
-      Source = Src,
-      Token = GraphqlxToken<'src, Src>,
-      Span = SimpleSpan,
-      Offset = usize,
-    >,
-  GraphqlxFatalContext<'src, Src>:
-    GraphqlxContext<'src, Slice = GraphqlxSlice<'src, Src>, Alloc = Global>,
-  K: Report<error::GraphqlxError<GraphqlxSlice<'src, Src>>> + ?Sized,
+  K: Report<error::GraphqlxError<S>> + ?Sized,
 {
-  let parsed: Result<_, GraphqlxErrors<GraphqlxSlice<'src, Src>>> =
-    parse_with(type_system_document, source, limits);
   match parsed {
     Ok(document) => {
       let recovery = Recovery::new(items(&document), 0);
@@ -329,20 +425,20 @@ where
   Rejected::new(errors.len())
 }
 
-/// How many items `document` holds at every module depth: each `use` item, inline module,
-/// definition and extension, and the items inside each module, which an inline module counts one
-/// beside. The count saturates.
+/// How many items `document` holds at every module depth: each `use` item, inline module, constant,
+/// definition, extension, operation and fragment, and the items inside each module, which an inline
+/// module counts one beside. The count saturates.
 ///
 /// A worklist and not a recursion, so a document nested however deep costs no native stack; it
 /// allocates only when a module holds items.
-fn items<S>(document: &TypeSystemDocument<S>) -> u32 {
+fn items<S>(document: &PackageDocument<S>) -> u32 {
   let mut count = 0u32;
-  let mut pending: Vec<&[TypeSystemItem<S>]> = Vec::new();
-  let mut current: &[TypeSystemItem<S>] = document.definitions();
+  let mut pending: Vec<&[PackageItem<S>]> = Vec::new();
+  let mut current: &[PackageItem<S>] = document.definitions();
   loop {
     for item in current {
       count = count.saturating_add(1);
-      if let TypeSystemItem::Mod(module) = item {
+      if let PackageItem::Mod(module) = item {
         pending.push(module.items());
       }
     }

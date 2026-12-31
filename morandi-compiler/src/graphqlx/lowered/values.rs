@@ -41,8 +41,8 @@ use morandi_lexer::{
 use morandi_parser::graphqlx::{
   Rejected, Report, Syntactic,
   ast::{
-    ConstInputValue, PathRoot, TypeDefinition, TypeSystemDefinition, TypeSystemDocument,
-    TypeSystemItem,
+    ConstInputValue, PackageItem, PathRoot, TypeDefinition, TypeSystemDefinition,
+    TypeSystemDocument,
   },
   error::GraphqlxError,
 };
@@ -451,7 +451,7 @@ fn nodes_of<'a>(
   document: &TypeSystemDocument<&str>,
   scans: &mut ScanCounter,
 ) -> Option<Vec<Node<'a>>> {
-  let [TypeSystemItem::Definition(described)] = document.definitions() else {
+  let [PackageItem::Definition(described)] = document.definitions() else {
     return None;
   };
   let TypeSystemDefinition::Type(TypeDefinition::InputObject(input)) = described.node() else {

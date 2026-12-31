@@ -69,9 +69,7 @@
 use std::{collections::BTreeMap, format, string::String, vec, vec::Vec};
 
 use morandi_lexer::decode_string_value_to_string;
-use morandi_parser::graphqlx::ast::{
-  Name, PathRoot, TypeSystemItem, UsePrefix, UseTree, UseTreeKind,
-};
+use morandi_parser::graphqlx::ast::{Name, PackageItem, PathRoot, UsePrefix, UseTree, UseTreeKind};
 use tokora::{SimpleSpan, diagnostic::Location, span::AsSpan};
 
 use crate::graphqlx::{
@@ -1359,7 +1357,7 @@ fn tree_of<'x, 'a>(
     .get(entry.item.source.get() as usize)?
     .as_ref()?;
   match items.get(index)? {
-    TypeSystemItem::Use(definition) => Some(definition.tree()),
+    PackageItem::Use(definition) => Some(definition.tree()),
     // Item collection addresses only `use` items among the declarations' `use` items.
     _ => None,
   }

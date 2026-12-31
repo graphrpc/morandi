@@ -12,8 +12,8 @@ use tokora::{
 
 use super::{
   ConstInputValue, DefaultInputValue, DefaultVec, Described, DescribedExecutableDefinition,
-  DescribedTypeSystemDefinition, ExecutableDefinition, Leaf, Name, Nested, StringValue, Type,
-  TypeSystemDefinition, TypeSystemExtension, UseDefinition, UseTree,
+  DescribedTypeSystemDefinition, ExecutableDefinition, InputValue, Leaf, Name, Nested, Selection,
+  StringValue, Type, TypeSystemDefinition, TypeSystemExtension, UseDefinition, UseTree,
 };
 use crate::value::{Nestable, Sealed, WalkNode, WalkToken, node_traits};
 
@@ -35,10 +35,12 @@ pub type DefinitionOrExtension<S, Span = SimpleSpan, A = Global, Ty = Type<S, Sp
     TypeSystemExtension<S, Span, A, Ty>,
   >;
 
-/// A GraphQLx type-system entry: a `use` item, an inline module, a definition or an extension.
+/// An item of a GraphQLx package: a `use` item, an inline module, a constant, a type-system
+/// definition, an operation or a fragment, or an extension.
 ///
-/// The one entry a type-system document and a module's body both hold, so a module may hold
-/// another module.
+/// A [`PackageDocument`] holds these, and so does a module in one, so a module may hold another
+/// module. A [`TypeSystemDocument`] holds them too, and no [`Executable`](Self::Executable) among
+/// them.
 ///
 /// # This enum declares no `Drop`, and that is load-bearing
 ///
@@ -50,7 +52,7 @@ pub type DefinitionOrExtension<S, Span = SimpleSpan, A = Global, Ty = Type<S, Sp
 #[unwrap(ref, ref_mut)]
 #[try_unwrap(ref, ref_mut)]
 #[non_exhaustive]
-pub enum TypeSystemItem<S, Span = SimpleSpan, A: Allocator = Global, Ty = Type<S, Span, A>> {
+pub enum PackageItem<S, Span = SimpleSpan, A: Allocator = Global, Ty = Type<S, Span, A>> {
   /// A `use` item.
   Use(UseDefinition<S, Span, A>),
   /// An inline module, `mod name { … }`.
@@ -61,17 +63,20 @@ pub enum TypeSystemItem<S, Span = SimpleSpan, A: Allocator = Global, Ty = Type<S
   Definition(DescribedTypeSystemDefinition<S, Span, A, Ty>),
   /// A type-system extension.
   Extension(TypeSystemExtension<S, Span, A, Ty>),
+  /// A described operation or fragment. The root of a package's document reads one, and the root of
+  /// a type-system document reads none.
+  Executable(Box<DescribedExecutableDefinition<S, Span, A, Ty>, A>),
 }
 
 node_traits!(
-  TypeSystemItem<S, Span, A, Ty>,
+  PackageItem<S, Span, A, Ty>,
   [S, Span, Ty] in A,
   [Debug, Clone, PartialEq, Eq],
-  { enum Use, Mod, Const, Definition, Extension }
+  { enum Use, Mod, Const, Definition, Extension, Executable }
 );
 
-impl<S, Span, A: Allocator, Ty> TypeSystemItem<S, Span, A, Ty> {
-  /// Returns the complete top-level entry span.
+impl<S, Span, A: Allocator, Ty> PackageItem<S, Span, A, Ty> {
+  /// Returns the item's complete span.
   #[inline]
   pub fn span(&self) -> &Span {
     match self {
@@ -80,18 +85,19 @@ impl<S, Span, A: Allocator, Ty> TypeSystemItem<S, Span, A, Ty> {
       Self::Const(constant) => constant.span(),
       Self::Definition(definition) => definition.span(),
       Self::Extension(extension) => extension.span(),
+      Self::Executable(definition) => definition.span(),
     }
   }
 }
 
-impl<S, Span, A: Allocator, Ty> AsSpan<Span> for TypeSystemItem<S, Span, A, Ty> {
+impl<S, Span, A: Allocator, Ty> AsSpan<Span> for PackageItem<S, Span, A, Ty> {
   #[inline]
   fn as_span(&self) -> &Span {
     self.span()
   }
 }
 
-impl<S, Span, A: Allocator, Ty> IntoSpan<Span> for TypeSystemItem<S, Span, A, Ty> {
+impl<S, Span, A: Allocator, Ty> IntoSpan<Span> for PackageItem<S, Span, A, Ty> {
   #[inline]
   fn into_span(self) -> Span {
     match self {
@@ -100,46 +106,59 @@ impl<S, Span, A: Allocator, Ty> IntoSpan<Span> for TypeSystemItem<S, Span, A, Ty
       Self::Const(constant) => constant.into_span(),
       Self::Definition(definition) => definition.into_span(),
       Self::Extension(extension) => extension.into_span(),
+      Self::Executable(definition) => definition.into_span(),
     }
   }
 }
 
-impl<S, Span, A: Allocator, Ty> Sealed for TypeSystemItem<S, Span, A, Ty> {}
+impl<S, Span, A: Allocator, Ty> Sealed for PackageItem<S, Span, A, Ty> {}
 
 // ── THE RANK EDGES, ASSERTED ────────────────────────────────────────────────────────────────────
 //
 // An item gives away only a module's items. Everything else it holds is dropped with it, **in
-// place**: a definition's directives and default values hold `ConstInputValue` nodes, its fields' and
-// arguments' types hold `Type` nodes, and a `use` item holds a `UseTree`. Each of those is a node of
-// a lower-ranked tree with an iterative release of its own, so dropping one here costs this release
-// O(1) native frames however deep it is — the invariant on `Nestable::unlink`.
+// place**: a definition's directives and default values hold `ConstInputValue` nodes, its fields'
+// and arguments' types hold `Type` nodes, a `use` item holds a `UseTree`, and an operation and a
+// fragment hold `Selection` nodes and, in their directives, `InputValue` nodes. Each of those is a
+// node of a lower-ranked tree with an iterative release of its own, so dropping one here costs this
+// release O(1) native frames however deep it is — the invariant on `Nestable::unlink`.
 //
 // One concrete instantiation each is enough: `RANK` does not depend on the payload parameters.
 const _: () = assert!(
-  <ConstInputValue<&'static str> as WalkNode>::RANK
-    < <TypeSystemItem<&'static str> as WalkNode>::RANK,
+  <ConstInputValue<&'static str> as WalkNode>::RANK < <PackageItem<&'static str> as WalkNode>::RANK,
   "an item drops constant values in place, so the value tree must rank below the item tree",
 );
 
 const _: () = assert!(
-  <Type<&'static str> as WalkNode>::RANK < <TypeSystemItem<&'static str> as WalkNode>::RANK,
+  <Type<&'static str> as WalkNode>::RANK < <PackageItem<&'static str> as WalkNode>::RANK,
   "an item drops a field's type in place, so the type tree must rank below the item tree",
 );
 
 const _: () = assert!(
-  <UseTree<&'static str> as WalkNode>::RANK < <TypeSystemItem<&'static str> as WalkNode>::RANK,
+  <UseTree<&'static str> as WalkNode>::RANK < <PackageItem<&'static str> as WalkNode>::RANK,
   "an item drops a `use` item's tree in place, so the use tree must rank below the item tree",
 );
 
-impl<S, Span, A: Allocator, Ty> Nestable for TypeSystemItem<S, Span, A, Ty> {
+const _: () = assert!(
+  <Selection<&'static str> as WalkNode>::RANK < <PackageItem<&'static str> as WalkNode>::RANK,
+  "an item drops an operation's selections in place, so the selection tree must rank below the item \
+   tree",
+);
+
+const _: () = assert!(
+  <InputValue<&'static str> as WalkNode>::RANK < <PackageItem<&'static str> as WalkNode>::RANK,
+  "an item drops an operation's argument values in place, so the value tree must rank below the item \
+   tree",
+);
+
+impl<S, Span, A: Allocator, Ty> Nestable for PackageItem<S, Span, A, Ty> {
   type Alloc = A;
   type Children = Vec<Self, A>;
 }
 
-impl<S, Span, A: Allocator, Ty> WalkNode for TypeSystemItem<S, Span, A, Ty> {
-  /// The module item tree: rank 3. It drops constant value, type and use nodes in place — see the
-  /// assertions above — and holds no selection. The constant value tree is rank 2, since a typed
-  /// form holds a type, so this tree ranks above it.
+impl<S, Span, A: Allocator, Ty> WalkNode for PackageItem<S, Span, A, Ty> {
+  /// The module item tree: rank 3. It drops constant value, type, use, selection and value nodes in
+  /// place — see the assertions above. The constant value tree is rank 2, since a typed form holds
+  /// a type, and so is the selection tree, so this tree ranks above both.
   const RANK: u8 = 3;
 
   /// Taken to be so. `Ty` may be a caller's own, and all that can be asked of it is whether it has a
@@ -156,7 +175,11 @@ impl<S, Span, A: Allocator, Ty> WalkNode for TypeSystemItem<S, Span, A, Ty> {
     match self {
       // These arms hold no item. What they hold is a leaf or a node of a lower-ranked tree, which is
       // what the assertions above check.
-      Self::Use(_) | Self::Const(_) | Self::Definition(_) | Self::Extension(_) => None,
+      Self::Use(_)
+      | Self::Const(_)
+      | Self::Definition(_)
+      | Self::Extension(_)
+      | Self::Executable(_) => None,
       // span, description, name — dropped in place, all three leaves.
       Self::Mod(module) => module.items_mut().take_some(),
     }
@@ -174,10 +197,10 @@ impl<S, Span, A: Allocator, Ty> WalkNode for TypeSystemItem<S, Span, A, Ty> {
 
 /// An inline module, `Description? mod Name { ModItem* }`.
 ///
-/// A namespace: its items are a type-system document's — `use` items, modules, definitions and
-/// extensions — and an empty one is a module with nothing in it. No operation and no fragment may
-/// stand in one. A description, when one is written, is the module's own, and the module's span
-/// starts at it.
+/// A namespace: its items are those of the document around it, `use` items, modules, definitions
+/// and extensions, and in a [`PackageDocument`] operations and fragments beside them; an empty one
+/// is a module with nothing in it. A description, when one is written, is the module's own, and the
+/// module's span starts at it.
 ///
 /// # This type declares no `Drop`, and that is load-bearing
 ///
@@ -189,7 +212,7 @@ pub struct ModDefinition<S, Span = SimpleSpan, A: Allocator = Global, Ty = Type<
   span: Span,
   description: Option<StringValue<S, Span>>,
   name: Name<S, Span>,
-  items: Nested<TypeSystemItem<S, Span, A, Ty>, A>,
+  items: Nested<PackageItem<S, Span, A, Ty>, A>,
 }
 
 node_traits!(
@@ -211,7 +234,7 @@ impl<S, Span, A: Allocator, Ty> ModDefinition<S, Span, A, Ty> {
     span: Span,
     description: Option<StringValue<S, Span>>,
     name: Name<S, Span>,
-    items: Nested<TypeSystemItem<S, Span, A, Ty>, A>,
+    items: Nested<PackageItem<S, Span, A, Ty>, A>,
   ) -> Self
   where
     S: Leaf,
@@ -245,19 +268,19 @@ impl<S, Span, A: Allocator, Ty> ModDefinition<S, Span, A, Ty> {
 
   /// Returns the module's items, in source order.
   #[inline]
-  pub fn items(&self) -> &[TypeSystemItem<S, Span, A, Ty>] {
+  pub fn items(&self) -> &[PackageItem<S, Span, A, Ty>] {
     self.items.as_slice()
   }
 
   /// Consumes this module and returns its items.
   #[inline]
-  pub fn into_items(self) -> Nested<TypeSystemItem<S, Span, A, Ty>, A> {
+  pub fn into_items(self) -> Nested<PackageItem<S, Span, A, Ty>, A> {
     self.items
   }
 
   /// The items, for the release to take out where this node lies.
   #[inline]
-  pub(crate) const fn items_mut(&mut self) -> &mut Nested<TypeSystemItem<S, Span, A, Ty>, A> {
+  pub(crate) const fn items_mut(&mut self) -> &mut Nested<PackageItem<S, Span, A, Ty>, A> {
     &mut self.items
   }
 }
@@ -285,7 +308,7 @@ pub struct ModDefinitionComponents<S, Span, A: Allocator, Ty> {
   /// The module's name.
   pub name: Name<S, Span>,
   /// The module's items, in source order.
-  pub items: Nested<TypeSystemItem<S, Span, A, Ty>, A>,
+  pub items: Nested<PackageItem<S, Span, A, Ty>, A>,
 }
 
 node_traits!(
@@ -551,14 +574,24 @@ impl<S, Span, A: Allocator, Ty> IntoSpan<Span> for DocumentItem<S, Span, A, Ty> 
   }
 }
 
-/// A GraphQLx type-system document, whose entries are [`TypeSystemItem`]s.
+/// A GraphQLx package's document, whose entries are [`PackageItem`]s: the type system, and
+/// operations and fragments beside it.
+pub type PackageDocument<
+  S,
+  Span = SimpleSpan,
+  A = Global,
+  Ty = Type<S, Span, A>,
+  Container = DefaultVec<PackageItem<S, Span, A, Ty>, A>,
+> = crate::executable::Document<PackageItem<S, Span, A, Ty>, Span, Container>;
+
+/// A GraphQLx type-system document: a [`PackageDocument`] with no operation and no fragment in it.
 pub type TypeSystemDocument<
   S,
   Span = SimpleSpan,
   A = Global,
   Ty = Type<S, Span, A>,
-  Container = DefaultVec<TypeSystemItem<S, Span, A, Ty>, A>,
-> = crate::executable::Document<TypeSystemItem<S, Span, A, Ty>, Span, Container>;
+  Container = DefaultVec<PackageItem<S, Span, A, Ty>, A>,
+> = PackageDocument<S, Span, A, Ty, Container>;
 
 /// A GraphQLx executable document, whose entries are `use` items and executable definitions.
 pub type ExecutableDocument<

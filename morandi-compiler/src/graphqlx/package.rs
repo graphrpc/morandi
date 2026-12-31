@@ -46,8 +46,9 @@ impl<S> SourceFile<S> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, IsVariant)]
 #[non_exhaustive]
 pub enum Layout {
-  /// Directory modules: a file's path is its module's path, so `store/orders.graphqlx` is the
-  /// module `~::store::orders`.
+  /// Directory modules: a file is in the module of its directory, so what `store/orders.graphqlx`
+  /// defines is in `~::store`, beside what the other files of `store` define. A file's own name
+  /// names no module.
   Directory,
   /// One module for the whole package, every file merged into it, as a GraphQL schema split across
   /// files is merged.

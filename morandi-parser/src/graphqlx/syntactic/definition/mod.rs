@@ -42,11 +42,12 @@ use crate::{
       EnumValuesDefinition, FieldDefinition, FieldsDefinition, ImplementInterfaces,
       InputFieldsDefinition, InputObjectTypeDefinition, InputObjectTypeExtension,
       InputValueDefinition, InterfaceTypeDefinition, InterfaceTypeExtension, Location, Name,
-      ObjectTypeDefinition, ObjectTypeExtension, OperationType, RootOperationTypeDefinition,
-      RootOperationTypesDefinition, ScalarTypeDefinition, ScalarTypeExtension, SchemaDefinition,
-      SchemaExtension, StringValue, TypeAliasDefinition, TypeDefinition, TypeExtension,
-      TypeSystemDefinition, TypeSystemDefinitionOrExtension, TypeSystemDocument,
-      TypeSystemExtension, UnionMemberTypes, UnionTypeDefinition, UnionTypeExtension, WhereClause,
+      ObjectTypeDefinition, ObjectTypeExtension, OperationType, PackageDocument,
+      RootOperationTypeDefinition, RootOperationTypesDefinition, ScalarTypeDefinition,
+      ScalarTypeExtension, SchemaDefinition, SchemaExtension, StringValue, TypeAliasDefinition,
+      TypeDefinition, TypeExtension, TypeSystemDefinition, TypeSystemDefinitionOrExtension,
+      TypeSystemDocument, TypeSystemExtension, UnionMemberTypes, UnionTypeDefinition,
+      UnionTypeExtension, WhereClause,
     },
     error::Expectation,
   },
@@ -126,8 +127,9 @@ pub use extension::{
 
 mod document;
 pub use document::{
-  described_type_system_definition, mod_definition, type_system_definition,
-  type_system_definition_or_extension, type_system_document, type_system_item,
+  described_type_system_definition, mod_definition, package_document, package_item,
+  type_system_definition, type_system_definition_or_extension, type_system_document,
+  type_system_item,
 };
 pub(super) use document::{eat_type_system_definition, mod_definition_after_keyword};
 

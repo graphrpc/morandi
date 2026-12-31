@@ -162,7 +162,8 @@ pub enum Expectation {
   /// stand at.
   ///
   /// Raised at the `{`: behind type arguments wherever the item stands, and behind a bare path where
-  /// no query may begin after the item, at a type-system document's root and in a module's body.
+  /// no shorthand query may begin after the item, at the root of a type-system document or of a
+  /// package's, and in a module's body.
   BlockAtItemEnd,
   /// The next item, since the default of an object or an input object is derived from its fields:
   /// what follows an object's or an input object's body in place of a default.
@@ -173,6 +174,11 @@ pub enum Expectation {
   ///
   /// Raised at a `<` behind the name.
   ConstantColon,
+  /// An operation with its keyword and its name: what a package's document offers where a `{`
+  /// stands in an item's place, the shorthand that a query pasted out of an explorer begins with.
+  ///
+  /// Raised at the `{`.
+  NamedOperation,
 }
 
 /// What a message says was expected, as the object of "expected …": punctuation and keywords in
@@ -239,6 +245,9 @@ impl core::fmt::Display for Expectation {
          fields",
       ),
       Self::ConstantColon => f.write_str("`:`, since a constant takes no type parameter"),
+      Self::NamedOperation => f.write_str(
+        "an operation with a name, `query Name { … }`, since a program calls it by that",
+      ),
     }
   }
 }

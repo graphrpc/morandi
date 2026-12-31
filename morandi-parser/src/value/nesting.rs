@@ -244,7 +244,7 @@
 //!   so neither is a payload; `Span` is dropped in place and takes the bound.
 //! * the six value enums, both `Type` families, both `Selection`s and `UseTree` — their
 //!   parameters are `S`, `Span` and `I`, bounded at the doors that seat them.
-//! * `TypeSystemItem` — `S` and `Span` are bounded where a module seats them, and its residual is
+//! * `PackageItem` — `S` and `Span` are bounded where a module seats them, and its residual is
 //!   the bullet above.
 //! * `Absent<N>` is uninhabited.
 //!

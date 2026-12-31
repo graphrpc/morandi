@@ -437,7 +437,7 @@ pub(crate) fn document<'inp, C: GraphqlxLosslessContext<'inp>>(
   })
 }
 
-/// `TypeSystemItem+` — the SDL-only root.
+/// `PackageItem+` with no operation and no fragment among them — the SDL-only root.
 ///
 /// [`document`]'s loop over the SDL-only dispatcher, written out rather than shared: a
 /// higher-ranked `fn` parameter would be the only way to abstract over the three dispatchers, and

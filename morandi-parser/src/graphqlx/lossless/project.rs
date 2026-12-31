@@ -703,15 +703,16 @@ use crate::{
       InputObjectTypeExtensionData, InputValue, IntValue, InterfaceTypeDefinition,
       InterfaceTypeExtension, List, Map, MapEntry, ModDefinition, Name, NamedOperationDefinition,
       Nest, Nested, NullValue, Object, ObjectField, ObjectTypeDefinition, ObjectTypeExtension,
-      OperationDefinition, OperationType, ParenValue, ParentRoot, Path, PathRoot, PrefixOperator,
-      RootOperationTypeDefinition, RootOperationTypesDefinition, ScalarTypeDefinition,
-      ScalarTypeExtension, ScalarTypeExtensionData, SchemaDefinition, SchemaExtension, Selection,
-      SelectionSet, Set, SourcePrefix, StringValue, TermOperators, Type, TypeAliasDefinition,
-      TypeCondition, TypeDefinition, TypeExtension, TypeGenerics, TypePath, TypeSystemDefinition,
-      TypeSystemDocument, TypeSystemExtension, TypeSystemItem, TypedObjectValue, TypedValue,
-      UnionMemberTypes, UnionTypeDefinition, UnionTypeExtension, UnionTypeExtensionData,
-      UseDefinition, UseOrExecutableDefinition, UsePrefix, UseTree, UseTreeKind,
-      VariableDefinition, VariableValue, VariablesDefinition, WhereClause, WherePredicate,
+      OperationDefinition, OperationType, PackageItem, ParenValue, ParentRoot, Path, PathRoot,
+      PrefixOperator, RootOperationTypeDefinition, RootOperationTypesDefinition,
+      ScalarTypeDefinition, ScalarTypeExtension, ScalarTypeExtensionData, SchemaDefinition,
+      SchemaExtension, Selection, SelectionSet, Set, SourcePrefix, StringValue, TermOperators,
+      Type, TypeAliasDefinition, TypeCondition, TypeDefinition, TypeExtension, TypeGenerics,
+      TypePath, TypeSystemDefinition, TypeSystemDocument, TypeSystemExtension, TypedObjectValue,
+      TypedValue, UnionMemberTypes, UnionTypeDefinition, UnionTypeExtension,
+      UnionTypeExtensionData, UseDefinition, UseOrExecutableDefinition, UsePrefix, UseTree,
+      UseTreeKind, VariableDefinition, VariableValue, VariablesDefinition, WhereClause,
+      WherePredicate,
     },
     expression::{tree_binary, tree_prefix},
     kinds::{GraphQLxLang, SyntaxKind},
@@ -1419,7 +1420,7 @@ fn recoverable_entry<'src>(
 fn recoverable_type_system_entry<'src>(
   node: Node<'_>,
   source: &'src str,
-) -> Out<RecoveredEntry<TypeSystemItem<&'src str>>> {
+) -> Out<RecoveredEntry<PackageItem<&'src str>>> {
   // Compared raw: nothing has checked this node's kind yet, and a module's is all that is asked
   // of it here.
   if node.green().kind() == raw_of(K::ModDefinition) {
@@ -1429,7 +1430,7 @@ fn recoverable_type_system_entry<'src>(
       recovery: inside,
     } = recovered_mod(node, source)?;
     return Ok(RecoveredEntry {
-      node: TypeSystemItem::Mod(module),
+      node: PackageItem::Mod(module),
       range: extent,
       recovery: inside,
     });
@@ -1450,7 +1451,7 @@ fn recoverable_type_system_entry<'src>(
 fn recoverable_item<'src>(
   node: Node<'_>,
   source: &'src str,
-) -> Out<(TypeSystemItem<&'src str>, TextRange)> {
+) -> Out<(PackageItem<&'src str>, TextRange)> {
   scan_holes(node)?;
   type_system_entry(node, source)
 }
@@ -1988,13 +1989,13 @@ fn document_entry<'src>(
   ))
 }
 
-/// [`document`]'s SDL-only twin, over the `TypeSystemItem+` root.
+/// [`document`]'s SDL-only twin, over the root that holds `PackageItem+` and no executable one.
 fn type_system_document<'src>(
   node: Node<'_>,
   source: &'src str,
 ) -> Out<TypeSystemDocument<&'src str>> {
-  // `TypeSystemItem+` — rubble exactly as at the mixed root, and an
-  // executable definition is not in this root's run at all, so `end` refuses it at its own range.
+  // `PackageItem+` — rubble exactly as at the mixed root, and an executable definition is not in
+  // this root's run at all, so `end` refuses it at its own range.
   let mut cursor = Cursor::new(node);
   let entries = cursor.many1(&TYPE_SYSTEM_ENTRY_KINDS, None, "a definition")?;
   cursor.end()?;
@@ -2018,21 +2019,21 @@ fn type_system_document<'src>(
 fn type_system_entry<'src>(
   node: Node<'_>,
   source: &'src str,
-) -> Out<(TypeSystemItem<&'src str>, TextRange)> {
+) -> Out<(PackageItem<&'src str>, TextRange)> {
   if node.kind() == K::UseDefinition {
     let (item, extent) = use_definition(node, source)?;
-    return Ok((TypeSystemItem::Use(item), extent));
+    return Ok((PackageItem::Use(item), extent));
   }
   if node.kind() == K::ModDefinition {
     let (module, extent) = mod_definition(node, source)?;
-    return Ok((TypeSystemItem::Mod(module), extent));
+    return Ok((PackageItem::Mod(module), extent));
   }
   if node.kind() == K::ConstDefinition {
     let (constant, extent) = const_definition(node, source)?;
-    return Ok((TypeSystemItem::Const(Box::new(constant)), extent));
+    return Ok((PackageItem::Const(Box::new(constant)), extent));
   }
   if let Some((extension, extent)) = type_system_extension(node, source)? {
-    return Ok((TypeSystemItem::Extension(extension), extent));
+    return Ok((PackageItem::Extension(extension), extent));
   }
   let HoistedDefinition {
     description,
@@ -2040,7 +2041,7 @@ fn type_system_entry<'src>(
     range: outer,
   } = type_system_definition(node, source)?;
   Ok((
-    TypeSystemItem::Definition(Described::new(to_span(outer), description, definition)),
+    PackageItem::Definition(Described::new(to_span(outer), description, definition)),
     outer,
   ))
 }
@@ -2382,7 +2383,7 @@ struct ModFrame<'g, 'src> {
   cursor: Cursor<'g>,
   description: Option<StringValue<&'src str>>,
   name: Name<&'src str>,
-  items: Vec<TypeSystemItem<&'src str>>,
+  items: Vec<PackageItem<&'src str>>,
 }
 
 /// Read a module as far as its body: `Description? mod Name {`.
@@ -2456,7 +2457,7 @@ fn mod_definition<'src>(
       return Ok((module, extent));
     };
     parent.cursor.extent.cover(extent);
-    parent.items.push(TypeSystemItem::Mod(module));
+    parent.items.push(PackageItem::Mod(module));
     frame = parent;
   }
 }
@@ -2548,7 +2549,7 @@ fn recovered_mod<'src>(
       });
     };
     parent.cursor.extent.cover(extent);
-    parent.items.push(TypeSystemItem::Mod(module));
+    parent.items.push(PackageItem::Mod(module));
     frame = parent;
   }
 }

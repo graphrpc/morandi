@@ -46,8 +46,8 @@ use std::{
 };
 
 use morandi_parser::graphqlx::ast::{
-  ConstDefinition, DescribedTypeSystemDefinition, ModDefinition, Name, StringValue, TypeDefinition,
-  TypeSystemDefinition, TypeSystemDocument, TypeSystemExtension, TypeSystemItem,
+  ConstDefinition, DescribedTypeSystemDefinition, ModDefinition, Name, PackageItem, StringValue,
+  TypeDefinition, TypeSystemDefinition, TypeSystemDocument, TypeSystemExtension,
 };
 use tokora::{diagnostic::Location, span::AsSpan};
 
@@ -98,7 +98,7 @@ pub(crate) struct Collected<'d, 'a> {
 /// has none.
 pub(crate) enum Items<'d, 'a> {
   /// A document of text.
-  Text(Vec<&'d TypeSystemItem<&'a str>>),
+  Text(Vec<&'d PackageItem<&'a str>>),
 }
 
 /// An item the walk kept: the module it is in, its source, and its index among that source's
@@ -294,7 +294,7 @@ pub(crate) fn unknown_item(reporter: &mut Reporter, at: Location) {
 
 /// One list of items being walked, a document's or a `mod`'s, and the module they are in.
 struct Frame<'d, S> {
-  items: &'d [TypeSystemItem<S>],
+  items: &'d [PackageItem<S>],
   /// The index of the next item to walk.
   next: usize,
   /// The module's node.
@@ -428,9 +428,9 @@ impl<'d> Walk<'d, '_> {
     document: &'d TypeSystemDocument<S>,
     source: SourceId,
     module: u32,
-  ) -> Vec<&'d TypeSystemItem<S>> {
+  ) -> Vec<&'d PackageItem<S>> {
     self.widths.source(source.get());
-    let mut walked: Vec<&'d TypeSystemItem<S>> = Vec::new();
+    let mut walked: Vec<&'d PackageItem<S>> = Vec::new();
     let mut stack: Vec<Frame<'d, S>> = Vec::new();
     stack.push(Frame {
       items: document.definitions(),
@@ -444,7 +444,7 @@ impl<'d> Walk<'d, '_> {
       if self.full {
         break;
       }
-      let items: &'d [TypeSystemItem<S>] = frame.items;
+      let items: &'d [PackageItem<S>] = frame.items;
       let next: usize = frame.next;
       let module: u32 = frame.module;
       let Some(item) = items.get(next) else {
@@ -460,7 +460,7 @@ impl<'d> Walk<'d, '_> {
       walked.push(item);
       let before = self.reportable();
       match item {
-        TypeSystemItem::Mod(declaration) => {
+        PackageItem::Mod(declaration) => {
           if let Some(child) = self.declare(declaration, source, module) {
             stack.push(Frame {
               items: declaration.items(),
@@ -469,8 +469,8 @@ impl<'d> Walk<'d, '_> {
             });
           }
         }
-        TypeSystemItem::Definition(described) => self.definition(described, placed),
-        TypeSystemItem::Extension(extension) => {
+        PackageItem::Definition(described) => self.definition(described, placed),
+        PackageItem::Extension(extension) => {
           self.widths.extension(extension);
           self.admit_written();
           match extension {
@@ -480,13 +480,13 @@ impl<'d> Walk<'d, '_> {
             }
           }
         }
-        TypeSystemItem::Use(declaration) => {
+        PackageItem::Use(declaration) => {
           self.widths.use_item(declaration);
           self.admit_written();
           self.uses.push(placed);
         }
-        TypeSystemItem::Const(constant) => self.constant(constant, placed),
-        // `TypeSystemItem` is `#[non_exhaustive]`, and an item of a kind this walk does not know
+        PackageItem::Const(constant) => self.constant(constant, placed),
+        // `PackageItem` is `#[non_exhaustive]`, and an item of a kind this walk does not know
         // may declare what it cannot place. It is counted, and reported below, once per file; and a
         // debug build refuses the count once the walk ends, so a parser that grows a kind fails
         // every analysis test until the walk places it.

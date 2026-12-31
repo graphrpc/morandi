@@ -916,7 +916,7 @@ where
 {
   match inp.peek()? {
     Some(Kind::LBrace) if ITEM_END => {
-      if !place.admits_executable() {
+      if !place.admits_shorthand() {
         return Err(unexpected(inp, Expectation::BlockAtItemEnd));
       }
     }
