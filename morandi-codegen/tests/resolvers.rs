@@ -21,18 +21,22 @@ use morandi_codegen::{
 #[path = "support/golden.rs"]
 mod golden;
 
-/// A directory of its own for one test, with the schema `text` in `file_name`.
-fn build_named(
+/// A directory of its own for one test, with the schema `text` in `file_name` and optional `calls`.
+fn build_with(
   name: &str,
   file_name: &str,
   text: &str,
-  calls: Calls,
+  calls: Option<Calls>,
 ) -> Result<(String, String), String> {
   let dir = std::env::temp_dir().join(format!("morandi-resolvers-{}-{name}", std::process::id()));
   let schema = dir.join("schema");
   std::fs::create_dir_all(&schema).expect("a directory for the test");
   std::fs::write(schema.join(file_name), text).expect("the schema is written");
-  let built = graphql(&schema).with_calls(calls).write_into(&dir, "shop");
+  let mut builder = graphql(&schema);
+  if let Some(calls) = calls {
+    builder = builder.with_calls(calls);
+  }
+  let built = builder.write_into(&dir, "shop");
   let read = built.map(|files| {
     (
       std::fs::read_to_string(files.rust()).expect("the Rust file"),
@@ -41,6 +45,16 @@ fn build_named(
   });
   std::fs::remove_dir_all(&dir).expect("the directory is removed");
   read.map_err(|failed| failed.to_string())
+}
+
+/// A directory of its own for one test, with the schema `text` in `file_name`.
+fn build_named(
+  name: &str,
+  file_name: &str,
+  text: &str,
+  calls: Calls,
+) -> Result<(String, String), String> {
+  build_with(name, file_name, text, Some(calls))
 }
 
 /// A directory of its own for one test, with the schema `text`.
@@ -120,18 +134,33 @@ macro_rules! refusals {
 }
 
 refusals! {
-  a_word_on_an_interface: Shared,
-    "type Query { a: A } interface N { x: Int @resolve } type A implements N { x: Int }"
-    => ["error[morandi::codegen::resolve-misuse]: `@resolve` stands on an interface's field, and a resolver answers an object's"];
-  now_and_blocking: Shared,
-    "type Query { a: A } type A { x: Int @resolve(now: true, blocking: true) }"
-    => ["error[morandi::codegen::resolve-misuse]: `@resolve` says both `now` and `blocking`"];
-  now_at_a_root: Shared,
-    "type Query { a: Int @resolve(now: true) }"
-    => ["error[morandi::codegen::resolve-misuse]: `@resolve(now: true)` stands on a root's field, which has no parent to read"];
+  two_words_on_a_field: Shared,
+    "type Query { a: A } type A { x: Int @sync @blocking }"
+    => ["error[morandi::codegen::resolve-misuse]: `@sync` and `@blocking` both stand on `A.x`"];
+  two_words_on_an_object: Shared,
+    "type Query { a: A } type A @async @sync { x: Int }"
+    => ["error[morandi::codegen::resolve-misuse]: `@async` and `@sync` both stand on `A`"];
+  two_words_across_extension: Shared,
+    "type Query { a: A } type A @sync { x: Int } extend type A @blocking { y(n: Int): Int }"
+    => ["error[morandi::codegen::resolve-misuse]: `@sync` and `@blocking` both stand on `A`"];
+  two_words_on_schema: Shared,
+    "extend schema @sync @async type Query { a: Int }"
+    => ["error[morandi::codegen::resolve-misuse]: `@sync` and `@async` both stand on the schema"];
   blocking_on_one_thread: Local,
-    "type Query { a: A } type A { x: Int @resolve(blocking: true) }"
-    => ["error[morandi::codegen::resolve-misuse]: `@resolve(blocking: true)` stands in a program whose calls stay on one thread, and would stop it"];
+    "type Query { a: A } type A { x: Int @blocking }"
+    => ["error[morandi::codegen::resolve-misuse]: `@blocking` stands on `A.x` in a program whose calls stay on one thread, and would stop it"];
+  async_in_blocking_program: Blocking,
+    "type Query { a: A } type A { x: Int @async }"
+    => ["error[morandi::codegen::resolve-misuse]: `@async` stands on `A.x` in a program of `Calls::Blocking`, which has no futures"];
+  async_on_schema_in_blocking_program: Blocking,
+    "extend schema @async type Query { a: Int }"
+    => ["error[morandi::codegen::resolve-misuse]: `@async` stands on the schema in a program of `Calls::Blocking`, which has no futures"];
+  local_disagrees_with_shared: Shared,
+    "extend schema @local type Query { a: Int }"
+    => ["error[morandi::codegen::resolve-misuse]: `@local` on the schema disagrees with `with_calls(Calls::Shared)`"];
+  local_disagrees_with_blocking: Blocking,
+    "extend schema @local type Query { a: Int }"
+    => ["error[morandi::codegen::resolve-misuse]: `@local` on the schema disagrees with `with_calls(Calls::Blocking)`"];
   a_subscription: Shared,
     "type Query { a: Int } type Subscription { b: Int }"
     => ["error[morandi::codegen::unsupported]: `Subscription` is the root of the subscriptions, and no resolver answers one yet"];
@@ -148,18 +177,32 @@ refusals! {
     "type Query { a: QueryResolver } type QueryResolver { x: Int }"
     => ["error[morandi::codegen::name-collision]: the plugin `resolver` adds `QueryResolver` for `Query`, and the generator's item for `QueryResolver` has that name in the module `schema` already"];
   a_word_twice: Shared,
-    "type Query { a: A } type A { x: Int @resolve @resolve }"
-    => ["error[morandi::codegen::analysis-not-ok]: the analysis is not ok: it reports `morandi::schema::duplicate-directive-use`", "error[morandi::schema::duplicate-directive-use]: the directive `@resolve` is applied to the field `x` of `A` again, and it is not repeatable"];
+    "type Query { a: A } type A { x: Int @async @async }"
+    => ["error[morandi::codegen::analysis-not-ok]: the analysis is not ok: it reports `morandi::schema::duplicate-directive-use`", "error[morandi::schema::duplicate-directive-use]: the directive `@async` is applied to the field `x` of `A` again, and it is not repeatable"];
+  a_word_twice_by_extension: Shared,
+    "type Query { a: A } type A @sync { x: Int } extend type A @sync { y: Int }"
+    => ["error[morandi::codegen::analysis-not-ok]: the analysis is not ok: it reports `morandi::schema::duplicate-directive-use`", "error[morandi::schema::duplicate-directive-use]: the directive `@sync` is applied to the type `A` again, and it is not repeatable"];
   a_word_that_it_has_not: Shared,
-    "type Query { a: A } type A { x: Int @resolve(needs: [\"x\"]) }"
-    => ["error[morandi::codegen::analysis-not-ok]: the analysis is not ok: it reports `morandi::schema::undefined-directive-argument`", "error[morandi::schema::undefined-directive-argument]: the directive `@resolve` declares no argument named `needs`"];
+    "type Query { a: A } type A { x: Int @async(needs: [\"x\"]) }"
+    => ["error[morandi::codegen::analysis-not-ok]: the analysis is not ok: it reports `morandi::schema::undefined-directive-argument`", "error[morandi::schema::undefined-directive-argument]: the directive `@async` declares no argument named `needs`"];
+  word_on_union: Shared,
+    "type Query { u: U } type A { x: Int } union U @sync = A"
+    => ["error[morandi::codegen::analysis-not-ok]: the analysis is not ok: it reports `morandi::schema::unsupported-directive-location`", "error[morandi::schema::unsupported-directive-location]: the directive `@sync` is applied to a union, and its definition does not list `UNION`"];
+  word_on_input: Shared,
+    "type Query { f(i: In): Int } input In @sync { x: Int }"
+    => ["error[morandi::codegen::analysis-not-ok]: the analysis is not ok: it reports `morandi::schema::unsupported-directive-location`", "error[morandi::schema::unsupported-directive-location]: the directive `@sync` is applied to an input object, and its definition does not list `INPUT_OBJECT`"];
+  word_on_enum: Shared,
+    "type Query { c: Color } enum Color @sync { RED }"
+    => ["error[morandi::codegen::analysis-not-ok]: the analysis is not ok: it reports `morandi::schema::unsupported-directive-location`", "error[morandi::schema::unsupported-directive-location]: the directive `@sync` is applied to an enum, and its definition does not list `ENUM`"];
+  word_on_scalar: Shared,
+    "type Query { d: Day } scalar Day @sync"
+    => ["error[morandi::codegen::analysis-not-ok]: the analysis is not ok: it reports `morandi::schema::unsupported-directive-location`", "error[morandi::schema::unsupported-directive-location]: the directive `@sync` is applied to a scalar, and its definition does not list `SCALAR`"];
 }
 
 /// A blocking resolver takes a level and is no future, and a root's is asked in the same way.
 #[test]
 fn blocking_in_a_shared_program() {
-  let text =
-    "type Query { a: A @resolve(blocking: true) } type A { x: Int @resolve(blocking: true) }";
+  let text = "type Query { a: A @blocking } type A { x: Int @blocking }";
   let (file, _) = build("blocking-word", text, Calls::Shared).expect("it is written");
   let file = resolvers(&file);
   assert!(!file.contains("Future"), "{file}");
@@ -180,16 +223,16 @@ fn a_long_trait_is_told_shortly() {
   assert!(file.contains("`f6`, `f7`, and 2 more\""), "{file}");
 }
 
-/// A build of one's own: another name for the package, another plugin, and the base as a package, where a
-/// schema's own `@resolve` is not the one that is read.
+/// A build of one's own: another name for the package, another plugin, and the base as a package,
+/// where a schema's own `@sync` stands beside `^::resolver::sync` and is not read as ours.
 #[test]
 fn a_build_of_ones_own() {
   let options = CodegenOptions::new();
   let words = [&resolver::words(&options)];
-  let text = "use ^::resolver::resolve as asked\n\
-              directive @resolve(now: Boolean) on FIELD_DEFINITION\n\
+  let text = "use ^::resolver::sync as asked\n\
+              directive @sync on FIELD_DEFINITION\n\
               type Query { a: A }\n\
-              type A { mine: Int @resolve(now: true)  theirs: Int @asked(now: true) }\n";
+              type A { mine: Int @sync  theirs: Int @asked }\n";
   let root: Package<&str> = Package::new("app", Layout::Flat, Tier::Std)
     .with_files([SourceFile::new("app.graphqlx", text)]);
   let generator = Base::new(options);
@@ -280,7 +323,7 @@ fn extern_scalar_passes() {
 
 /// An unserved object implementing a served interface (`implements Node` alone — `Node` is never
 /// named at a field position, so `Attic` is not reached) still removes the interface getter when it
-/// marks that field `@resolve`, and `morandi::codegen::getter-left-out` warns about it.
+/// marks that field `@async`, and `morandi::codegen::getter-left-out` warns about it.
 #[test]
 fn unreached_implementor_of_served_interface_warns_getter_left_out() {
   let options = CodegenOptions::new().with_base_form(morandi_codegen::BaseForm::File);
@@ -288,7 +331,7 @@ fn unreached_implementor_of_served_interface_warns_getter_left_out() {
   let text = "type Query { product: Product }\n\
               interface Node { id: ID! }\n\
               type Product implements Node { id: ID! }\n\
-              type Attic implements Node { id: ID! @resolve }\n";
+              type Attic implements Node { id: ID! @async }\n";
   let root: Package<&str> = Package::new("schema", Layout::Flat, Tier::Std)
     .with_files([SourceFile::new("shop.graphql", text)]);
   let generator = Base::new(options);
@@ -323,8 +366,8 @@ fn schema_names_do_not_collide_with_generated_parameters_or_locals() {
                 row: Int!\n\
                 cx: Int!\n\
                 args: Int!\n\
-                live(args: Int): Int! @resolve(now: true)\n\
-                batch: Int! @resolve\n\
+                live(args: Int): Int! @sync\n\
+                batch: Int! @async\n\
               }\n\
               input K @oneOf { id: ID }\n\
               input KPres { note: String @rust(presence: true)  fields: Int }\n\
@@ -350,11 +393,11 @@ fn schema_names_do_not_collide_with_generated_parameters_or_locals() {
 fn package_form_ignores_root_directive_in_same_filename() {
   let options = CodegenOptions::new();
   let words = [&resolver::words(&options)];
-  let text = "directive @resolve on FIELD_DEFINITION\n\
+  let text = "directive @sync on FIELD_DEFINITION\n\
               type Query { product: Product }\n\
               type Product {\n\
-                stored: Int! @resolve\n\
-                live: Int! @^::resolver::resolve(now: true)\n\
+                stored: Int! @sync\n\
+                live: Int! @^::resolver::sync\n\
               }\n";
   // Root file shares the default downstream filename `builtin.graphqlx`.
   let root: Package<&str> = Package::new("shop", Layout::Flat, Tier::Std)
@@ -532,7 +575,7 @@ fn mismatched_base_form_still_finds_registered_resolve_directive() {
   let words = [&resolver::words(&pkg_options)];
   let file_options = CodegenOptions::new().with_base_form(morandi_codegen::BaseForm::File);
   let text = "type Query { item: Item }\n\
-              type Item { cost: Int @resolve }\n";
+              type Item { cost: Int @async }\n";
   let root: Package<&str> = Package::new("schema", Layout::Flat, Tier::Std)
     .with_files([SourceFile::new("shop.graphql", text)]);
   let generator = Base::new(file_options);
@@ -559,7 +602,7 @@ fn mismatched_base_form_still_finds_registered_resolve_directive() {
   let file_words_opts = CodegenOptions::new().with_base_form(morandi_codegen::BaseForm::File);
   let file_words = [&resolver::words(&file_words_opts)];
   let pkg_text = "type Query { item: Item }\n\
-                  type Item { cost: Int @^::resolver::resolve }\n";
+                  type Item { cost: Int @^::resolver::async }\n";
   let root: Package<&str> = Package::new("shop", Layout::Flat, Tier::Std)
     .with_files([SourceFile::new("shop.graphqlx", pkg_text)]);
   let generator = Base::new(CodegenOptions::new());
@@ -632,7 +675,7 @@ fn static_reference_extern_scalar_passes_while_builtin_refs_fail() {
 fn example_qualifies_local_type_and_preserves_crate_path() {
   let text = "scalar Price @extern(lang: \"rust\", type: \"crate::money::Item\")\n\
               type Query { item: Item }\n\
-              type Item { price: Price @resolve }\n";
+              type Item { price: Price @async }\n";
   let (file, _) = build_named("crate-path-collision", "shop.graphqlx", text, Calls::Shared)
     .expect("schema builds");
   let docs = doc_comments(&file);
@@ -659,7 +702,7 @@ fn file_form_resolve_works_beside_unrelated_resolver_dependency() {
       "type Extra { x: Int! }\n",
     )]);
   let text = "type Query { item: Item }\n\
-              type Item { price: Int! @resolve }\n";
+              type Item { price: Int! @async }\n";
   let root: Package<&str> = Package::new("schema", Layout::Flat, Tier::Std)
     .with_dependencies(["resolver"])
     .with_files([SourceFile::new("shop.graphqlx", text)]);
@@ -708,10 +751,10 @@ fn file_form_resolve_ignores_resolver_dependency_defining_same_file_and_directiv
   let dep: Package<&str> =
     Package::new("resolver", Layout::Flat, Tier::Std).with_files([SourceFile::new(
       "resolver-builtin.graphqlx",
-      "directive @resolve on FIELD_DEFINITION\n",
+      "directive @sync on FIELD_DEFINITION\n",
     )]);
   let text = "type Query { item: Item }\n\
-              type Item { price: Int! @resolve(now: true) }\n";
+              type Item { price: Int! @sync }\n";
   let root: Package<&str> = Package::new("schema", Layout::Flat, Tier::Std)
     .with_dependencies(["resolver"])
     .with_files([SourceFile::new("shop.graphqlx", text)]);
@@ -1167,7 +1210,7 @@ fn unregistered_resolver_words_are_refused() {
       output.diagnostics()
     );
 
-    // A registered downstream that does not define `@resolve` is also refused.
+    // A registered downstream that does not define the resolver words is also refused.
     let other =
       morandi_codegen::Downstream::new("other", &options).with_definitions("scalar Extra\n");
     let downstreams = [&other];
@@ -1184,7 +1227,7 @@ fn unregistered_resolver_words_are_refused() {
     .into_output();
     assert!(
       output.file().is_none(),
-      "{form:?}: downstream without @resolve must refuse generation"
+      "{form:?}: downstream without resolver words must refuse generation"
     );
     assert!(
       output
@@ -1194,5 +1237,640 @@ fn unregistered_resolver_words_are_refused() {
       "{form:?}: expected model-error, got {:#?}",
       output.diagnostics()
     );
+  }
+}
+
+#[test]
+fn ladder_each_step_alone() {
+  // 1. Own field alone.
+  let (file, _) = build(
+    "ladder-own-field",
+    "type Query { a: A }\n\
+     type A { s: Int @sync  b: Int @blocking  l: Int @async }\n",
+    Calls::Shared,
+  )
+  .expect("own-field ladder builds");
+  let compact: String = resolvers(&file).split_whitespace().collect();
+  assert!(compact.contains("\"s\",::morandi_resolver::now("), "{file}");
+  assert!(
+    compact.contains("\"b\",::morandi_resolver::blocking("),
+    "{file}"
+  );
+  assert!(compact.contains("\"l\",::morandi_resolver::level("), "{file}");
+
+  // 2. Own type alone (applies to methods on the type).
+  let (file, _) = build(
+    "ladder-own-type",
+    "type Query { a: A  b: B }\n\
+     type A @sync { x(n: Int): Int }\n\
+     type B @blocking { y(n: Int): Int }\n",
+    Calls::Shared,
+  )
+  .expect("own-type ladder builds");
+  let compact: String = resolvers(&file).split_whitespace().collect();
+  assert!(compact.contains("\"x\",::morandi_resolver::now("), "{file}");
+  assert!(
+    compact.contains("\"y\",::morandi_resolver::blocking("),
+    "{file}"
+  );
+
+  // 3. Interface's field alone (gives object a method and chooses its form).
+  let (file, _) = build(
+    "ladder-iface-field",
+    "type Query { a: A }\n\
+     interface I { s: Int @sync  b: Int @blocking  l: Int @async }\n\
+     type A implements I { s: Int  b: Int  l: Int }\n",
+    Calls::Shared,
+  )
+  .expect("interface-field ladder builds");
+  let compact: String = resolvers(&file).split_whitespace().collect();
+  assert!(compact.contains("\"s\",::morandi_resolver::now("), "{file}");
+  assert!(
+    compact.contains("\"b\",::morandi_resolver::blocking("),
+    "{file}"
+  );
+  assert!(compact.contains("\"l\",::morandi_resolver::level("), "{file}");
+
+  // 4. Interface alone (applies to methods of implementing objects).
+  let (file, _) = build(
+    "ladder-iface",
+    "type Query { a: A  b: B }\n\
+     interface S @sync { x(n: Int): Int }\n\
+     interface Blk @blocking { y(n: Int): Int }\n\
+     type A implements S { x(n: Int): Int }\n\
+     type B implements Blk { y(n: Int): Int }\n",
+    Calls::Shared,
+  )
+  .expect("interface ladder builds");
+  let compact: String = resolvers(&file).split_whitespace().collect();
+  assert!(compact.contains("\"x\",::morandi_resolver::now("), "{file}");
+  assert!(
+    compact.contains("\"y\",::morandi_resolver::blocking("),
+    "{file}"
+  );
+
+  // 5. Schema alone (applies to methods across the schema).
+  let (file, _) = build(
+    "ladder-schema",
+    "extend schema @sync\n\
+     type Query { a: A }\n\
+     type A { x(n: Int): Int }\n",
+    Calls::Shared,
+  )
+  .expect("schema ladder builds");
+  let compact: String = resolvers(&file).split_whitespace().collect();
+  assert!(compact.contains("\"a\",::morandi_resolver::now("), "{file}");
+  assert!(compact.contains("\"x\",::morandi_resolver::now("), "{file}");
+  assert!(!compact.contains("Future"), "{file}");
+
+  // 6. Default with no marks: `@async` under Shared, plain blocking under Blocking.
+  let default_sdl = "type Query { a: A }\ntype A { x(n: Int): Int }\n";
+  let (shared_file, _) =
+    build("ladder-default-shared", default_sdl, Calls::Shared).expect("shared default builds");
+  let shared_compact: String = resolvers(&shared_file).split_whitespace().collect();
+  assert!(
+    shared_compact.contains("\"a\",::morandi_resolver::root("),
+    "{shared_file}"
+  );
+  assert!(
+    shared_compact.contains("\"x\",::morandi_resolver::level("),
+    "{shared_file}"
+  );
+  let (blocking_file, _) = build("ladder-default-blocking", default_sdl, Calls::Blocking)
+    .expect("blocking default builds");
+  let blocking_compact: String = resolvers(&blocking_file).split_whitespace().collect();
+  assert!(
+    blocking_compact.contains("\"a\",::morandi_resolver::blocking("),
+    "{blocking_file}"
+  );
+  assert!(
+    blocking_compact.contains("\"x\",::morandi_resolver::blocking("),
+    "{blocking_file}"
+  );
+  assert!(!blocking_compact.contains("Future"), "{blocking_file}");
+}
+
+#[test]
+fn ladder_each_step_overrides_the_next() {
+  // Own field overrides own type.
+  let (file, _) = build(
+    "override-field-over-type",
+    "type Query { a: A }\n\
+     type A @blocking { x: Int @sync  y(n: Int): Int }\n",
+    Calls::Shared,
+  )
+  .expect("field over type builds");
+  let compact: String = resolvers(&file).split_whitespace().collect();
+  assert!(compact.contains("\"x\",::morandi_resolver::now("), "{file}");
+  assert!(
+    compact.contains("\"y\",::morandi_resolver::blocking("),
+    "{file}"
+  );
+
+  // Own type overrides interface's field, while the interface's field still gives the method.
+  let (file, _) = build(
+    "override-type-over-iface-field",
+    "type Query { a: A }\n\
+     interface I { x: Int @sync }\n\
+     type A implements I @blocking { x: Int }\n",
+    Calls::Shared,
+  )
+  .expect("type over interface field builds");
+  let compact: String = resolvers(&file).split_whitespace().collect();
+  assert!(
+    compact.contains("\"x\",::morandi_resolver::blocking("),
+    "{file}"
+  );
+  assert!(!compact.contains("::morandi_resolver::now("), "{file}");
+
+  // Interface's field overrides interface.
+  let (file, _) = build(
+    "override-iface-field-over-iface",
+    "type Query { a: A }\n\
+     interface I @blocking { x: Int @sync  y(n: Int): Int }\n\
+     type A implements I { x: Int  y(n: Int): Int }\n",
+    Calls::Shared,
+  )
+  .expect("interface field over interface builds");
+  let compact: String = resolvers(&file).split_whitespace().collect();
+  assert!(compact.contains("\"x\",::morandi_resolver::now("), "{file}");
+  assert!(
+    compact.contains("\"y\",::morandi_resolver::blocking("),
+    "{file}"
+  );
+
+  // Interface overrides schema.
+  let (file, _) = build(
+    "override-iface-over-schema",
+    "extend schema @blocking\n\
+     type Query { a: A }\n\
+     interface I @sync { x(n: Int): Int }\n\
+     type A implements I { x(n: Int): Int }\n",
+    Calls::Shared,
+  )
+  .expect("interface over schema builds");
+  let compact: String = resolvers(&file).split_whitespace().collect();
+  assert!(
+    compact.contains("\"a\",::morandi_resolver::blocking("),
+    "{file}"
+  );
+  assert!(compact.contains("\"x\",::morandi_resolver::now("), "{file}");
+
+  // Schema overrides default `@async`.
+  let (file, _) = build(
+    "override-schema-over-default",
+    "extend schema @blocking\n\
+     type Query { a: A }\n\
+     type A { x(n: Int): Int }\n",
+    Calls::Shared,
+  )
+  .expect("schema over default builds");
+  let compact: String = resolvers(&file).split_whitespace().collect();
+  assert!(
+    compact.contains("\"a\",::morandi_resolver::blocking("),
+    "{file}"
+  );
+  assert!(
+    compact.contains("\"x\",::morandi_resolver::blocking("),
+    "{file}"
+  );
+}
+
+/// Method names declared in `pub trait <name>` inside `file`.
+fn trait_methods(file: &str, trait_name: &str) -> Vec<String> {
+  fn find(items: &[syn::Item], target: &str) -> Option<Vec<String>> {
+    for item in items {
+      match item {
+        syn::Item::Trait(tr) if tr.ident == target => {
+          return Some(
+            tr.items
+              .iter()
+              .filter_map(|member| match member {
+                syn::TraitItem::Fn(method) => Some(method.sig.ident.to_string()),
+                _ => None,
+              })
+              .collect(),
+          );
+        }
+        syn::Item::Mod(module) => {
+          if let Some((_, inner)) = &module.content
+            && let Some(found) = find(inner, target)
+          {
+            return Some(found);
+          }
+        }
+        _ => {}
+      }
+    }
+    None
+  }
+  let parsed = syn::parse_file(file).expect("generated file parses");
+  find(&parsed.items, trait_name).unwrap_or_default()
+}
+
+#[test]
+fn type_and_schema_words_leave_plain_fields_in_struct() {
+  let text = "extend schema @sync\n\
+              type Query { a: A  b: B }\n\
+              interface I @blocking { kept: Int }\n\
+              type A @blocking { plain: Int  title: String }\n\
+              type B implements I { kept: Int }\n";
+  let (file, _) = build("plain-fields-stay", text, Calls::Shared).expect("schema builds");
+  let compact: String = file.split_whitespace().collect();
+  assert!(!compact.contains("traitAResolver"), "{file}");
+  assert!(!compact.contains("traitBResolver"), "{file}");
+  assert!(
+    compact.contains("lend(|__morandi_row:&Self|&__morandi_row.plain)"),
+    "{file}"
+  );
+  assert!(
+    compact.contains("lend(|__morandi_row:&Self|&__morandi_row.title)"),
+    "{file}"
+  );
+  assert!(
+    compact.contains("lend(|__morandi_row:&Self|&__morandi_row.kept)"),
+    "{file}"
+  );
+  assert_eq!(trait_methods(&file, "I"), ["kept"], "{file}");
+}
+
+#[test]
+fn interface_field_mark_gives_objects_method_and_removes_trait_getter() {
+  let text = "type Query { n: N  a: A }\n\
+              interface N { kept: Int  computed: Int @sync }\n\
+              type A implements N { kept: Int  computed: Int }\n";
+  let (file, _) = build("iface-field-method", text, Calls::Shared).expect("schema builds");
+  let compact: String = file.split_whitespace().collect();
+  assert_eq!(trait_methods(&file, "N"), ["kept"], "{file}");
+  assert_eq!(trait_methods(&file, "AResolver"), ["computed"], "{file}");
+  assert!(
+    compact.contains("fncomputed(&self,parent:&A,cx:::morandi_resolver::Cx<'_,Self>)"),
+    "{file}"
+  );
+  assert!(
+    compact.contains("\"computed\",::morandi_resolver::now("),
+    "{file}"
+  );
+  assert!(
+    compact.contains("lend(|__morandi_row:&Self|&__morandi_row.kept)"),
+    "{file}"
+  );
+}
+
+#[test]
+fn conflict_locations_labels_and_object_resolution() {
+  let analyze = |text: &str| {
+    let options = CodegenOptions::new().with_base_form(morandi_codegen::BaseForm::File);
+    let words = [&resolver::words(&options)];
+    let root: Package<&str> = Package::new("schema", Layout::Flat, Tier::Std)
+      .with_files([SourceFile::new("shop.graphql", text)]);
+    let generator = Base::new(options);
+    let schema = Schema::new(&generator, &root, &[]).with_downstreams(&words);
+    let analysis = schema.analyze(&Limits::new(), &Options::new());
+    let plugin = Resolvers::new(&schema, &analysis, words[0]);
+    let output = generate_run(
+      Run::new(&generator)
+        .with_plan(plugin.plan(&analysis))
+        .with_plugins(&[&plugin]),
+      &analysis,
+      &schema.bind(&analysis),
+    )
+    .into_output();
+    (analysis, output)
+  };
+
+  let bounds =
+    |loc: morandi_codegen::diagnostic::Location| loc.span().map(|span| (span.start(), span.end()));
+
+  // Two words at one place: error at the second, label at the first.
+  let two_text = "type Query { a: A }\ntype A { x: Int @sync @blocking }\n";
+  let (analysis, output) = analyze(two_text);
+  assert!(output.file().is_none());
+  let diag = output
+    .diagnostics()
+    .iter()
+    .find(|d| d.code().as_str() == "morandi::codegen::resolve-misuse")
+    .expect("resolve-misuse");
+  assert_eq!(
+    bounds(diag.primary()),
+    Some((
+      two_text.find("@blocking").unwrap(),
+      two_text.find("@blocking").unwrap() + "@blocking".len()
+    )),
+    "primary should point at the second mark: {diag:#?}"
+  );
+  assert_eq!(diag.labels(), 1, "{diag:#?}");
+  assert_eq!(
+    bounds(diag.label(0).expect("first label").location()),
+    Some((
+      two_text.find("@sync").unwrap(),
+      two_text.find("@sync").unwrap() + "@sync".len()
+    )),
+    "label should point at the first mark: {diag:#?}"
+  );
+  let _ = analysis;
+
+  // Two interfaces disagree on one field: error at the object, label at each interface, help "say it on the object".
+  let iface_field_text = "type Query { a: A }\n\
+                          interface I1 { x: Int @sync }\n\
+                          interface I2 { x: Int @async }\n\
+                          type A implements I1 & I2 { x: Int }\n";
+  let (_, output) = analyze(iface_field_text);
+  assert!(output.file().is_none());
+  let diag = output
+    .diagnostics()
+    .iter()
+    .find(|d| d.code().as_str() == "morandi::codegen::resolve-misuse")
+    .expect("interface field conflict");
+  assert_eq!(diag.help(), Some("say it on the object"), "{diag:#?}");
+  let a_start = iface_field_text.find("type A").unwrap() + "type ".len();
+  assert_eq!(
+    bounds(diag.primary()),
+    Some((a_start, a_start + 1)),
+    "primary should point at object `A`: {diag:#?}"
+  );
+  assert_eq!(diag.labels(), 2, "{diag:#?}");
+  assert_eq!(
+    bounds(diag.label(0).expect("first label").location()),
+    Some((
+      iface_field_text.find("@sync").unwrap(),
+      iface_field_text.find("@sync").unwrap() + "@sync".len()
+    ))
+  );
+  assert_eq!(
+    bounds(diag.label(1).expect("second label").location()),
+    Some((
+      iface_field_text.find("@async").unwrap(),
+      iface_field_text.find("@async").unwrap() + "@async".len()
+    ))
+  );
+
+  // Two interfaces disagree on one type: error at the object, label at each interface, help "say it on the object".
+  let iface_type_text = "type Query { a: A }\n\
+                         interface I1 @sync { x(n: Int): Int }\n\
+                         interface I2 @blocking { y(n: Int): Int }\n\
+                         type A implements I1 & I2 { x(n: Int): Int  y(n: Int): Int }\n";
+  let (_, output) = analyze(iface_type_text);
+  assert!(output.file().is_none());
+  let diag = output
+    .diagnostics()
+    .iter()
+    .find(|d| d.code().as_str() == "morandi::codegen::resolve-misuse")
+    .expect("interface type conflict");
+  assert_eq!(diag.help(), Some("say it on the object"), "{diag:#?}");
+  let a_start = iface_type_text.find("type A").unwrap() + "type ".len();
+  assert_eq!(
+    bounds(diag.primary()),
+    Some((a_start, a_start + 1)),
+    "primary should point at object `A`: {diag:#?}"
+  );
+  assert_eq!(diag.labels(), 2, "{diag:#?}");
+  assert_eq!(
+    bounds(diag.label(0).expect("first label").location()),
+    Some((
+      iface_type_text.find("@sync").unwrap(),
+      iface_type_text.find("@sync").unwrap() + "@sync".len()
+    ))
+  );
+  assert_eq!(
+    bounds(diag.label(1).expect("second label").location()),
+    Some((
+      iface_type_text.find("@blocking").unwrap(),
+      iface_type_text.find("@blocking").unwrap() + "@blocking".len()
+    ))
+  );
+
+  // Resolved when the object says it nearer (on the object type or field).
+  let resolved_field = "type Query { a: A }\n\
+                        interface I1 { x: Int @sync }\n\
+                        interface I2 { x: Int @async }\n\
+                        type A implements I1 & I2 { x: Int @blocking }\n";
+  let (file, _) =
+    build("resolved-iface-field", resolved_field, Calls::Shared).expect("field resolves conflict");
+  assert!(file.contains("::morandi_resolver::blocking("), "{file}");
+
+  let resolved_type = "type Query { a: A }\n\
+                       interface I1 @sync { x(n: Int): Int }\n\
+                       interface I2 @blocking { y(n: Int): Int }\n\
+                       type A implements I1 & I2 @sync { x(n: Int): Int  y(n: Int): Int }\n";
+  let (file, _) =
+    build("resolved-iface-type", resolved_type, Calls::Shared).expect("type resolves conflict");
+  assert_eq!(file.matches("::morandi_resolver::now(").count(), 2, "{file}");
+}
+
+#[test]
+fn unimplemented_interface_word_is_silent() {
+  let text = "type Query { ok: Int }\n\
+              interface Unused @sync { a: Int @blocking  b: Int @async }\n";
+  for calls in [Calls::Shared, Calls::Local, Calls::Blocking] {
+    let options = CodegenOptions::new().with_base_form(morandi_codegen::BaseForm::File);
+    let words = [&resolver::words(&options)];
+    let root: Package<&str> = Package::new("schema", Layout::Flat, Tier::Std)
+      .with_files([SourceFile::new("shop.graphql", text)]);
+    let generator = Base::new(options);
+    let schema = Schema::new(&generator, &root, &[]).with_downstreams(&words);
+    let analysis = schema.analyze(&Limits::new(), &Options::new());
+    let plugin = Resolvers::new(&schema, &analysis, words[0]).with_calls(calls);
+    let output = generate_run(
+      Run::new(&generator)
+        .with_plan(plugin.plan(&analysis))
+        .with_plugins(&[&plugin]),
+      &analysis,
+      &schema.bind(&analysis),
+    )
+    .into_output();
+    assert!(
+      output.file().is_some(),
+      "{calls:?}: unimplemented interface should not fail: {:#?}",
+      output.diagnostics()
+    );
+    assert!(
+      output.diagnostics().is_empty(),
+      "{calls:?}: unimplemented interface should emit no diagnostics: {:#?}",
+      output.diagnostics()
+    );
+  }
+}
+
+#[test]
+fn schema_local_selects_local_calls_and_agrees_with_explicit_local() {
+  let text = "extend schema @local\n\
+              type Query { a: A }\n\
+              type A { x: Int @async }\n";
+  let (from_schema, sdl) =
+    build_with("schema-local-only", "shop.graphql", text, None).expect("extend schema @local");
+  assert!(!sdl.contains('@'), "{sdl}");
+  let shown = resolvers(&from_schema);
+  assert!(shown.contains("::morandi_resolver::Local"), "{shown}");
+  assert!(!shown.contains("::morandi_resolver::Shared"), "{shown}");
+  assert!(!shown.contains("::core::marker::Send"), "{shown}");
+
+  let (with_matching, _) = build("schema-local-matching", text, Calls::Local)
+    .expect("matching with_calls(Calls::Local) succeeds");
+  assert_eq!(resolvers(&with_matching), shown);
+
+  let bad = "extend schema @local @blocking\ntype Query { a: Int }\n";
+  let failed = build_with("schema-local-blocking", "shop.graphql", bad, None)
+    .expect_err("blocking on a @local schema is refused");
+  assert!(
+    failed.contains("error[morandi::codegen::resolve-misuse]: `@blocking` stands on the schema in a program whose calls stay on one thread, and would stop it"),
+    "{failed}"
+  );
+}
+
+#[test]
+fn sync_on_root_in_all_three_call_forms() {
+  let text = "type Query { ping(n: Int): Int! @sync  bare: Int! @sync }\n";
+  for (label, calls, kind_path) in [
+    (
+      "sync-root-shared",
+      Calls::Shared,
+      "::morandi_resolver::Shared",
+    ),
+    ("sync-root-local", Calls::Local, "::morandi_resolver::Local"),
+    (
+      "sync-root-blocking",
+      Calls::Blocking,
+      "::morandi_resolver::Local",
+    ),
+  ] {
+    let (file, _) = build(label, text, calls).expect("sync root builds");
+    let shown = resolvers(&file);
+    let compact: String = shown.split_whitespace().collect();
+    assert!(!shown.contains("Future"), "{label}: {shown}");
+    assert!(shown.contains(kind_path), "{label}: {shown}");
+    assert!(
+      compact.contains(
+        "fnping(&self,args:&QueryPingArgs,cx:::morandi_resolver::Cx<'_,Self>,)->::core::result::Result<::core::primitive::i32,Self::Error>;"
+      ),
+      "{label}: {shown}"
+    );
+    assert!(
+      compact.contains(
+        "fnbare(&self,cx:::morandi_resolver::Cx<'_,Self>,)->::core::result::Result<::core::primitive::i32,Self::Error>;"
+      ),
+      "{label}: {shown}"
+    );
+    assert_eq!(
+      compact
+        .matches("::morandi_resolver::now(|__morandi_resolver:&__MorandiR,_:&::morandi_resolver::Root,")
+        .count(),
+      2,
+      "{label}: {shown}"
+    );
+  }
+}
+
+#[test]
+fn unreached_object_keeps_its_fields_under_interface_marks() {
+  for (label, text) in [
+    (
+      "unreached-iface-field",
+      "type Query { ok: Boolean }\n\
+       interface I { x: Int @sync }\n\
+       type Unused implements I { x: Int }\n",
+    ),
+    (
+      "unreached-iface-type",
+      "type Query { ok: Boolean }\n\
+       interface I @sync { x: Int }\n\
+       type Unused implements I { x: Int }\n",
+    ),
+    (
+      "mixed-reached-and-unreached-iface-field",
+      "type Query { used: Used }\n\
+       interface I { x: Int @sync }\n\
+       type Used implements I { x: Int }\n\
+       type Unused implements I { x: Int }\n",
+    ),
+  ] {
+    let (file, _) = build(label, text, Calls::Shared).expect("builds without error");
+    let parsed = syn::parse_file(&file).expect("generated file parses");
+    let items: Vec<&syn::Item> = parsed
+      .items
+      .iter()
+      .filter_map(|item| match item {
+        syn::Item::Mod(m) => m.content.as_ref().map(|(_, items)| items.iter()),
+        _ => None,
+      })
+      .flatten()
+      .collect();
+    let unused = items
+      .iter()
+      .find_map(|item| match item {
+        syn::Item::Struct(s) if s.ident == "Unused" => Some(s),
+        _ => None,
+      })
+      .unwrap_or_else(|| panic!("{label}: missing `struct Unused`"));
+    assert!(
+      unused
+        .fields
+        .iter()
+        .any(|f| f.ident.as_ref().is_some_and(|id| id == "x")),
+      "{label}: `Unused` lost its `x` field:\n{file}"
+    );
+    assert!(
+      !items
+        .iter()
+        .any(|item| matches!(item, syn::Item::Trait(t) if t.ident == "UnusedResolver")),
+      "{label}: unreached `Unused` should have no resolver trait:\n{file}"
+    );
+  }
+}
+
+#[test]
+fn only_deciding_words_are_judged_against_calls_and_each_word_reports_once() {
+  // Overridden `@blocking` on an interface field is not refused under `@local`.
+  let overridden_blocking = "extend schema @local\n\
+                             interface I { x: Int @blocking }\n\
+                             type A implements I @sync { x: Int }\n\
+                             type Query { a: A }\n";
+  let (file, _) = build_with(
+    "overridden-blocking",
+    "shop.graphql",
+    overridden_blocking,
+    None,
+  )
+  .expect("overridden `@blocking` should not be refused under `@local`");
+  assert!(file.contains("::morandi_resolver::now("), "{file}");
+
+  // Overridden `@async` on the schema or on an object with no method is not refused under `Blocking`.
+  let overridden_async = "extend schema @async\n\
+                          type Query { ok: Boolean @sync  a: A @sync }\n\
+                          type A @async { plain: Int }\n";
+  let (file, _) = build("overridden-async", overridden_async, Calls::Blocking)
+    .expect("`@async` that decides no method should not be refused under `Blocking`");
+  assert!(!file.contains("Future"), "{file}");
+
+  // One word deciding several methods produces a single report at that word.
+  for (label, calls, text, expected) in [
+    (
+      "schema-async-many-methods",
+      Calls::Blocking,
+      "extend schema @async\ntype Query { a: Int  b: Int  c: Int }\n",
+      "error[morandi::codegen::resolve-misuse]: `@async` stands on the schema in a program of `Calls::Blocking`, which has no futures",
+    ),
+    (
+      "type-blocking-many-methods",
+      Calls::Local,
+      "type Query { a: A }\ntype A @blocking { x(n: Int): Int  y(n: Int): Int }\n",
+      "error[morandi::codegen::resolve-misuse]: `@blocking` stands on `A` in a program whose calls stay on one thread, and would stop it",
+    ),
+    (
+      "iface-blocking-many-implementors",
+      Calls::Local,
+      "type Query { a: A  b: B }\n\
+       interface I { x: Int @blocking }\n\
+       type A implements I { x: Int }\n\
+       type B implements I { x: Int }\n",
+      "error[morandi::codegen::resolve-misuse]: `@blocking` stands on `I.x` in a program whose calls stay on one thread, and would stop it",
+    ),
+  ] {
+    let failed = build(label, text, calls).expect_err("expected refusal");
+    let errors: Vec<&str> = failed
+      .lines()
+      .filter(|line| line.starts_with("error"))
+      .collect();
+    assert_eq!(errors, [expected], "{label}:\n{failed}");
   }
 }

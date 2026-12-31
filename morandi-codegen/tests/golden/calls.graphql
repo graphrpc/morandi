@@ -10,10 +10,10 @@ interface Kept {
 
 type One implements Kept {
   kept: Int
-  now: Int @resolve(now: true)
+  now: Int @sync
   level(first: Int! = 3): [One!]! @rust(name: "ones")
 }
 
 type Unreached {
-  dust: Int! @resolve
+  dust: Int! @async
 }

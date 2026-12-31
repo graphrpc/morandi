@@ -143,7 +143,7 @@ impl QueryResolver for Shop {
     )
   }
 
-  async fn products(&self, args: &QueryProductsArgs, _: Cx<'_, Self>) -> Result<i32, Problem> {
+  fn products(&self, args: &QueryProductsArgs, _: Cx<'_, Self>) -> Result<i32, Problem> {
     Ok(self.db.count(args.since().copied()))
   }
 }

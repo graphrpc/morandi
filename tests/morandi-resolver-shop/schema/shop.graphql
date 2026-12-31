@@ -4,7 +4,7 @@ type Query {
   search(words: String!, first: Int! = 10): [Found!]!
   find(by: ProductBy!): Product
   node(id: ID!): Node
-  products(since: Day): Int!
+  products(since: Day): Int! @sync
 }
 
 # A type of the shop's own, which says itself how it is read and answered.
@@ -24,7 +24,7 @@ type Product implements Node {
   name: String!
   price: Money!
   added: Day!
-  picture(size: Int! = 64): String! @resolve(now: true)
+  picture(size: Int! = 64): String! @sync
   reviews(first: Int! = 3): [Review!]!
 }
 
@@ -33,7 +33,7 @@ type Review implements Node {
   stars: Int!
   text: String
   authorId: ID!
-  author: Customer @resolve
+  author: Customer @async
 }
 
 type Customer implements Node {
@@ -71,5 +71,5 @@ input ProductPatch {
 
 # Nothing reaches it, so no server has it, and nobody answers it.
 type Attic {
-  dust: Int! @resolve
+  dust: Int! @async
 }

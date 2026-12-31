@@ -10,9 +10,9 @@ type R {
   parents: Int!
   args: Int!
   shop: Int!
-  live(args: Int! = 1, cx: Int! = 2): Int! @resolve(now: true)
-  batch: Int! @resolve
-  slow: Int! @resolve(blocking: true)
+  live(args: Int! = 1, cx: Int! = 2): Int! @sync
+  batch: Int! @async
+  slow: Int! @blocking
 }
 
 input K @oneOf {

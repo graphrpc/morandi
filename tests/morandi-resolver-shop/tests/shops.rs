@@ -116,11 +116,35 @@ macro_rules! shops {
         let is_ready = answer.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_ready();
         assert_eq!(is_ready, $polls);
       }
+
+      /// A `@sync` root field finishes on the first poll in shared, local, and blocking programs.
+      #[test]
+      fn a_sync_root_needs_no_second_poll() {
+        use core::{future::Future as _, pin::pin, task::{Context, Poll, Waker}};
+        let query = program().1.prepare(r#"{ products(since: 4) all: products }"#).expect("the query is valid");
+        let mut answer = pin!(query.call(Visitor { name: "ann".into() }));
+        let Poll::Ready(response) = answer.as_mut().poll(&mut Context::from_waker(Waker::noop())) else {
+          panic!("a `@sync` root field must finish on its first poll");
+        };
+        assert_eq!(response.as_str(), r#"{"data":{"products":1,"all":2}}"#);
+      }
     }
   )+};
 }
 
 shops!(shared: false, local: false, blocking: true);
+
+#[test]
+fn served_sdl_matches_across_all_three_shops() {
+  assert_eq!(
+    morandi_resolver_shop::shared::SDL,
+    morandi_resolver_shop::local::SDL
+  );
+  assert_eq!(
+    morandi_resolver_shop::shared::SDL,
+    morandi_resolver_shop::blocking::SDL
+  );
+}
 
 /// The futures of a shared shop borrow from the call, the parents and the database, and move to another
 /// thread between two polls.
