@@ -5,9 +5,10 @@ use core::{
   pin::Pin,
   task::{Context, Poll, Waker},
 };
-use std::{boxed::Box, panic::catch_unwind};
+use std::{boxed::Box, io, panic::catch_unwind};
 
 use agnostic_lite::{AsyncSpawner, JoinHandle, RuntimeLite};
+use futures_channel::oneshot;
 use futures_util::FutureExt as _;
 
 use crate::running::{Held, Running};
@@ -154,41 +155,61 @@ pub(crate) fn poll_once<F: Future + Unpin>(future: &mut Guarded<F>) -> First<F::
 /// Runs work that blocks, where the runtime has it done. It is called on a task of the runtime's.
 pub(crate) type Blocking = fn(Box<dyn FnOnce() + Send + 'static>);
 
-/// Has `work` done where it may block, though nobody can end it. The server returns behind it.
-#[cfg_attr(
-  not(feature = "resolver"),
-  allow(dead_code, reason = "a handler has nothing that blocks")
-)]
-pub(crate) fn hand_over(
-  blocking: Blocking,
-  running: Running,
-  work: impl FnOnce() + Send + 'static,
-) {
-  // Dropped in this order, whether it is done or not.
-  let hold = (work, running);
-  blocking(Box::new(move || {
-    let (work, _running) = hold;
-    work();
-  }));
-}
-
 /// The [`Blocking`] of `R`.
 pub(crate) fn blocking<R: RuntimeLite>(work: Box<dyn FnOnce() + Send + 'static>) {
   R::spawn_blocking_detach(work);
 }
 
+/// Has `work` done on a thread of `R`'s that may block, and gives what it answers. It is done to its end
+/// also where this is dropped: smol calls off what has not begun by then, if it has a handle to.
+///
+/// # Errors
+///
+/// The runtime has dropped it, or it has panicked.
+pub(crate) async fn done_apart<R: RuntimeLite, T: Send + 'static>(
+  work: impl FnOnce() -> T + Send + 'static,
+) -> io::Result<T> {
+  let (tells, told) = oneshot::channel();
+  R::spawn_blocking_detach(move || drop(tells.send(work())));
+  told
+    .await
+    .map_err(|_| io::Error::other("a job that blocks has not ended"))
+}
+
 #[cfg(test)]
 mod tests {
+  /// Nobody waits for it any more, and it had hardly begun.
+  #[cfg(feature = "smol")]
+  #[test]
+  fn work_apart_is_done_though_nobody_waits() {
+    use std::{
+      sync::atomic::{AtomicUsize, Ordering},
+      time::{Duration, Instant},
+    };
+
+    use agnostic_lite::smol::SmolRuntime;
+    use futures_util::FutureExt as _;
+
+    static DONE: AtomicUsize = AtomicUsize::new(0);
+    for _ in 0..200 {
+      let work = super::done_apart::<SmolRuntime, _>(|| DONE.fetch_add(1, Ordering::Relaxed));
+      let _ = work.now_or_never();
+    }
+    let begun = Instant::now();
+    while DONE.load(Ordering::Relaxed) < 200 {
+      assert!(begun.elapsed() < Duration::from_secs(20), "{DONE:?}");
+      std::thread::sleep(Duration::from_millis(1));
+    }
+  }
+
   use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
   };
 
   use futures_channel::mpsc;
-  use futures_util::FutureExt as _;
 
-  use super::{Guarded, hand_over};
-  use crate::running::running;
+  use super::Guarded;
 
   struct PanicOnDrop(Arc<AtomicBool>);
 
@@ -227,6 +248,9 @@ mod tests {
     use std::sync::mpsc::channel;
 
     use agnostic_lite::tokio::TokioRuntime;
+    use futures_util::FutureExt as _;
+
+    use crate::running::running;
 
     struct SaysSo(Arc<AtomicBool>);
     impl Drop for SaysSo {
@@ -256,27 +280,5 @@ mod tests {
     goes_on.send(()).unwrap();
     ended.await;
     assert!(is_dropped.load(Ordering::SeqCst));
-  }
-
-  /// Nobody can end a thread that blocks, and a job that a runtime drops is over too.
-  #[test]
-  fn work_that_blocks_is_waited_for() {
-    use std::{boxed::Box, cell::RefCell};
-
-    std::thread_local! {
-      static JOB: RefCell<Option<Box<dyn FnOnce() + Send>>> = const { RefCell::new(None) };
-    }
-    for is_done in [true, false] {
-      let (runs, mut ended) = running();
-      hand_over(|job| JOB.set(Some(job)), runs, || ());
-      assert!((&mut ended).now_or_never().is_none());
-      let job = JOB.take().unwrap();
-      if is_done {
-        job()
-      } else {
-        drop(job)
-      }
-      assert!((&mut ended).now_or_never().is_some());
-    }
   }
 }

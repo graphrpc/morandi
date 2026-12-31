@@ -30,6 +30,7 @@
 //! has nothing to do with it, and the others in the line are to be served.
 
 use core::{
+  fmt,
   panic::AssertUnwindSafe,
   task::{Context, Waker},
 };
@@ -252,6 +253,46 @@ impl<S: Steps> Pool<S> {
 fn ring(waker: Waker) {
   if let Err(payload) = catch_unwind(AssertUnwindSafe(move || waker.wake())) {
     quiet_drop(payload);
+  }
+}
+
+/// How full a server's memory is, by the count that
+/// [`with_memory_max`](crate::Options::with_memory_max) limits. Cheap to clone, and to ask.
+///
+/// The numbers are read one behind the other while the server runs, so two of them may not be of one
+/// moment.
+#[derive(Clone)]
+pub struct MemoryUse(Arc<Pool>);
+
+impl MemoryUse {
+  pub(crate) fn of(pool: &Arc<Pool>) -> Self {
+    Self(Arc::clone(pool))
+  }
+
+  /// How many octets are kept now. It can be more than [`max`](Self::max), since what has begun goes
+  /// on.
+  pub fn used(&self) -> u64 {
+    self.0.used.get()
+  }
+
+  /// The octets beyond which nothing new begins.
+  pub fn max(&self) -> u64 {
+    self.0.limit
+  }
+
+  /// How many connections wait for memory now, and are not read.
+  pub fn waiting(&self) -> u64 {
+    self.0.waiters.get()
+  }
+}
+
+impl fmt::Debug for MemoryUse {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("MemoryUse")
+      .field("used", &self.used())
+      .field("max", &self.max())
+      .field("waiting", &self.waiting())
+      .finish()
   }
 }
 

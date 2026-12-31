@@ -41,7 +41,7 @@ tls-aws-lc-rs = [
 ]
 tls-ring = ["dep:futures-rustls", "dep:rustls", "futures-rustls/ring", "rustls/ring"]
 serde = ["dep:serde", "serde/std", "graphql-http-proto/serde"]
-# The loop's half of a server whose resolvers have types. Nothing public is built on it yet.
+# A server of a program whose resolvers have types.
 resolver = ["dep:morandi-resolver"]
 
 [dev-dependencies]
@@ -79,6 +79,10 @@ required-features = ["tls-aws-lc-rs", "tls-ring"]
 [[test]]
 name = "provider_installed"
 required-features = ["tls-aws-lc-rs", "tls-ring"]
+
+[[test]]
+name = "site"
+required-features = ["resolver", "tokio", "smol"]
 
 [[test]]
 name = "smol"

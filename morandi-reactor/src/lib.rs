@@ -30,6 +30,9 @@ mod handler;
 mod memory;
 mod options;
 mod pieces;
+#[cfg(feature = "resolver")]
+#[cfg_attr(docsrs, doc(cfg(feature = "resolver")))]
+pub mod resolver;
 mod revoke;
 mod running;
 mod server;
@@ -50,9 +53,9 @@ pub use bytes_1::Bytes;
 pub use download::{Download, DownloadRequest, DownloadSource, PullSource};
 pub use futures_util::{future::BoxFuture, stream::BoxStream};
 pub use graphql_http_proto::{
-  self, App, AuthInput, Authorized, Body, Denial, DownloadError, DownloadMethod, Event,
-  Representation, RequestContext, ResponseHeaderError, ResponseHeaders, Ticket, UploadContentType,
-  UploadError,
+  self, App, AuthInput, Authorized, Body, Challenge, Denial, DownloadError, DownloadMethod, Event,
+  Expiry, Representation, RequestContext, ResponseHeaderError, ResponseHeaders, Ticket,
+  UploadContentType, UploadError,
 };
 pub use morandi_proto::{
   self, FieldRequest, Owned, SourceField,
@@ -62,6 +65,7 @@ pub use handler::{
   Answer, AsyncHandler, AuthRequest, ConnectionId, ServerApp, ServerEvent, SourceAnswer,
   SourceStream,
 };
+pub use memory::MemoryUse;
 pub use options::{Options, OptionsError, Resolved};
 pub use revoke::Revoker;
 pub use server::Server;

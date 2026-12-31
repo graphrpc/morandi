@@ -25,6 +25,8 @@ const DEFAULT_REFUSING_TIMEOUT: Duration = Duration::from_secs(2);
 const DEFAULT_SPLICE_COPY_BUFFER: NonZeroU32 = nz(65_536);
 const DEFAULT_SPOOL_TOTAL: NonZeroU64 = nz64(17_179_869_184);
 const DEFAULT_SPOOL_SHARE: NonZeroU64 = nz64(4_294_967_296);
+const DEFAULT_MAX_BLOCKING_CALLS: NonZeroU32 = nz(16);
+const DEFAULT_MAX_BLOCKING_SOURCES: NonZeroU32 = nz(32);
 const DEFAULT_MEMORY_MAX: NonZeroU64 = nz64(536_870_912);
 
 /// The options of a server.
@@ -44,6 +46,8 @@ pub struct Options {
   spool_dir: PathBuf,
   splice_copy_buffer: NonZeroU32,
   memory_max: NonZeroU64,
+  max_blocking_calls: NonZeroU32,
+  max_blocking_sources: NonZeroU32,
 }
 
 impl Default for Options {
@@ -66,6 +70,8 @@ impl Options {
       spool_dir: env::temp_dir(),
       splice_copy_buffer: DEFAULT_SPLICE_COPY_BUFFER,
       memory_max: DEFAULT_MEMORY_MAX,
+      max_blocking_calls: DEFAULT_MAX_BLOCKING_CALLS,
+      max_blocking_sources: DEFAULT_MAX_BLOCKING_SOURCES,
     }
   }
 
@@ -77,8 +83,8 @@ impl Options {
   }
 
   /// Sets how many connections are served at once (default 10,000). One holds its place until its
-  /// last mutation has ended and the last file that it stored is deleted, and either can be after
-  /// its client has gone.
+  /// last mutation has ended, the last file that it stored is deleted and the last resolver that
+  /// blocks for it has returned, and each can be after its client has gone.
   #[must_use]
   pub const fn with_max_connections(mut self, max: NonZeroU32) -> Self {
     self.max_connections = max;
@@ -159,6 +165,31 @@ impl Options {
     self
   }
 
+  /// Sets how many calls of a program's resolvers that block run at once for one connection (default
+  /// 16). The rest wait in line, and are taken in their order.
+  ///
+  /// Nobody can end such a call, and each has a thread of the runtime's, which are shared by all
+  /// connections and by the files that are read and written: tokio has 512 of them unless its builder
+  /// says otherwise. So this is what one client can take from the others. A request that asks for many
+  /// such fields takes the longer, the lower it is. An [`AsyncHandler`](crate::AsyncHandler) has no such
+  /// calls.
+  #[must_use]
+  pub const fn with_max_blocking_calls(mut self, max: NonZeroU32) -> Self {
+    self.max_blocking_calls = max;
+    self
+  }
+
+  /// Sets how many sources of a program's subscriptions that block may have a thread at once for one
+  /// connection (default 32), beside [`with_max_blocking_calls`](Self::with_max_blocking_calls).
+  ///
+  /// One that waits for its next event has a thread for as long as that takes. A subscription over the
+  /// number gets no event until another one has let go of its thread.
+  #[must_use]
+  pub const fn with_max_blocking_sources(mut self, max: NonZeroU32) -> Self {
+    self.max_blocking_sources = max;
+    self
+  }
+
   /// Checks the options together.
   ///
   /// # Errors
@@ -176,6 +207,8 @@ impl Options {
       spool_dir,
       splice_copy_buffer,
       memory_max,
+      max_blocking_calls,
+      max_blocking_sources,
     } = self;
     if refusing_timeout.is_zero() {
       return Err(OptionsError::NoRefusingTimeout);
@@ -212,6 +245,8 @@ impl Options {
       },
       splice_copy_buffer,
       memory_max,
+      max_blocking_calls,
+      max_blocking_sources,
     })
   }
 }
@@ -229,6 +264,16 @@ pub struct Resolved {
   pub(crate) spool: SpoolOptions,
   pub(crate) splice_copy_buffer: NonZeroU32,
   pub(crate) memory_max: NonZeroU64,
+  #[cfg_attr(
+    not(feature = "resolver"),
+    allow(dead_code, reason = "only a program blocks")
+  )]
+  pub(crate) max_blocking_calls: NonZeroU32,
+  #[cfg_attr(
+    not(feature = "resolver"),
+    allow(dead_code, reason = "only a program blocks")
+  )]
+  pub(crate) max_blocking_sources: NonZeroU32,
 }
 
 /// Why [`Options`] were refused.

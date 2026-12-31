@@ -76,11 +76,14 @@ pub struct AuthRequest {
 ///
 /// # Panics
 ///
-/// None ends the server. One in [`field`](Self::field) or [`source`](Self::source), or in what they
+/// One in the code that answers is caught, and does not end the server. One in [`field`](Self::field) or [`source`](Self::source), or in what they
 /// answer, is an "internal error" of that field or stream. What the machine calls in the middle of
 /// its own work has no such answer: [`begin`](Self::begin), and the methods of the application's
 /// [`App`] types, such as its space. A panic there ends the connection, with every operation on it,
 /// and so does one in [`event`](Self::event) for a notice of a connection.
+///
+/// A destructor of the application's must not panic. Where one does, the process may end, as anywhere in
+/// Rust where a destructor panics while another panic unwinds.
 pub trait AsyncHandler<A: ServerApp>: Send + Sync + 'static {
   /// An operation begins: returns the space its values live in, and the value its root fields are
   /// resolved from. See [`Handler::begin`](graphql_http_proto::Handler::begin).
@@ -213,7 +216,7 @@ pub enum ServerEvent<'a> {
   ///
   /// Its client can have gone before: a mutation that has begun runs on for a time of its own, and
   /// the connection lasts as long. Its place under the limits is free by now, unless a file that it
-  /// stored is still being written, read or deleted.
+  /// stored is still being written, read or deleted, or a resolver that blocks still runs for it.
   ///
   /// It can be told from a drop: while a panic unwinds the connection's task, or while the runtime
   /// stops. So wait for no lock here that the code which panicked may hold.

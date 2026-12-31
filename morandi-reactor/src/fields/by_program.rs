@@ -3,10 +3,18 @@
 
 use core::{
   marker::PhantomData,
+  mem,
+  num::NonZeroU32,
   panic::AssertUnwindSafe,
   task::{Context, Poll},
 };
-use std::{collections::HashMap, net::SocketAddr, panic::catch_unwind, sync::Arc, vec::Vec};
+use std::{
+  collections::HashMap,
+  net::SocketAddr,
+  panic::catch_unwind,
+  sync::{Arc, Mutex, MutexGuard, PoisonError},
+  vec::Vec,
+};
 
 use agnostic_lite::RuntimeLite;
 use bytes_1::Bytes;
@@ -18,19 +26,25 @@ use morandi_proto::{
   session::{FieldCx, OpId, Resolution, Resolve, ResolveToken, SourceCx, SourceEnd},
 };
 use morandi_resolver::{
-  Failure, Held, Resolver, Shared, Value,
+  Failure, Held, Resolver, Shared, Value, Written,
   graphql::{
     Program,
     drive::{self, CallId, Datum, Opened, Opening, Rounds, Sent, Space},
   },
 };
 
-use super::{Fields, Inbox, Sender, send};
+use super::{
+  Fields, Inbox, Sender,
+  jobs::{Jobs, Ticket},
+  send,
+};
 use crate::{
   Uploads,
+  admission::Permit,
   conn::host::Done,
+  resolver::Extras,
   running::Running,
-  task::{Blocking, First, Guarded, Task, caught, hand_over, poll_once, quiet_drop},
+  task::{Blocking, First, Guarded, Task, caught, poll_once, quiet_drop},
 };
 
 /// The [`App`] of a program whose resolver is `R`.
@@ -80,8 +94,10 @@ pub(crate) struct ByProgram<R: Resolver, T: RuntimeLite> {
   /// The operations whose round is over since the last [`send`](Fields::send), in that order.
   over: Vec<OpId>,
   answers: Inbox<Told>,
-  /// Runs what blocks.
-  blocking: Blocking,
+  /// The calls that block.
+  calls: Jobs,
+  /// The sources that do.
+  sources: Jobs,
   /// Each task holds one, and each job that blocks.
   running: Running,
 }
@@ -91,16 +107,110 @@ struct Op<R: Resolver, T: RuntimeLite> {
   rounds: Rounds<R, Shared>,
   /// Its round is over, and nothing was gathered since. What was gathered can go out.
   is_over: bool,
-  /// The calls that are out. One that blocks has no task, and runs to its end whoever waits.
-  calls: HashMap<CallId, Option<Task<T>>>,
+  /// The calls that are out.
+  calls: HashMap<CallId, Out<T>>,
   source: Option<Source<T>>,
+}
+
+/// What runs for a call.
+enum Out<T: RuntimeLite> {
+  /// Nothing: it was ready at once.
+  Ready,
+  /// It ends with this.
+  Late { _task: Task<T> },
+  /// A job that blocks. It does not begin once this is dropped, and runs to its end if it has.
+  Blocks { _ticket: Ticket },
+}
+
+/// Tells what a call has answered. One that is dropped without that, as with a runtime that stops, has no
+/// answer, like one that panicked.
+struct Tells {
+  op: OpId,
+  call: Option<CallId>,
+  answering: Sender<Told>,
+}
+
+impl Tells {
+  fn tell(&mut self, done: Option<drive::Done<Shared>>) {
+    if let Some(call) = self.call.take() {
+      let (op, what) = (self.op, What::Call(call, done));
+      send(&self.answering, Told { op, what });
+    }
+  }
+}
+
+impl Drop for Tells {
+  fn drop(&mut self) {
+    self.tell(None);
+  }
+}
+
+/// How many jobs that block have a thread at once, for one connection.
+#[derive(Clone, Copy)]
+pub(crate) struct AtMost {
+  pub(crate) calls: NonZeroU32,
+  pub(crate) sources: NonZeroU32,
 }
 
 /// The source of a subscription, until it has ended.
 struct Source<T: RuntimeLite> {
   /// Asks for one event.
   demand: mpsc::Sender<()>,
+  _seat: Seated,
   _task: Task<T>,
+}
+
+/// Where the ticket of a source's job lies. The task that waits for the job is dropped a while behind
+/// the source, when the runtime comes to it, and until then a thread could begin a job that nobody
+/// wants any more. So the ticket goes with the source itself.
+enum Seat {
+  Open(Option<Ticket>),
+  Ended,
+}
+
+/// The seat, for the task. A clone is the same one.
+#[derive(Clone)]
+struct ForJobs(Arc<Mutex<Seat>>);
+
+impl ForJobs {
+  /// Takes `ticket` in the place of the one before, or drops it if the source has ended meanwhile.
+  fn put(&self, ticket: Ticket) {
+    let old = match &mut *self.look() {
+      Seat::Open(held) => held.replace(ticket),
+      Seat::Ended => Some(ticket),
+    };
+    // Outside of the lock, since a job of the application's goes with it.
+    drop(old);
+  }
+
+  /// Whether the source has.
+  fn has_ended(&self) -> bool {
+    matches!(*self.look(), Seat::Ended)
+  }
+
+  /// Nothing under the lock can panic half-way.
+  fn look(&self) -> MutexGuard<'_, Seat> {
+    self.0.lock().unwrap_or_else(PoisonError::into_inner)
+  }
+}
+
+/// The seat, for the source. It ends with this.
+///
+/// While a job waits, its seat holds its ticket, that the line, and that the job, which has the seat too.
+/// This opens the circle: without the ticket the job is out of the line.
+struct Seated(ForJobs);
+
+impl Seated {
+  fn new() -> Self {
+    Self(ForJobs(Arc::new(Mutex::new(Seat::Open(None)))))
+  }
+}
+
+impl Drop for Seated {
+  fn drop(&mut self) {
+    let last = mem::replace(&mut *self.0.look(), Seat::Ended);
+    drop(last);
+  }
 }
 
 /// What came of something that ran for an operation.
@@ -122,14 +232,22 @@ where
   R: Resolver<Context: Send + Sync> + Send + Sync,
   T: RuntimeLite,
 {
-  /// `blocking` runs what blocks, on a thread that may.
-  pub(crate) fn new(program: Program<R>, blocking: Blocking, running: Running) -> Self {
+  /// `blocking` runs what blocks, on a thread that may, `at_most` so many at once. Each such job holds
+  /// `place`.
+  pub(crate) fn new(
+    program: Program<R>,
+    blocking: Blocking,
+    at_most: AtMost,
+    place: Arc<Permit>,
+    running: Running,
+  ) -> Self {
     Self {
       program,
       ops: HashMap::new(),
       over: Vec::new(),
       answers: Inbox::new(),
-      blocking,
+      calls: Jobs::new(blocking, at_most.calls, Arc::clone(&place), running.clone()),
+      sources: Jobs::new(blocking, at_most.sources, place, running.clone()),
       running,
     }
   }
@@ -139,7 +257,11 @@ where
     self.ops.entry(id).or_insert_with(|| {
       let context = asked.principal().context.clone();
       Op {
-        rounds: Rounds::new(program.clone(), context),
+        rounds: Rounds::new(
+          program.clone(),
+          context,
+          Some(Arc::new(Extras(asked.late_headers()))),
+        ),
         is_over: false,
         calls: HashMap::new(),
         source: None,
@@ -148,35 +270,37 @@ where
   }
 
   /// Makes one call: where it is ready at its first poll nothing is spawned for it.
-  fn call(&mut self, op: OpId, sent: Sent<Shared>) -> Option<Task<T>> {
+  fn call(&mut self, op: OpId, sent: Sent<Shared>) -> Out<T> {
     let Sent { id, future, blocks } = sent;
-    let answering = self.answers.sender();
-    let tell = move |done| {
-      let what = What::Call(id, done);
-      send(&answering, Told { op, what });
+    let mut tells = Tells {
+      op,
+      call: Some(id),
+      answering: self.answers.sender(),
     };
     let mut future = Guarded::new(future);
     if blocks {
-      hand_over(self.blocking, self.running.clone(), move || {
+      let _ticket = self.calls.hand_over(move || {
         // It is ready, since it blocks. A future that is not has no answer, as one that panicked.
-        tell(match poll_once(&mut future) {
+        tells.tell(match poll_once(&mut future) {
           First::Ready(done) => Some(done),
           First::Waits | First::Panicked => None,
         });
       });
-      return None;
+      return Out::Blocks { _ticket };
     }
     let done = match poll_once(&mut future) {
       First::Waits => {
-        let task = async move { tell(caught(future).await) };
-        return Some(Task::spawn(self.running.clone(), task));
+        let task = async move { tells.tell(caught(future).await) };
+        let _task = Task::spawn(self.running.clone(), task);
+        return Out::Late { _task };
       }
       First::Ready(done) => Some(done),
       First::Panicked => None,
     };
+    tells.call = None;
     let what = What::Call(id, done);
     self.answers.put(Told { op, what });
-    None
+    Out::Ready
   }
 
   /// The answer that `what` is for the machine, or `None` where nobody waits for it.
@@ -226,20 +350,26 @@ impl<R: Resolver, T: RuntimeLite> Drop for ByProgram<R, T> {
   }
 }
 
-/// Has `work` done where it may block. `None` where it panicked, or the runtime stops.
+/// Has `work` done where it may block, with its ticket in `seat`. `None` where it panicked, or its source
+/// has ended, or the runtime stops.
 async fn done_there<V: Send + 'static>(
-  blocking: Blocking,
-  running: Running,
+  jobs: &Jobs,
+  seat: &ForJobs,
   work: impl FnOnce() -> V + Send + 'static,
 ) -> Option<V> {
   let (sender, receiver) = oneshot::channel();
-  hand_over(blocking, running, move || {
+  let asks = seat.clone();
+  seat.put(jobs.hand_over(move || {
+    // The source can end before its ticket is in the seat, and a thread can be here by then.
+    if asks.has_ended() {
+      return;
+    }
     match catch_unwind(AssertUnwindSafe(work)) {
       // Nobody may wait for it any more. Then it is dropped here, guarded.
       Ok(value) => drop(sender.send(Guarded::new(value))),
       Err(payload) => quiet_drop(payload),
     }
-  });
+  }));
   receiver.await.ok()?.take()
 }
 
@@ -249,8 +379,8 @@ async fn pull(
   opening: Opening<Shared>,
   mut demands: mpsc::Receiver<()>,
   answering: Sender<Told>,
-  blocking: Blocking,
-  running: Running,
+  jobs: Jobs,
+  seat: ForJobs,
 ) {
   let tell = |what| send(&answering, Told { op, what });
   let unknown = || Failure::new("internal error");
@@ -258,7 +388,7 @@ async fn pull(
   let call = Guarded::new(future);
   let opened: Option<Opened<Shared>> = if blocks {
     let work = move || caught(call).now_or_never().flatten();
-    done_there(blocking, running.clone(), work).await.flatten()
+    done_there(&jobs, &seat, work).await.flatten()
   } else {
     caught(call).await
   };
@@ -278,7 +408,7 @@ async fn pull(
         };
         (events, event)
       };
-      let Some((left, event)) = done_there(blocking, running.clone(), work).await else {
+      let Some((left, event)) = done_there(&jobs, &seat, work).await else {
         return tell(What::Event(Some(Err(unknown()))));
       };
       events = left;
@@ -332,7 +462,7 @@ where
     cx: &mut SourceContext<'_, R>,
     field: &SourceField<'_, 'static, Bytes, Datum<Shared>, Owned<Bytes>>,
   ) -> Resolution<(), Datum<Shared>> {
-    let (answering, blocking) = (self.answers.sender(), self.blocking);
+    let (answering, jobs) = (self.answers.sender(), self.sources.clone());
     let running = self.running.clone();
     let id = cx.op();
     let op = self.op(id, cx.context());
@@ -340,12 +470,12 @@ where
     if let Some(opening) = op.rounds.opening() {
       // One demand is out at a time, and a channel holds one for each of its senders.
       let (demand, demands) = mpsc::channel(0);
-      let task = Task::spawn(
-        running.clone(),
-        pull(id, opening, demands, answering, blocking, running),
-      );
+      let seat = Seated::new();
+      let pulls = pull(id, opening, demands, answering, jobs, seat.0.clone());
+      let task = Task::spawn(running, pulls);
       op.source = Some(Source {
         demand,
+        _seat: seat,
         _task: task,
       });
     }
@@ -361,10 +491,17 @@ where
   fn begin(
     &mut self,
     cx: &RequestContext<Served<R>>,
-    _: &Uploads,
+    uploads: &Uploads,
   ) -> (Space<R, Shared>, Datum<Shared>) {
     let context = cx.principal().context.clone();
-    (Space::of(&self.program, context), Datum::Root)
+    let mut space = Space::of(&self.program, context);
+    if !uploads.is_empty() {
+      let uploads = uploads.clone();
+      space = space.with_files(Box::new(move |number| {
+        uploads.get(number).map(Written::own)
+      }));
+    }
+    (space, Datum::Root)
   }
 
   fn abandon(&mut self, token: ResolveToken) {
@@ -431,3 +568,6 @@ where
     Poll::Pending
   }
 }
+
+#[cfg(test)]
+mod tests;

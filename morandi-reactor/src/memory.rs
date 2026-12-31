@@ -25,6 +25,7 @@ mod pool;
 mod steps;
 
 pub(crate) use lent::Lent;
+pub use pool::MemoryUse;
 pub(crate) use pool::{Charge, Pool, Share};
 
 #[cfg(test)]

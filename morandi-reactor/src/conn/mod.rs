@@ -8,11 +8,12 @@ mod level;
 
 use core::{
   future::{Future, poll_fn},
+  panic::AssertUnwindSafe,
   pin::Pin,
   task::{Context, Poll},
   time::Duration,
 };
-use std::{boxed::Box, io};
+use std::{boxed::Box, io, panic::catch_unwind};
 
 use agnostic_lite::{RuntimeLite, time::Instant as _};
 use futures_util::io::{AsyncRead, AsyncWrite};
@@ -27,6 +28,7 @@ use crate::{
   },
   memory::{Lent, Share},
   stop::{self, EndsAt, Stop},
+  task::{Guarded, quiet_drop},
   wire::Wire,
 };
 
@@ -170,8 +172,8 @@ where
   /// behind the connection, and so behind all that runs for it, however the task ends.
   pub(crate) fn serve<T>(self, holds: T) -> impl Future<Output = ()> {
     let mut tenancy = Tenancy {
-      conn: self,
-      _holds: holds,
+      conn: Some(self),
+      _holds: Guarded::new(holds),
     };
     poll_fn(move |cx| tenancy.poll(cx))
   }
@@ -196,7 +198,7 @@ where
     Poll::Pending
   }
 
-  #[cfg(all(test, feature = "resolver"))]
+  #[cfg(all(test, feature = "resolver", feature = "tokio"))]
   pub(crate) fn waits_for_memory(&self) -> bool {
     self.machine.waits_for_memory()
   }
@@ -484,9 +486,35 @@ where
 }
 
 /// A connection, and what its task holds. The connection is dropped first.
+///
+/// No panic in the application's code leaves it. A runtime would drop the connection as it unwinds, and with
+/// it what the machine and the host hold of the application, which can panic too.
 struct Tenancy<A: App, H, W, R: RuntimeLite, T> {
-  conn: Conn<A, H, W, R>,
-  _holds: T,
+  /// `None` once it is over.
+  conn: Option<Conn<A, H, W, R>>,
+  _holds: Guarded<T>,
+}
+
+impl<A: App, H, W, R: RuntimeLite, T> Tenancy<A, H, W, R, T> {
+  /// Drops the connection, and the two that hold something of the application's each by itself.
+  fn end(&mut self) {
+    if let Some(conn) = self.conn.take() {
+      let Conn {
+        machine,
+        host,
+        wire: _wire,
+        ..
+      } = conn;
+      quiet_drop(machine);
+      quiet_drop(host);
+    }
+  }
+}
+
+impl<A: App, H, W, R: RuntimeLite, T> Drop for Tenancy<A, H, W, R, T> {
+  fn drop(&mut self) {
+    self.end();
+  }
 }
 
 impl<A, H, W, R, T> Tenancy<A, H, W, R, T>
@@ -497,7 +525,18 @@ where
   R: RuntimeLite,
 {
   fn poll(&mut self, cx: &mut Context<'_>) -> Poll<()> {
-    self.conn.poll(cx)
+    let Some(conn) = &mut self.conn else {
+      return Poll::Ready(());
+    };
+    let polled = catch_unwind(AssertUnwindSafe(|| conn.poll(cx)));
+    if let Ok(Poll::Pending) = polled {
+      return Poll::Pending;
+    }
+    self.end();
+    if let Err(payload) = polled {
+      quiet_drop(payload);
+    }
+    Poll::Ready(())
   }
 }
 

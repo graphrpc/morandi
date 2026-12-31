@@ -107,7 +107,7 @@ impl Drop for Permit {
 ///
 /// An IPv4 client of a listener for both families is the same client on either. An IPv6 client is
 /// counted by its first 64 bits: whoever has one network of that size has all of its addresses.
-fn client(address: IpAddr) -> IpAddr {
+pub(crate) fn client(address: IpAddr) -> IpAddr {
   match address.to_canonical() {
     IpAddr::V6(address) => {
       let [a, b, c, d, ..] = address.segments();

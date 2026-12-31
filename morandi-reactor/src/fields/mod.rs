@@ -17,11 +17,9 @@ use crate::{ServerApp, Uploads, conn::host::Done, task::Guarded};
 
 pub(crate) mod by_handler;
 #[cfg(feature = "resolver")]
-#[cfg_attr(
-  not(test),
-  expect(dead_code, reason = "a server of a program is built upon this")
-)]
 pub(crate) mod by_program;
+#[cfg(feature = "resolver")]
+mod jobs;
 
 /// What answers the fields of the operations of one connection, and all that runs for it.
 ///
