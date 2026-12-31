@@ -3,7 +3,10 @@ pub mod schema {
         ::morandi_resolver::object!(self::Query = "Query");
     };
     /// What a call lends a resolver that answers a `Query`.
-    pub type QueryCx<'__morandi_c, __MorandiR> = ::morandi_resolver::Cx<'__morandi_c, __MorandiR>;
+    pub type QueryCx<'__morandi_c, __MorandiR> = ::morandi_resolver::Cx<
+        '__morandi_c,
+        __MorandiR,
+    >;
     const _: () = {
         ::morandi_resolver::arguments!(self::QueryOneArgs { of : "of" });
     };
@@ -91,12 +94,18 @@ pub mod schema {
         );
     };
     /// What a call lends a resolver that answers a `Kept`.
-    pub type KeptCx<'__morandi_c, __MorandiR> = ::morandi_resolver::Cx<'__morandi_c, __MorandiR>;
+    pub type KeptCx<'__morandi_c, __MorandiR> = ::morandi_resolver::Cx<
+        '__morandi_c,
+        __MorandiR,
+    >;
     const _: () = {
         ::morandi_resolver::object!(self::One = "One");
     };
     /// What a call lends a resolver that answers a `One`.
-    pub type OneCx<'__morandi_c, __MorandiR> = ::morandi_resolver::Cx<'__morandi_c, __MorandiR>;
+    pub type OneCx<'__morandi_c, __MorandiR> = ::morandi_resolver::Cx<
+        '__morandi_c,
+        __MorandiR,
+    >;
     const _: () = {
         ::morandi_resolver::arguments!(self::OneOnesArgs { first : "first" });
     };
@@ -174,7 +183,9 @@ pub mod schema {
                 [
                     (
                         "kept",
-                        ::morandi_resolver::lend(|__morandi_row: &Self| &__morandi_row.kept),
+                        ::morandi_resolver::lend(|__morandi_row: &Self| {
+                            &__morandi_row.kept
+                        }),
                     ),
                     (
                         "now",
