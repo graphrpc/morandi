@@ -225,16 +225,16 @@ impl Plan {
 
   /// Every place of `def`, when it is planned: a place before what lies below it.
   pub(crate) fn places_of(&self, def: DefId) -> Option<IdRange<PlaceId>> {
-    let at = self
-      .roots
-      .binary_search_by_key(&def, |&(of, _): &(DefId, PlaceId)| of)
-      .ok()?;
-    let first = self.roots.get(at)?.1.get();
-    let end = self
-      .roots
-      .get(at.saturating_add(1))
-      .map_or_else(|| dense(self.places.len()), |&(_, next)| next.get());
-    Some(IdRange::new(first, end))
+    let first = self.root(def)?.get();
+    let end = self.places.partition_point(|row: &PlaceRow| row.of <= def);
+    Some(IdRange::new(first, dense(end)))
+  }
+
+  /// Takes the plan of each definition of which `is_lost` says so: nothing leads to what was written
+  /// of it then.
+  pub(super) fn lose(&mut self, is_lost: impl Fn(DefId) -> bool) {
+    self.roots.retain(|&(def, _)| !is_lost(def));
+    self.readers.retain(|&(def, _)| !is_lost(def));
   }
 
   /// The type of the values at `place`, and its cases.

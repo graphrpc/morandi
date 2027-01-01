@@ -1879,6 +1879,63 @@ fn what_is_not_known_has_no_plan() {
   }
 }
 
+/// What a rule refuses, which is asked when every document is planned, loses its plan, and so does
+/// what spreads it, by way of however many others. What is right beside it keeps its own.
+#[test]
+fn what_a_rule_refuses_loses_its_plan() {
+  let rows: &[Unplanned] = &[
+    (
+      "fragment F on Product { id @skip(if: true) @skip(if: false) } \
+       query Q { products { ...F } } query R { products { id } }",
+      &[(REPEATED, "skip")],
+      &["R"],
+    ),
+    (
+      "query Q($no: i32) { shop { id } } query R { shop { id } }",
+      &[(UNUSED, "$no")],
+      &["R"],
+    ),
+    (
+      "fragment A on Product { ...B } fragment B on Product { ...C } \
+       fragment C on Product { id @skip(if: true) @skip(if: true) } fragment D on Product { id } \
+       query Q { products { ...D ...A } } query R { products { ...D } }",
+      &[(REPEATED, "skip")],
+      &["D", "R"],
+    ),
+    // A fragment is right, whatever is wrong in what spreads it,
+    (
+      "fragment F on Product { id } query Q($no: i32) { products { ...F } } \
+       query R { products { ...F } }",
+      &[(UNUSED, "$no")],
+      &["F", "R"],
+    ),
+    // and also where the mistake of what spreads it is told in it.
+    (
+      "fragment A on Product { image(size: $a) } query Q { products { ...A } } \
+       query R($a: i32!, $no: i32) { products { ...A } } query S($a: i32!) { products { ...A } }",
+      &[(DECLARED, "$a"), (UNUSED, "$no")],
+      &["A", "S"],
+    ),
+  ];
+  for (document, expected, planned) in rows {
+    let analysis = shop(document);
+    assert_eq!(reported(&analysis, document), *expected, "{document}");
+    let model = analysis.model();
+    let found: Vec<&str> = model
+      .defs()
+      .into_iter()
+      .map(|def| model.def(def))
+      .filter(|def| {
+        let is_read = def.operation().is_none() && def.place().is_some();
+        assert_eq!(def.read_by().is_empty(), !is_read, "{document}");
+        def.place().is_some()
+      })
+      .map(|def| def.name())
+      .collect();
+    assert_eq!(found, *planned, "{document}");
+  }
+}
+
 /// Braces in which there is too much are not read, and nothing is said besides: not that a
 /// subscription asks nothing.
 #[test]

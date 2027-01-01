@@ -50,18 +50,25 @@
 //! ```
 
 use core::{convert::Infallible, fmt};
-use std::{collections::BTreeMap, vec::Vec};
+use std::{
+  collections::{BTreeMap, BTreeSet},
+  vec::Vec,
+};
 
 use derive_more::{IsVariant, TryUnwrap, Unwrap};
 use morandi_lexer::{Tokens, graphqlx::syntactic::SyntacticLexer};
 
-use crate::graphqlx::id::{
-  CaseId, DefId, IdRange, MemberId, PlaceId, SelectionId, SiteId, SpreadId, Sym, TyId, TypeExprId,
-  ValueId,
+use crate::graphqlx::{
+  id::{
+    CaseId, DefId, IdRange, MemberId, PlaceId, SelectionId, SiteId, SpreadId, Sym, TyId,
+    TypeExprId, ValueId,
+  },
+  positions::run,
 };
 
 use super::{
-  Model, ObjectEntry, Selection, SelectionArgument, Value, ValueKind, VariableRef,
+  Contribution, Model, ObjectEntry, Places, Selection, SelectionArgument, SelectionKind, Value,
+  ValueKind, VariableRef,
   planned::{CaseRow, PlaceRow, Plan, SiteRow, SpreadRow},
   table::Run,
 };
@@ -116,8 +123,46 @@ impl Model {
     self.plan = plan;
   }
 
+  /// The definitions with a plan that one of `errors` stands in.
+  pub(crate) fn planned_at(&self, errors: &Places) -> Vec<DefId> {
+    let is_refused = |def: DefId| {
+      let mut parts = self.def(def).contributions();
+      parts.any(|part: Contribution<'_>| errors.any_in(part.extent()))
+    };
+    let planned = self.plan.roots.iter().map(|&(def, _)| def);
+    planned.filter(|&def: &DefId| is_refused(def)).collect()
+  }
+
+  /// Takes their plan from the definitions `lost`, and from each that spreads a fragment without
+  /// one, by way of however many others.
+  pub(crate) fn withdraw_plans(&mut self, lost: Vec<DefId>) {
+    if lost.is_empty() {
+      return;
+    }
+    // Each fragment with what spreads it.
+    let mut spread: Vec<(DefId, DefId)> = Vec::new();
+    for &(def, _) in &self.plan.roots {
+      for selection in self.def(def).selected() {
+        if let SelectionKind::Spread(Some(fragment)) = self.selection(selection).kind() {
+          spread.push((fragment, def));
+        }
+      }
+    }
+    spread.sort_unstable();
+    let mut without: BTreeSet<DefId> = lost.iter().copied().collect();
+    let mut next = lost;
+    while let Some(fragment) = next.pop() {
+      for &(_, by) in run(&spread, fragment.get(), |one| one.0.get()) {
+        if without.insert(by) {
+          next.push(by);
+        }
+      }
+    }
+    self.plan.lose(|def: DefId| without.contains(&def));
+  }
+
   /// Where the braces of `def` begin: `None` for a definition that has none, and for one that is not
-  /// planned, since something it chooses was refused.
+  /// planned, since something in it was refused, or in what it spreads.
   pub(super) fn root_place(&self, def: DefId) -> Option<PlaceId> {
     self.plan.root(def)
   }

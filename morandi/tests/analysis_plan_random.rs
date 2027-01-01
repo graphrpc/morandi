@@ -300,10 +300,25 @@ impl Maker {
       write(set, &mut out);
       out.push('\n');
     }
-    out.push_str("query Q($x: bool!, $y: bool!, $k: i32!)");
+    let mut body = String::new();
+    self.write_plain(&query, &mut body);
+    // It declares what it uses, by its fragments too: with more it would be refused.
+    let head = |types: [&str; 3]| -> String {
+      let all: Vec<String> = ["$x", "$y", "$k"]
+        .into_iter()
+        .zip(types)
+        .filter(|(name, _)| body.contains(name))
+        .map(|(name, ty)| format!("{name}: {ty}"))
+        .collect();
+      if all.is_empty() {
+        String::new()
+      } else {
+        format!("({})", all.join(", "))
+      }
+    };
+    out.push_str(&format!("query Q{}", head(["bool!", "bool!", "i32!"])));
     write(&query, &mut out);
-    let mut plain = String::from("query Q($x: Boolean!, $y: Boolean!, $k: Int!)");
-    self.write_plain(&query, &mut plain);
+    let plain = format!("query Q{}{body}", head(["Boolean!", "Boolean!", "Int!"]));
     (out, plain)
   }
 
@@ -774,14 +789,10 @@ fn the_plan_of_random_documents() {
       .collect();
     let analysis = analyzed(&documents);
     let model = analysis.model();
-    // The one thing that a made document may have against it beside merging is a variable that it
-    // does not use.
+    // The one thing that a made document may have against it is merging.
     let mut refused: BTreeSet<ModuleId> = BTreeSet::new();
     for report in analysis.diagnostics() {
       let report: &Diagnostic = report;
-      if report.code() == validation::ALL_VARIABLES_USED {
-        continue;
-      }
       assert_eq!(
         report.code(),
         validation::FIELD_SELECTION_MERGING,

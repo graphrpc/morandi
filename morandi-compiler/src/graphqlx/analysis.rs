@@ -19,7 +19,7 @@ use super::{
   implement, instantiate,
   limits::Limits,
   lower,
-  model::{Model, ModelBuilder, PackageKind},
+  model::{Model, ModelBuilder, PackageKind, Places},
   options::Options,
   package::Package,
   parse::{self, Documents},
@@ -652,7 +652,8 @@ impl Analysis {
 ///   is `all-variable-uses-defined` where it is used, and so is one that a dependency's fragment
 ///   uses, which no operation there declares; and one that a fragment uses stands where the type
 ///   that the operation gives it fits, or it is `all-variable-usages-are-allowed`. What is refused
-///   in a fragment is said there, once, and what spreads it has no plan. All of it is within what is
+///   in a fragment is said there, once, and what spreads it has no plan. What a rule refuses, once
+///   every phase is through, loses its plan again, with what spreads it. All of it is within what is
 ///   left of [`Limits::max_selection_steps`]: past it the definition is `resource-limit`, at its
 ///   name, and nothing is planned.
 /// - Gives every definition and every type the tier it requires, last, once every type is
@@ -877,7 +878,7 @@ impl Analysis {
 /// document unmarked: its `has_errors()` does not speak of the syntax error, which is in the
 /// diagnostics. While morandi's rules walk, a rule sees the phases' marks and no rule's: the rules'
 /// marks are applied once the walk has ended, so no rule sees another's, and the order the rules
-/// are composed in changes nothing.
+/// are composed in changes nothing. What a rule refuses of a document loses its plan then too.
 ///
 /// # What it keeps
 ///
@@ -1448,7 +1449,8 @@ impl<T> FusedIterator for TreesIntoIter<T> {}
 /// `reporter`, made with the diagnostic ceiling of `limits`: the phases' marks applied, `rules`
 /// walked over every supplied package and reporting into the same list, and the marks of the rules'
 /// errors applied once the walk has ended. What is `held_back` is then reported where nobody has
-/// refused it. The analysis records `limits` and `options`.
+/// refused it; and what was refused since the documents were planned loses its plan. The analysis
+/// records `limits` and `options`.
 fn conclude<V: Visitor + ?Sized>(
   mut model: Model,
   sources: SourceMap,
@@ -1462,10 +1464,15 @@ fn conclude<V: Visitor + ?Sized>(
   model.mark(&reporter.take_marks());
   // Theirs are kept aside until every rule has walked, so no rule sees another's.
   let mut reporter = drive(&model, &sources, Packages::Supplied, reporter, rules);
-  model.mark(&reporter.take_marks());
+  let mut behind = reporter.take_marks();
+  model.mark(&behind);
   held_back.tell(&model, &mut reporter);
-  let (diagnostics, marks) = reporter.finish();
+  let (diagnostics, mut marks) = reporter.finish();
   model.mark(&marks);
+  behind.append(&mut marks);
+  // By these alone: what the phases refused had no plan, and what the plan itself refuses can be
+  // said in a fragment that is right.
+  model.withdraw_plans(model.planned_at(&Places::new(&behind)));
   model.forget_refusals();
   Analysis {
     model,

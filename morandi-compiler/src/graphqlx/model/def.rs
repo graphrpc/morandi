@@ -541,8 +541,8 @@ impl<'a> Def<'a> {
   }
 
   /// Where the braces of an operation or of a fragment begin, in the
-  /// [`plan`](crate::graphqlx::plan) of its document. `None` for any other kind, and for one of
-  /// which something was refused that the plan needs.
+  /// [`plan`](crate::graphqlx::plan) of its document. `None` for any other kind, and for one in
+  /// which something was refused, or is not known, or in a fragment that it spreads.
   #[inline]
   pub fn place(&self) -> Option<PlaceId> {
     self.model.root_place(self.id)

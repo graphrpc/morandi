@@ -22,6 +22,9 @@
 //! not stand where it does. Planned is then each definition that is right, in which nothing was
 //! refused and every value is known, if all that it spreads is planned.
 //!
+//! The rules walk when every phase is through. What one of them refuses loses its plan then, and so
+//! does what spreads it.
+//!
 //! The types of what an answer holds are told apart as GraphQL tells them, here and below, and not
 //! as they are written: [`one`](super::one) says which are one.
 //!
