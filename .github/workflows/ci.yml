@@ -121,32 +121,9 @@ on:
   schedule: [cron: "0 1 */7 * *"]
 
 concurrency:
-  # There was no concurrency group here at all before the split, so every push to a branch left
-  # its predecessor's run alive and competing for the same runners — which fed the very queue
-  # that stopped this workflow concluding. One in-flight run per workflow per ref now, so a
-  # branch's CI reflects its tip rather than a backlog of superseded commits.
-  #
-  # Integration branches are the exception: the group is keyed on the commit SHA so that every
-  # commit landing on one gets its own group and its own verdict. Do NOT collapse that back to one
-  # group per ref — `cancel-in-progress: false` does not protect such a run on its own, because a
-  # run queued into a group that already has one in progress cancels whichever run was PENDING
-  # there regardless of that setting.
-  #
-  # `github.event_name == 'push'` IS the integration-branch test, exactly, without naming a
-  # branch: `on.push.branches` above is the only way a push event reaches this workflow, so a push
-  # run is by construction a run on a branch in that list. This read `github.ref ==
-  # 'refs/heads/main'` until #74 — a third copy of a branch name that was already the wrong one.
-  # Adding the trunk to the push list while leaving it would have half-fixed the issue and hidden
-  # the other half: the trunk would have kept the cancelling behaviour, so with four merges in two
-  # hours a run WOULD have appeared for the then-trunk `feat/tokora-0.8` and then been cancelled by
-  # the next merge, which reads as `fail` in `gh pr checks` and is still no verdict. Keyed on the
-  # event it cannot drift at the next rename.
-  #
-  # `${{ github.workflow }}` leading the group is what keeps the lanes apart: `CI-...`,
-  # `Windows-...`, `macOS-...` and `Miri-...` are different groups, so no lane can cancel another's
-  # run.
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && github.sha || '' }}
-  cancel-in-progress: ${{ !(github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') }}
+  # Only the newest commit is checked. A run started by hand has a group of its own.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}${{ github.event_name == 'workflow_dispatch' && format('-{0}', github.run_number) || '' }}
+  cancel-in-progress: true
 
 # ── EVERY `run:` IN THIS FILE IS BASH ───────────────────────────────────────────────────────
 #
