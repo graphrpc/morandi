@@ -2140,6 +2140,34 @@ fn what_a_rule_refuses_loses_its_plan() {
   }
 }
 
+/// Whether a type has a default is asked behind the plan too, and a limit that ends it there is told
+/// in a document as well.
+#[test]
+fn what_a_limit_refuses_behind_the_plan_loses_it() {
+  let text = "input Filter<T> { value: T } type Query { find(filter: Filter<i32>): i32 } \
+              fragment F on Query { find(filter: $v) } query Q($v: Filter<i32>!) { ...F } \
+              query R { find }";
+  let root: Package<&str> = Package::new("app", Layout::Flat, Tier::Std)
+    .with_files([SourceFile::new("app.graphqlx", text)]);
+  let limits = Limits::new().with_max_value_steps(0);
+  let analysis = analyze(&root, &[], &limits, &Options::new());
+  let found: Vec<(&str, &str)> = analysis
+    .diagnostics()
+    .iter()
+    .map(|report: &Diagnostic| (report.code().as_str(), slice(text, report.primary())))
+    .collect();
+  assert_eq!(found, [(LIMIT, "Filter<i32>!")]);
+  let model = analysis.model();
+  for (namespace, name, planned) in [
+    (Namespace::Type, "^::app::F", true),
+    (Namespace::Operation, "query ^::app::Q", false),
+    (Namespace::Operation, "query ^::app::R", true),
+  ] {
+    let place = named(model, namespace, name).place();
+    assert_eq!(place.is_some(), planned, "`{name}`");
+  }
+}
+
 /// Braces in which there is too much are not read, and nothing is said besides: not that a
 /// subscription asks nothing.
 #[test]

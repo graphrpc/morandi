@@ -1131,6 +1131,8 @@ fn finish_with<'a>(
     &mut held_back,
   );
   let heads_from = raw.heads_from;
+  // Where the errors stand that were reported before the documents were planned, or as they were.
+  let mut before: Vec<Location> = Vec::new();
   coerce::coerce(
     raw,
     &declarations,
@@ -1167,6 +1169,7 @@ fn finish_with<'a>(
         reporter,
         held_back,
       );
+      before = reporter.take_marks();
     },
   );
   // After the last phase that reads or names an occurrence of a type a value writes by its place,
@@ -1174,9 +1177,11 @@ fn finish_with<'a>(
   builder.settle_heads(heads_from);
   tiers::tiers(&declarations, &mut builder);
 
+  let mut model = builder.finish();
+  model.mark(&before);
   metered(
     conclude(
-      builder.finish(),
+      model,
       sources,
       reporter,
       held_back,
@@ -1450,11 +1455,11 @@ impl<T> ExactSizeIterator for TreesIntoIter<T> {}
 impl<T> FusedIterator for TreesIntoIter<T> {}
 
 /// What every analysis ends with, once its phases have written `model` and reported into
-/// `reporter`, made with the diagnostic ceiling of `limits`: the phases' marks applied, `rules`
-/// walked over every supplied package and reporting into the same list, and the marks of the rules'
-/// errors applied once the walk has ended. What is `held_back` is then reported where nobody has
-/// refused it; and what was refused since the documents were planned loses its plan. The analysis
-/// records `limits` and `options`.
+/// `reporter`, made with the diagnostic ceiling of `limits`: the marks of the phases behind the plan
+/// applied, those before it being in `model`, `rules` walked over every supplied package and
+/// reporting into the same list, and the marks of the rules' errors applied once the walk has ended.
+/// What is `held_back` is then reported where nobody has refused it; and what was refused since the
+/// documents were planned loses its plan. The analysis records `limits` and `options`.
 fn conclude<V: Visitor + ?Sized>(
   mut model: Model,
   sources: SourceMap,
@@ -1465,17 +1470,19 @@ fn conclude<V: Visitor + ?Sized>(
   rules: &mut V,
 ) -> Analysis {
   // The rules read the phases' marks.
-  model.mark(&reporter.take_marks());
-  // Theirs are kept aside until every rule has walked, so no rule sees another's.
-  let mut reporter = drive(&model, &sources, Packages::Supplied, reporter, rules);
   let mut behind = reporter.take_marks();
   model.mark(&behind);
+  // Theirs are kept aside until every rule has walked, so no rule sees another's.
+  let mut reporter = drive(&model, &sources, Packages::Supplied, reporter, rules);
+  let mut marks = reporter.take_marks();
+  model.mark(&marks);
+  behind.append(&mut marks);
   held_back.tell(&model, &mut reporter);
   let (diagnostics, mut marks) = reporter.finish();
   model.mark(&marks);
   behind.append(&mut marks);
-  // By these alone: what the phases refused had no plan, and what the plan itself refuses can be
-  // said in a fragment that is right.
+  // By these alone: what was refused before had no plan, and what the plan itself refuses can be said
+  // in a fragment that is right.
   model.withdraw_plans(model.planned_at(&Places::new(&behind)));
   model.forget_refusals();
   Analysis {
