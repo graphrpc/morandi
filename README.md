@@ -1,6 +1,10 @@
 <div align="center">
 
-<img alt="morandi" src="https://raw.githubusercontent.com/graphrpc/morandi/main/art/logo.webp" height="140">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/graphrpc/morandi/main/art/logo-dark.webp">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/graphrpc/morandi/main/art/logo.webp">
+  <img alt="morandi" src="https://raw.githubusercontent.com/graphrpc/morandi/main/art/logo.webp" height="140">
+</picture>
 
 <h1>morandi</h1>
 
