@@ -367,11 +367,16 @@ impl Planner<'_, '_, '_, '_, '_> {
             return Ok(true);
           }
           let (args, others) = (builder.ty_args(a), builder.ty_args(b));
-          let map = builder.def_collection(one) == Some(Collection::Map);
-          match (args, others) {
-            // Of two maps of one kind and with one type of keys, the values say the rest.
-            (&[key, value], &[other_key, other_value])
-              if map && one == other && key == other_key =>
+          let collection = builder.def_collection(one).filter(|_| one == other);
+          match (collection, args, others) {
+            // Of two sets of one kind the elements say the rest, and of two maps of one kind and with
+            // one type of keys the values.
+            (Some(Collection::Set), &[element], &[other_element]) => {
+              a = element;
+              b = other_element;
+            }
+            (Some(Collection::Map), &[key, value], &[other_key, other_value])
+              if key == other_key =>
             {
               a = value;
               b = other_value;

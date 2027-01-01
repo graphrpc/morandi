@@ -1470,6 +1470,44 @@ fn what_cannot_be_planned() {
       &[(MERGING, "x")],
       &[],
     ),
+    // Two sets of one kind, and two maps of one kind with one type of keys, are of one shape where
+    // what they hold is.
+    (
+      "scalar Bag<T> @set type A implements Node { id: id! x: Bag<Product> } \
+       type B implements Node { id: id! x: Bag<Review> } \
+       query Q { node { ... on A { x { id } } ... on B { x { id } } } }",
+      &[],
+      &["Q"],
+    ),
+    (
+      "scalar Bag<T> @set type A implements Node { id: id! x: Bag<Product> } \
+       type B implements Node { id: id! x: Bag<Review> } \
+       query Q { node { ... on A { x { y: name } } ... on B { x { y: text } } } }",
+      &[(MERGING, "text")],
+      &[],
+    ),
+    (
+      "scalar Bag<T> @set scalar Pack<T> @set \
+       type A implements Node { id: id! x: Pack<Product> y: Bag<i32> } \
+       type B implements Node { id: id! x: Bag<Product> y: Bag<string> } \
+       query Q { node { ... on A { x { id } y } ... on B { x { id } y } } }",
+      &[(MERGING, "x"), (MERGING, "y")],
+      &[],
+    ),
+    (
+      "type A implements Node { id: id! x: HashMap<string, Product> } \
+       type B implements Node { id: id! x: HashMap<string, Review> } \
+       query Q { node { ... on A { x { id } } ... on B { x { id } } } }",
+      &[],
+      &["Q"],
+    ),
+    (
+      "type A implements Node { id: id! x: HashMap<string, Product> } \
+       type B implements Node { id: id! x: HashMap<i32, Product> } \
+       query Q { node { ... on A { x { id } } ... on B { x { id } } } }",
+      &[(MERGING, "x")],
+      &[],
+    ),
     // What another phase refused is not planned, and what spreads it neither.
     (
       "fragment A on Product { nope } query Q { products { ...A } } query R { products { id } }",
