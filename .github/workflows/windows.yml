@@ -36,10 +36,9 @@ on:
   schedule: [cron: "0 1 */7 * *"]
 
 concurrency:
-  # `CI`'s expression. `${{ github.workflow }}` leading it keeps this lane's groups apart from
-  # `CI`'s, so neither can cancel the other's run.
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && github.sha || '' }}
-  cancel-in-progress: ${{ !(github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') }}
+  # Only the newest commit is checked. A run started by hand has a group of its own.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}${{ github.event_name == 'workflow_dispatch' && format('-{0}', github.run_number) || '' }}
+  cancel-in-progress: true
 
 # Every `run:` is bash, as in `ci.yml`, whose comment tells how a `\` continuation in these very
 # steps once failed to parse under PowerShell (#84). The one PowerShell step, `Use lld-link

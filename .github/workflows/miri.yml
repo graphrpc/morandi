@@ -358,21 +358,9 @@ on:
   # every change.
 
 concurrency:
-  # Same expression as `CI`'s, `Windows`' and `macOS`'s, and `${{ github.workflow }}` leading it is
-  # what keeps the lanes independent: `CI-...`, `Windows-...`, `Miri-...` and `macOS-...` are
-  # different groups, so no lane can cancel another's run. One in-flight run per ref, except for a
-  # push — which `on.push.branches` above restricts to the integration branches — where the group
-  # is keyed on the commit SHA so that every commit landing on one gets its own group and its own
-  # verdict. Do NOT collapse that back to one group per ref: `cancel-in-progress: false` does not
-  # protect such a run on its own, because a run queued into a group that already has one in
-  # progress cancels whichever run was PENDING there regardless of that setting — and this
-  # workflow is precisely the one whose runs stay pending long enough for the next push to do it.
-  #
-  # Keyed on the EVENT rather than on `github.ref == 'refs/heads/main'`, which is what it said
-  # until #74; see `ci.yml`'s concurrency comment for why that literal was both wrong and the
-  # thing that would have quietly halved this fix.
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && github.sha || '' }}
-  cancel-in-progress: ${{ !(github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') }}
+  # Only the newest commit is checked. A run started by hand has a group of its own.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}${{ github.event_name == 'workflow_dispatch' && format('-{0}', github.run_number) || '' }}
+  cancel-in-progress: true
 
 # Every `run:` here is bash — the same block `ci.yml`, `windows.yml` and `macos.yml` carry, and
 # `ci.yml`'s has the full account of what it is for. The construct at risk in this file is the
