@@ -401,6 +401,11 @@ fn options(written: &RawOutput, mistakes: &mut Mistakes<'_>) -> CodegenOptions {
   {
     options = options.with_vitrina(vitrina);
   }
+  if let Some(client) = &written.client
+    && let Some(client) = mistakes.parsed::<Path>(client, "client")
+  {
+    options = options.with_client(client);
+  }
   if let Some(packvec) = &written.packvec
     && let Some(packvec) = mistakes.parsed::<Path>(packvec, "packvec")
   {
@@ -615,6 +620,9 @@ fn serde(written: &RawSerde, mistakes: &mut Mistakes<'_>) -> SerdeOptions {
   if let Some(on) = written.deserialize {
     serde = serde.with_deserialize(on);
   }
+  if let Some(on) = written.lowered_form {
+    serde = serde.with_lowered_form(on);
+  }
   if let Some(path) = &written.path
     && let Some(path) = mistakes.parsed::<Path>(path, "path")
   {
@@ -686,6 +694,7 @@ struct RawOutput {
   base_names: Option<RawBaseNames>,
   scope: Option<Spanned<String>>,
   vitrina: Option<Spanned<String>>,
+  client: Option<Spanned<String>>,
   packvec: Option<Spanned<String>>,
   text_params: Option<Spanned<String>>,
   tier: Option<RawTier>,
@@ -761,6 +770,7 @@ struct RawArguments {
 struct RawSerde {
   serialize: Option<bool>,
   deserialize: Option<bool>,
+  lowered_form: Option<bool>,
   path: Option<Spanned<String>>,
 }
 
