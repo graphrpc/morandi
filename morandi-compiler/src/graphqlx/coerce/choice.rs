@@ -59,8 +59,8 @@ use crate::graphqlx::{
   model::{BinaryOp, DefKind, IntPrimitive, Primitive, Shape, UnaryOp},
   positions::{self, Fits},
   raw::{
-    FloatSpelling, FloatSuffixKind, IntSpelling, RawBinary, RawKind, RawNode, RawPath, RawTree,
-    RawUnary,
+    FloatSpelling, FloatSuffixKind, IntSpelling, Radix, RawBinary, RawKind, RawNode, RawPath,
+    RawTree, RawUnary,
   },
   resolve::{ConstantLookup, Resolved, Root},
   types::{
@@ -76,6 +76,7 @@ use super::{
   constant::{ConstValKind, KeptRead, NamedConstant},
   expr::{ExprTarget, OperandHead},
   forms::NamedType,
+  number::{self, Float, Scanned},
   reading::TreeRead,
   unbuilt_count,
 };
@@ -1275,19 +1276,105 @@ impl Coercion<'_, '_, '_> {
     }
   }
 
+  /// `value`, the number `node` as it is written, with the type `suffix` after it, as a help quotes
+  /// it: the type alone when the number is too long to be quoted whole. The sign that a block folds
+  /// into a number stands before its text.
+  fn suffixed_text(&self, node: u32, value: Excerpt<'_>, suffix: &str) -> String {
+    if !value.is_whole() {
+      return format!("such as `{suffix}`");
+    }
+    let sign = if self.raw.is_negated(node) { "-" } else { "" };
+    format!("`{sign}{value}{suffix}`")
+  }
+
+  /// Whether `ty` holds `node`, a number written in `source`: so does any type but a number's whose
+  /// range it is past. A decimal integer that is too long both for `u128` arithmetic and for a help
+  /// to quote is held by none, so that a help converts no integer of any length for nothing.
+  fn holds(&self, ty: TyId, node: u32, source: u32) -> bool {
+    let Some(Shape::Named(def)) = self.builder.ty_shape(ty) else {
+      return true;
+    };
+    let digits = self.digits(node, source);
+    let magnitude = |radix: Radix, significant: u64| {
+      let mut magnitude: Vec<u8> = Vec::new();
+      number::magnitude(digits, radix, significant, &mut magnitude, &mut Vec::new());
+      magnitude
+    };
+    match (self.plain_base(def, ty, false), self.kind(node)) {
+      (Some(Base::Int(range)), RawKind::Int(IntSpelling { radix, .. })) => {
+        let Some(scanned) = number::scan(digits, radix) else {
+          return true;
+        };
+        let significant = scanned.significant;
+        if significant == 0 {
+          return !range.non_zero;
+        }
+        let long = matches!(radix, Radix::Decimal) && number::decimal_cost(significant) > 0;
+        if significant > number::max_digits(radix, range.width)
+          || (long && !Excerpt(digits).is_whole())
+        {
+          return false;
+        }
+        let magnitude = magnitude(radix, significant);
+        number::fits(
+          scanned.negative || self.raw.is_negated(node),
+          number::bit_length(&magnitude),
+          number::is_power_of_two(&magnitude),
+          range.signed,
+          range.width,
+        )
+      }
+      (Some(Base::Float(FloatBase { single })), kind) => {
+        let read = match kind {
+          RawKind::Float(FloatSpelling { hex: true, .. }) => number::hex_float(digits),
+          RawKind::Int(IntSpelling {
+            radix: radix @ (Radix::Hex | Radix::Octal | Radix::Binary),
+            ..
+          }) => number::scan(digits, radix).map(|scanned: Scanned| {
+            number::magnitude_float(scanned.negative, &magnitude(radix, scanned.significant))
+          }),
+          _ => number::decimal_float(digits),
+        };
+        read.is_none_or(|read: Float| {
+          if single {
+            read.single.is_some()
+          } else {
+            read.value.is_some()
+          }
+        })
+      }
+      _ => true,
+    }
+  }
+
   /// How to say which of `types`, the first members of a union that `node`, one of `tree`'s, is a
   /// value of, it is.
-  fn tie_help(&self, node: u32, tree: RawTree, types: &[TyId]) -> String {
-    let Some(&first) = types.first() else {
+  fn tie_help(&mut self, node: u32, tree: RawTree, types: &[TyId]) -> String {
+    if types.is_empty() {
       return String::from("write the member's type before the value");
+    }
+    // A number is a value of a member by its kind, whatever its size: those that hold it are what
+    // helps.
+    let holds: Vec<TyId> = match self.kind(node) {
+      RawKind::Int(_) | RawKind::Float(_) => types
+        .iter()
+        .copied()
+        .filter(|&ty: &TyId| self.holds(ty, node, tree.source))
+        .collect(),
+      _ => types.to_vec(),
     };
+    let Some(&first) = holds.first() else {
+      return String::from("write the number's type after it, a member's whose range holds it");
+    };
+    let types: &[TyId] = &holds;
     let name = self.expected_name(Some(first));
+    let constant = self.constant_at(node, tree).is_some();
     let def_of = |ty: TyId| match self.builder.ty_shape(ty) {
       Some(Shape::Named(def)) => Some(def),
       _ => None,
     };
     let kind_of = |ty: TyId| def_of(ty).and_then(|def: DefId| self.builder.def_kind(def));
-    if self.constant_at(node, tree).is_some() {
+    if constant {
       return format!(
         "declare the constant with a member's own type, such as `{name}`, or write the value here \
          with the member's type before it"
@@ -1311,11 +1398,33 @@ impl Coercion<'_, '_, '_> {
       };
       takes.then(|| self.expected_name(Some(ty)))
     });
+    // A variable's default, which stands in a document.
+    let document = tree
+      .owner
+      .is_some_and(|def: DefId| self.builder.def_kind(def) == Some(DefKind::Operation));
+    if document {
+      let other =
+        format!("name a constant that is declared with a member's type, such as `{name}`");
+      return match (kind, suffix) {
+        (_, Some(suffix)) => format!(
+          "write the number's type after it, {}, or {other}",
+          self.suffixed_text(node, value, &suffix)
+        ),
+        (RawKind::Path(_), None)
+          if types
+            .iter()
+            .all(|&ty: &TyId| kind_of(ty) == Some(DefKind::Enum)) =>
+        {
+          format!("write the enum before its value, such as `{name}::{value}`")
+        }
+        _ => format!("{other}: no type can stand before a value here"),
+      };
+    }
     if let Some(suffix) = suffix {
       return match kind {
         RawKind::Int(_) | RawKind::Float(_) => format!(
-          "write the number's type after it, `{value}{suffix}`, or a member's type before it, such \
-           as {}",
+          "write the number's type after it, {}, or a member's type before it, such as {}",
+          self.suffixed_text(node, value, &suffix),
           form("…")
         ),
         _ => format!(
@@ -1337,11 +1446,7 @@ impl Coercion<'_, '_, '_> {
         "write the member's type before the object, such as {}",
         self.typed_text(node, &format!("{name} {{ … }}"))
       ),
-      RawKind::List
-        if types
-          .iter()
-          .all(|&ty: &TyId| matches!(self.builder.ty_shape(ty), Some(Shape::List(_)))) =>
-      {
+      RawKind::List if matches!(self.builder.ty_shape(first), Some(Shape::List(_))) => {
         format!(
           "give the list's type a name, such as `type Items = {name}`, and write it before the \
            list, as {} does",
@@ -1352,12 +1457,17 @@ impl Coercion<'_, '_, '_> {
         if (self.builtins.id.is_some() && written(self.builtins.id))
           || (self.builtins.bytes.is_some() && written(self.builtins.bytes)) =>
       {
-        String::from(if block {
-          "write `i\"…\"` for an `id`, or `b\"…\"` for `bytes`"
-        } else {
-          "write the member's type before the string, `ID(\"…\")` or `bytes(\"…\")`; in a block, \
-           `i\"…\"` and `b\"…\"` are one of each"
-        })
+        match (written(self.builtins.id), written(self.builtins.bytes)) {
+          _ if block => String::from("write `i\"…\"` for an `id`, or `b\"…\"` for `bytes`"),
+          (true, false) => String::from("write the member's type before the string, `ID(\"…\")`"),
+          (false, true) => {
+            String::from("write the member's type before the string, `bytes(\"…\")`")
+          }
+          _ => String::from(
+            "write the member's type before the string, `ID(\"…\")` or `bytes(\"…\")`; in a block, \
+             `i\"…\"` and `b\"…\"` are one of each",
+          ),
+        }
       }
       _ if block
         && types

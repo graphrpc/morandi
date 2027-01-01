@@ -99,9 +99,9 @@ use crate::graphqlx::{
 use super::{
   AtUse, Base, Budget, Class, CloseCount, CloseObjectTask, CloseTask, CloseVariantTask, Coded,
   CoerceStop, Coercion, Collision, Count, Counted, EnumAlias, FillCount, FloatBase, Frame,
-  FrameKey, GivenRun, Held, HeldCount, HeldSlot, ID_RANGE, Ident, ListLevels, Making, MemberIdent,
-  Mode, Names, NamesCount, NodeCount, NodeRead, ObjEnv, PartCount, Range, Refused, Scalar,
-  SchemaCode, Site, Slot, Task, ValueRead, Why, WriteValue,
+  FrameKey, GivenRun, Held, HeldCount, HeldSlot, Ident, ListLevels, Making, MemberIdent, Mode,
+  Names, NamesCount, NodeCount, NodeRead, ObjEnv, PartCount, Range, Refused, Scalar, SchemaCode,
+  Site, Slot, Task, ValueRead, Why, WriteValue,
   choice::{Fitting, Tie},
   number::{self, ExactFloat},
   range_help,
@@ -147,6 +147,8 @@ pub(super) struct Constants {
   float_rows: BTreeMap<(FloatRowSrc, bool), u32>,
   /// Cached byte strings made when a string constant is used at `bytes`, keyed by canonical `Text`.
   string_bytes: BTreeMap<Text, Bytes>,
+  /// What each path row that was asked about names.
+  named: BTreeMap<u32, ConstantLookup>,
   /// Path rows for which `ambiguous-glob` has already been reported.
   ambiguous_reported: BTreeSet<u32>,
   /// Whether the constants are being evaluated: what follows is used then alone, and cleared.
@@ -442,6 +444,7 @@ impl Coercion<'_, '_, '_> {
       reads: BTreeMap::new(),
       float_rows: BTreeMap::new(),
       string_bytes: BTreeMap::new(),
+      named: BTreeMap::new(),
       ambiguous_reported: BTreeSet::new(),
       running: true,
       defaults: BTreeMap::new(),
@@ -570,11 +573,25 @@ impl Coercion<'_, '_, '_> {
 
   // ---- Names ------------------------------------------------------------------------------------
 
-  /// Silently checks whether the path at `row` of `tree` names a constant in scope.
-  pub(super) fn lookup_constant(&self, row: u32, tree: RawTree) -> ConstantLookup {
-    if self.constants.is_none() {
+  /// Silently checks whether the path at `row` of `tree` names a constant in scope: found once, by
+  /// however many of a union's members the path is tried.
+  pub(super) fn lookup_constant(&mut self, row: u32, tree: RawTree) -> ConstantLookup {
+    let Some(constants) = self.constants.as_ref() else {
       return ConstantLookup::NotConstant;
+    };
+    if let Some(&kept) = constants.named.get(&row) {
+      return kept;
     }
+    let named = self.read_constant(row, tree);
+    if let Some(constants) = self.constants.as_mut() {
+      constants.named.insert(row, named);
+    }
+    named
+  }
+
+  /// What [`lookup_constant`](Self::lookup_constant) answers, the first time it is asked.
+  fn read_constant(&mut self, row: u32, tree: RawTree) -> ConstantLookup {
+    self.types.tick();
     let Some(path) = self.raw.paths.get(row as usize).copied() else {
       return ConstantLookup::NotConstant;
     };
@@ -597,7 +614,7 @@ impl Coercion<'_, '_, '_> {
   }
 
   /// The constant `node` of `tree` is a path to, when it is one.
-  pub(super) fn constant_at(&self, node: u32, tree: RawTree) -> Option<DefId> {
+  pub(super) fn constant_at(&mut self, node: u32, tree: RawTree) -> Option<DefId> {
     let RawKind::Path(row) = self.kind(node) else {
       return None;
     };
@@ -2384,20 +2401,15 @@ impl Coercion<'_, '_, '_> {
           bits,
           power,
         },
-      ) => {
-        if !number::fits(negative, bits, power, ID_RANGE.signed, ID_RANGE.width) {
-          return Err(ConstMismatch::Range(ID_RANGE));
-        }
-        Ok((
-          Scalar::Int {
-            row,
-            negative,
-            bits,
-            power,
-          },
-          Some(Ident::DecimalRow(row)),
-        ))
-      }
+      ) => Ok((
+        Scalar::Int {
+          row,
+          negative,
+          bits,
+          power,
+        },
+        Some(Ident::DecimalRow(row)),
+      )),
       (
         Base::Float(FloatBase { single }),
         Scalar::Int {

@@ -49,7 +49,7 @@ use tokora::diagnostic::Location;
 use crate::graphqlx::{
   analysis::Analysis,
   code::DiagnosticKind,
-  diagnostic::{Diagnostics, Excerpt},
+  diagnostic::{Diagnostics, Excerpt, Message, generic_root},
   id::{DefId, IdRange, MemberId, PoolRange, TyId, TypeExprId, dense},
   model::{
     Collection, Def, DefKind, Member, MemberKind, Model, NamedTy, Origin, Root, RootOperation,
@@ -436,18 +436,8 @@ impl<'a, F: Fn(Member<'_>) -> bool> Walk<'a, '_, F> {
     self.at = at;
     if of.type_params().len() != 0 {
       if let Some(report) = self.reports.start(DiagnosticKind::GenericArity, at) {
-        let name = Excerpt(of.name().as_bytes());
-        self.reports.keep(
-          report
-            .message(format!(
-              "`{name}` is a root operation type by its name, which gives its type parameters \
-               nothing"
-            ))
-            .help(
-              "write the instantiation that is the root in a `schema` definition, or take the type \
-               parameters away",
-            ),
-        );
+        let Message { text, help } = generic_root(of.name().as_bytes());
+        self.reports.keep(report.message(text).help(help));
       }
       return Ok(None);
     }

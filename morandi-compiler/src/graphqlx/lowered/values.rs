@@ -1898,7 +1898,7 @@ impl<'a> Writer<'_, 'a> {
   /// Adds an integer of any width in decimal: `magnitude`, little-endian, below zero when
   /// `negative`.
   fn integer(&mut self, negative: bool, magnitude: &[u8]) -> Written {
-    let groups = nines(magnitude);
+    let groups = crate::graphqlx::coerce::number::nines(magnitude);
     let Some((first, rest)) = groups.split_last() else {
       return self.push("0");
     };
@@ -2158,7 +2158,7 @@ fn holds(outer: Location, inner: Location) -> bool {
 /// Whether the signed magnitude (`negative`, little-endian `magnitude`) equals the pre-normalized
 /// decimal integer `int`.
 fn int_matches_cached(negative: bool, magnitude: &[u8], int: &CachedInt<'_>) -> bool {
-  let groups = nines(magnitude);
+  let groups = crate::graphqlx::coerce::number::nines(magnitude);
   let Some((first, rest)) = groups.split_last() else {
     return int.digits.is_empty();
   };
@@ -2170,39 +2170,6 @@ fn int_matches_cached(negative: bool, magnitude: &[u8], int: &CachedInt<'_>) -> 
     let _ = write!(expected, "{group:09}");
   }
   expected == int.digits
-}
-
-/// The digits of `magnitude`, little-endian, nine in each group, the last nine first; none for
-/// zero. It divides again and again, which for the widest integer there is, of 65536 bits, is two
-/// million small steps.
-fn nines(magnitude: &[u8]) -> Vec<u32> {
-  const GROUP: u64 = 1_000_000_000;
-  let mut limbs: Vec<u32> = magnitude
-    .chunks(4)
-    .map(|octets: &[u8]| {
-      let mut limb = [0u8; 4];
-      limb[..octets.len()].copy_from_slice(octets);
-      u32::from_le_bytes(limb)
-    })
-    .collect();
-  let mut groups: Vec<u32> = Vec::new();
-  while limbs.last() == Some(&0) {
-    limbs.pop();
-  }
-  while !limbs.is_empty() {
-    let mut left: u64 = 0;
-    for limb in limbs.iter_mut().rev() {
-      let value = (left << 32) | u64::from(*limb);
-      // What is left is below the divisor, so the quotient has 32 bits at most.
-      *limb = (value / GROUP) as u32;
-      left = value % GROUP;
-    }
-    groups.push(left as u32);
-    while limbs.last() == Some(&0) {
-      limbs.pop();
-    }
-  }
-  groups
 }
 
 /// Exercises `Writer::settle_default` with an unreported `Stop::Untold` so tests can verify it

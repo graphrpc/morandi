@@ -43,7 +43,7 @@
 //!    length (a suffixed integer matching that exact width and signedness alone); `f32` and `f64` a
 //!    float of no other suffix, or an unsuffixed integer, whose value, the literal rounded once to
 //!    that type, is finite, an `f32` kept widened to an `f64`, which is exact; `string` a string,
-//!    cooked; `id` a string, or an unsuffixed integer in `i32`'s range, kept an integer; `bytes` a
+//!    cooked; `id` a string, or an unsuffixed integer of any size, kept an integer; `bytes` a
 //!    string, its UTF-8 encoding,
 //!    or a list of unsuffixed or `u8`-suffixed integers from 0 to 255, one value of its bytes
 //!    either way; `NonZero` of an integer primitive an integer of that width (unsuffixed or
@@ -98,9 +98,9 @@
 //! An object literal against an input object is read once and kept, by the literal and the input
 //! object: a field whose name is the name of one of the input object's fields, the first of that
 //! name, sets that field; the fields it sets are sorted by the field, one written twice kept twice
-//! in written order; and how many fields it writes is kept, unknown ones counted. Its row is an
-//! `Object`, whose entries are the fields it sets in the input object's order, each named where its
-//! name is written, its value coerced against the field's type as written. Where it is written, a
+//! in written order, which lowering has reported; and how many fields it writes is kept, unknown
+//! ones counted. Its row is an `Object`, whose entries are the fields it sets in the input object's
+//! order, each named where its name is written, its value coerced against the field's type as written. Where it is written, a
 //! field the input object does not declare is `undefined-input-object-field`, at its name, with the
 //! nearest of the input object's fields in its help, and is not kept: its value is no row. A
 //! required field, one written non-null with no default, given `null` is
@@ -506,7 +506,6 @@
 //! at the whole of the root package's package source: otherwise the model would answer a wrong
 //! spelling with no diagnostic.
 
-use core::fmt::Write as _;
 use std::{
   borrow::Cow,
   boxed::Box,
@@ -546,11 +545,11 @@ use super::{
     FloatSpelling, FloatSuffixKind, Given, IntSpelling, Radix, RawArgument, RawHead, RawKind,
     RawNode, RawPath, RawTree, RawValues, UNREAD,
   },
-  resolve::{ParamName, Position, Request, Resolved, Root, Scopes, Segment, Wanted},
+  resolve::{self, ParamName, Position, Request, Resolved, Root, Scopes, Segment, Wanted},
   rules::{Accepted, Meanings, accepted, accepts_application},
   set::ROOT,
   source::SourceMap,
-  types::{Counter, Limit, Spent, Stop, Types, unions::FlatStep},
+  types::{Counter, Limit, Spent, Stop, Types, shown, unions::FlatStep},
 };
 
 mod bigint;
@@ -587,7 +586,7 @@ const FLOAT_BITS: u32 = 1024;
 
 /// How many bytes of the identities a judged count searches for one held twice a step of
 /// `Limits::max_value_steps` renders.
-const RENDERED: usize = 64;
+const RENDERED: u64 = 64;
 
 /// What the phase tells the author of an application that leaves out an argument a collection's
 /// key or element makes required.
@@ -1493,13 +1492,6 @@ struct Range {
   non_zero: bool,
 }
 
-/// `id`'s integers: `i32`'s.
-const ID_RANGE: Range = Range {
-  signed: true,
-  width: 32,
-  non_zero: false,
-};
-
 /// What a type alias named as the prefix of a qualified enum value expands to.
 #[derive(Clone, Copy)]
 enum EnumAlias {
@@ -1870,7 +1862,7 @@ struct Digits {
 /// Zero-copy reference to a canonical key payload for duplicate detection in sets and maps.
 #[derive(Clone, Copy)]
 enum KeyRef {
-  /// Small rendered scalar (at most 11 bytes) stored in `Coercion::key_bytes`.
+  /// Rendered scalar, a small one or an `id`'s digits, stored in `Coercion::key_bytes`.
   Small(PoolRange),
   /// Borrowed UTF-8 bytes of a `Text` kept in `ModelBuilder`.
   Text(Text),
@@ -5018,7 +5010,10 @@ impl<'p> Coercion<'_, 'p, '_> {
       let Some(ident) = slot.ident else {
         continue;
       };
-      if !own && !self.charge(self.rendering(ident.ident)) {
+      let conversion = self.conversion(ident.ident);
+      if (!own && !self.charge(self.rendering(ident.ident)))
+        || (conversion > 0 && !self.charge_u64(conversion))
+      {
         self.held.truncate(start as usize);
         return Err(Count::Past);
       }
@@ -5075,9 +5070,22 @@ impl<'p> Coercion<'_, 'p, '_> {
     }
   }
 
+  /// The steps it costs to write `ident`'s digits in decimal, which for a long `id` is quadratic in
+  /// them: none for any other identity.
+  fn conversion(&self, ident: Ident) -> u64 {
+    match ident {
+      Ident::Decimal(Digits { len, .. }) => number::digits_cost(len as usize),
+      Ident::DecimalRow(row) => self
+        .builder
+        .int_row(row)
+        .map_or(0, |(_, magnitude, _)| number::digits_cost(magnitude.len())),
+      _ => 0,
+    }
+  }
+
   /// The steps rendering `ident` is: one for each `RENDERED` bytes, or part of them.
   fn rendering(&self, ident: Ident) -> u32 {
-    dense(self.rendered_len(ident).div_ceil(RENDERED))
+    u32::try_from(self.rendered_len(ident).div_ceil(RENDERED)).unwrap_or(u32::MAX)
   }
 
   /// Whether `idents` holds a value twice: first by identical handles, which reads no byte, then by
@@ -5116,21 +5124,24 @@ impl<'p> Coercion<'_, 'p, '_> {
   }
 
   /// How many bytes [`render`](Self::render) appends for `ident`, read before it renders them.
-  fn rendered_len(&self, ident: Ident) -> usize {
+  fn rendered_len(&self, ident: Ident) -> u64 {
     match ident {
       Ident::Bool(_) => 1,
       Ident::Char(_) => 4,
-      Ident::Int(Digits { len, .. }) => (len as usize).saturating_add(1),
+      Ident::Int(Digits { len, .. }) => u64::from(len).saturating_add(1),
       Ident::IntRow(row) => self
         .builder
         .int_row(row)
-        .map_or(1, |(_, mag, _)| mag.len().saturating_add(1)),
-      // An `id`'s integer is in `i32`'s range: a sign and at most ten digits.
-      Ident::Decimal(_) | Ident::DecimalRow(_) => 11,
+        .map_or(1, |(_, mag, _)| (mag.len() as u64).saturating_add(1)),
+      Ident::Decimal(Digits { len, .. }) => number::decimal_len(len as usize),
+      Ident::DecimalRow(row) => self
+        .builder
+        .int_row(row)
+        .map_or(1, |(_, magnitude, _)| number::decimal_len(magnitude.len())),
       Ident::Float(_) => 8,
-      Ident::Text(text) => self.builder.kept_text(text).len(),
-      Ident::Bytes(bytes) => self.builder.kept_bytes(bytes).len(),
-      Ident::ScratchBytes(ByteSpan { len, .. }) => len as usize,
+      Ident::Text(text) => self.builder.kept_text(text).len() as u64,
+      Ident::Bytes(bytes) => self.builder.kept_bytes(bytes).len() as u64,
+      Ident::ScratchBytes(ByteSpan { len, .. }) => u64::from(len),
       Ident::Member(_) => 4,
     }
   }
@@ -6230,6 +6241,25 @@ impl<'p> Coercion<'_, 'p, '_> {
     let Making {
       node, mode, headed, ..
     } = making;
+    let long = last
+      .map_or(0, |last: u32| self.types.flat_steps(last))
+      .saturating_add(u32::from(implements.is_some()));
+    let mut id = self.push_formed(making, tree, true);
+    let again = match under {
+      Under::Same | Under::Fields(_) => 1,
+      Under::Own | Under::Value(_) => 0,
+    };
+    let more = long.saturating_sub(1).saturating_add(again);
+    if mode.written()
+      && more > 0
+      && let Err(budget) = self.charge_rows(more)
+    {
+      let at = self.form_at(making, tree);
+      self.leave_unread(making, tree);
+      self.variant_limit(at, budget);
+      return;
+    }
+    // The way is as long as the unions are deep, so it is read once it is paid for.
     let mut steps: Vec<Step> = last
       .map(|last: u32| self.types.flat_way(last))
       .unwrap_or_default()
@@ -6243,21 +6273,6 @@ impl<'p> Coercion<'_, 'p, '_> {
       member,
       index: None,
     }));
-    let mut id = self.push_formed(making, tree, true);
-    let again = match under {
-      Under::Same | Under::Fields(_) => 1,
-      Under::Own | Under::Value(_) => 0,
-    };
-    let more = dense(steps.len()).saturating_sub(1).saturating_add(again);
-    if mode.written()
-      && more > 0
-      && let Err(budget) = self.charge_rows(more)
-    {
-      let at = self.form_at(making, tree);
-      self.leave_unread(making, tree);
-      self.variant_limit(at, budget);
-      return;
-    }
     // The head the node writes, for the first row under one an outer form gives a type.
     let mut form = making
       .form
@@ -6516,6 +6531,11 @@ impl<'p> Coercion<'_, 'p, '_> {
         distinct_entry.push(i);
         entry_distinct[i] = d;
         let MemberIdent { member, ident } = ident;
+        let conversion = self.conversion(ident);
+        if conversion > 0 && !self.charge_u64(conversion) {
+          self.search_limit(searched.at, held);
+          return;
+        }
         let key = self.render_key_ref(ident);
         self.keyed.push(Keyed { member, key });
       }
@@ -6562,8 +6582,8 @@ impl<'p> Coercion<'_, 'p, '_> {
     }
   }
 
-  /// Produces a zero-copy [`KeyRef`] for `ident`, appending only small (<= 11 byte) scalars to
-  /// `self.key_bytes` and referencing `Text`, `Bytes`, `ScratchBytes`, `Int`, and `IntRow` payloads
+  /// Produces a zero-copy [`KeyRef`] for `ident`, appending only small scalars, and an `id`'s digits,
+  /// to `self.key_bytes` and referencing `Text`, `Bytes`, `ScratchBytes`, `Int`, and `IntRow` payloads
   /// directly without copying.
   fn render_key_ref(&mut self, ident: Ident) -> KeyRef {
     match ident {
@@ -6595,32 +6615,12 @@ impl<'p> Coercion<'_, 'p, '_> {
         start: mag_start,
         len,
       }) => {
-        // An `id`'s integer is in `i32`'s range: at most four bytes, eleven characters.
         let start = dense(self.key_bytes.len());
-        let mut value: u64 = 0;
-        for (place, byte) in run_of(&self.magnitudes, mag_start, len)
-          .iter()
-          .enumerate()
-          .take(8)
-        {
-          value |= u64::from(*byte) << (8 * place);
-        }
-        if negative {
-          self.key_bytes.push(b'-');
-        }
-        let digits = self.key_bytes.len();
-        loop {
-          self
-            .key_bytes
-            .push(b'0'.saturating_add(u8::try_from(value % 10).unwrap_or_default()));
-          value /= 10;
-          if value == 0 {
-            break;
-          }
-        }
-        if let Some(written) = self.key_bytes.get_mut(digits..) {
-          written.reverse();
-        }
+        number::write_decimal(
+          negative,
+          run_of(&self.magnitudes, mag_start, len),
+          &mut self.key_bytes,
+        );
         KeyRef::Small(PoolRange {
           start,
           end: dense(self.key_bytes.len()),
@@ -6629,26 +6629,7 @@ impl<'p> Coercion<'_, 'p, '_> {
       Ident::DecimalRow(row) => {
         let start = dense(self.key_bytes.len());
         if let Some((negative, magnitude, _)) = self.builder.int_row(row) {
-          let mut value: u64 = 0;
-          for (place, byte) in magnitude.iter().enumerate().take(8) {
-            value |= u64::from(*byte) << (8 * place);
-          }
-          if negative && !magnitude.is_empty() {
-            self.key_bytes.push(b'-');
-          }
-          let digits = self.key_bytes.len();
-          loop {
-            self
-              .key_bytes
-              .push(b'0'.saturating_add(u8::try_from(value % 10).unwrap_or_default()));
-            value /= 10;
-            if value == 0 {
-              break;
-            }
-          }
-          if let Some(written) = self.key_bytes.get_mut(digits..) {
-            written.reverse();
-          }
+          number::write_decimal(negative, magnitude, &mut self.key_bytes);
         }
         KeyRef::Small(PoolRange {
           start,
@@ -7008,6 +6989,8 @@ impl<'p> Coercion<'_, 'p, '_> {
   /// Reports each field the object literal `node`, written in the source `source`, writes that
   /// `def` does not declare, its fields' rows of the trees starting at `first`: at its name.
   fn unknown_fields(&mut self, node: u32, def: DefId, first: u32, source: u32) {
+    // What the literal sets, when a field of it is unknown: no help proposes it again.
+    let mut given: Option<BTreeSet<MemberId>> = None;
     let after = self
       .raw
       .nodes
@@ -7021,7 +7004,21 @@ impl<'p> Coercion<'_, 'p, '_> {
           .name
           .is_some_and(|name: Sym| self.members.contains_key(&(def, name)));
         if !known {
-          self.unknown_field(def, field.at, source);
+          let given = given.get_or_insert_with(|| {
+            let set = self.objects.get(&ObjectKey { node, def });
+            set
+              .and_then(|set: &Fields| {
+                let start = set.start as usize;
+                self
+                  .set_fields
+                  .get(start..start.saturating_add(set.len as usize))
+              })
+              .unwrap_or_default()
+              .iter()
+              .map(|set: &SetField| set.field)
+              .collect()
+          });
+          self.unknown_field(def, field.at, source, given);
         }
       }
       let next = self
@@ -7038,18 +7035,26 @@ impl<'p> Coercion<'_, 'p, '_> {
   }
 
   /// Reports the field whose name is written at `at`, in the source `source`, that `def`, an input
-  /// object or an object type, does not declare: with the nearest of `def`'s fields in the help,
-  /// when one is within reach and the analysis's budget for near misses lasts. GraphQL's code is an
+  /// object or an object type, does not declare: with the nearest of `def`'s fields in the help, but
+  /// one of those the literal sets, `given`, when one is within reach and the analysis's budget for
+  /// near misses lasts. GraphQL's code is an
   /// input object's; an object type's literal stands in a field's default alone, whose code it is.
-  fn unknown_field(&mut self, def: DefId, at: SimpleSpan, source: u32) {
+  fn unknown_field(&mut self, def: DefId, at: SimpleSpan, source: u32, given: &BTreeSet<MemberId>) {
     let builder: &ModelBuilder = &*self.builder;
     let written: &[u8] = self.raw.text(source, at);
     let first = (def, Sym::new(0));
     let last = (def, Sym::new(u32::MAX));
-    let mut candidates = self
-      .members
-      .range(first..=last)
-      .map(|(&(_, sym), _): (&(DefId, Sym), &MemberId)| builder.spelling(sym));
+    let mut candidates =
+      self
+        .members
+        .range(first..=last)
+        .map(|(&(_, sym), member): (&(DefId, Sym), &MemberId)| {
+          if given.contains(member) {
+            resolve::GIVEN
+          } else {
+            builder.spelling(sym)
+          }
+        });
     let near: Option<String> = self
       .scopes
       .nearest(written, &mut candidates)
@@ -7401,7 +7406,7 @@ impl<'p> Coercion<'_, 'p, '_> {
         {
           return Err(refused(Why::Kind));
         }
-        self.int(node, tree, radix, range, keep, Ident::Int)
+        self.int(node, tree, radix, Some(range), keep, Ident::Int)
       }
       (
         Base::Id,
@@ -7409,7 +7414,19 @@ impl<'p> Coercion<'_, 'p, '_> {
           radix,
           suffix_len: 0,
         }),
-      ) => self.int(node, tree, radix, ID_RANGE, keep, Ident::Decimal),
+      ) => {
+        // An `id` is its digits, whatever their number is: whoever writes it converts them back.
+        let read = self.int(node, tree, radix, None, keep, Ident::Decimal)?;
+        if let Some(ident) = read.ident
+          && !matches!(radix, Radix::Decimal)
+        {
+          let cost = self.conversion(ident);
+          if cost > 0 && !self.charge_u64(cost) {
+            return Err(refused(Why::Costly(self.rendered_len(ident))));
+          }
+        }
+        Ok(read)
+      }
       (Base::Float(FloatBase { single }), RawKind::Float(FloatSpelling { suffix, .. })) => {
         if let Some(suffix) = suffix {
           let expected = if single {
@@ -7477,13 +7494,13 @@ impl<'p> Coercion<'_, 'p, '_> {
   }
 
   /// The integer `node`, one of `tree`'s, of `radix`, as [`integer`](Self::integer) reads it in
-  /// `range`, its identity made of its digits by `ident`.
+  /// `range`, or of any size when there is none, its identity made of its digits by `ident`.
   fn int(
     &mut self,
     node: u32,
     tree: RawTree,
     radix: Radix,
-    range: Range,
+    range: Option<Range>,
     keep: Keep,
     ident: fn(Digits) -> Ident,
   ) -> Result<Read, Refused> {
@@ -7507,38 +7524,41 @@ impl<'p> Coercion<'_, 'p, '_> {
     })
   }
 
-  /// The integer `node`, written in `source` in `radix`, when it is in `range`, with no record made
-  /// of it. Its digits are counted first, and a count past what the width holds refuses it
-  /// unconverted.
+  /// The integer `node`, written in `source` in `radix`, when it is in `range`, or whatever it is
+  /// when there is none, with no record made of it. Its digits are counted first, and a count past
+  /// what the width holds refuses it unconverted.
   fn integer(
     &mut self,
     node: u32,
     source: u32,
     radix: Radix,
-    range: Range,
+    range: Option<Range>,
   ) -> Result<SignedConversion, Refused> {
     let refused = move |why: Why| Refused { node, why };
     let scanned = self
       .scanned(node, source, radix)
       .ok_or(refused(Why::Kind))?;
-    if range.non_zero && scanned.significant == 0 {
-      return Err(refused(Why::Zero));
-    }
-    let out = Why::Range(range);
-    if scanned.significant > number::max_digits(radix, range.width) {
-      return Err(refused(out));
+    if let Some(range) = range {
+      if range.non_zero && scanned.significant == 0 {
+        return Err(refused(Why::Zero));
+      }
+      if scanned.significant > number::max_digits(radix, range.width) {
+        return Err(refused(Why::Range(range)));
+      }
     }
     let Some(converted) = self.converted(node, source, radix, scanned) else {
       return Err(refused(Why::Costly(scanned.significant)));
     };
-    if !number::fits(
-      scanned.negative,
-      converted.bits,
-      converted.power,
-      range.signed,
-      range.width,
-    ) {
-      return Err(refused(out));
+    if let Some(range) = range
+      && !number::fits(
+        scanned.negative,
+        converted.bits,
+        converted.power,
+        range.signed,
+        range.width,
+      )
+    {
+      return Err(refused(Why::Range(range)));
     }
     Ok(SignedConversion {
       negative: scanned.negative,
@@ -8319,95 +8339,9 @@ impl<'p> Coercion<'_, 'p, '_> {
     }
   }
 
-  /// The type `ty` as shown in a wrong-type refusal for a suffixed literal: formats named types
-  /// with their complete type arguments (such as `NonZero<u16>`, `BTreeSet<u8>`,
-  /// `HashMap<u8, i32>`) and lists iteratively under a fixed node bound so diagnostic text stays
-  /// bounded whatever the type's nesting or arity.
+  /// The type `ty` as a refusal names it, without its own `!`: nothing for none.
   fn expected_name(&self, ty: Option<TyId>) -> String {
-    const MAX_NODES: usize = 16;
-    const MAX_ARGS: usize = 8;
-
-    #[derive(Clone, Copy)]
-    enum Part {
-      Ty { ty: TyId, show_non_null: bool },
-      Text(&'static str),
-    }
-
-    let Some(root) = ty else {
-      return String::new();
-    };
-    let mut out = String::new();
-    let mut stack: Vec<Part> = vec![Part::Ty {
-      ty: root,
-      show_non_null: false,
-    }];
-    let mut budget: usize = MAX_NODES;
-    while let Some(part) = stack.pop() {
-      match part {
-        Part::Text(text) => out.push_str(text),
-        Part::Ty { ty, show_non_null } => {
-          let non_null = show_non_null && self.builder.ty_non_null(ty);
-          if budget == 0 {
-            out.push('…');
-            if non_null {
-              out.push('!');
-            }
-            continue;
-          }
-          budget -= 1;
-          match self.builder.ty_shape(ty) {
-            Some(Shape::Named(def)) => {
-              let _ = core::write!(out, "{}", Excerpt(self.builder.def_name(def)));
-              if non_null {
-                stack.push(Part::Text("!"));
-              }
-              let args = self.builder.ty_args(ty);
-              if !args.is_empty() {
-                let forced_first = self.builder.def_collection(def).is_some();
-                let shown = args.len().min(MAX_ARGS);
-                stack.push(Part::Text(">"));
-                if args.len() > shown {
-                  stack.push(Part::Text(", …"));
-                }
-                for index in (0..shown).rev() {
-                  stack.push(Part::Ty {
-                    ty: args[index],
-                    show_non_null: !(forced_first && index == 0),
-                  });
-                  if index > 0 {
-                    stack.push(Part::Text(", "));
-                  }
-                }
-                stack.push(Part::Text("<"));
-              }
-            }
-            Some(Shape::List(element)) => {
-              out.push('[');
-              if non_null {
-                stack.push(Part::Text("!"));
-              }
-              stack.push(Part::Text("]"));
-              stack.push(Part::Ty {
-                ty: element,
-                show_non_null: true,
-              });
-            }
-            Some(Shape::Param(param)) => {
-              if let Some(written) = self.builder.type_param(param.def(), param.index()) {
-                let _ = core::write!(out, "{}", Excerpt(self.builder.spelling(written.name)));
-              } else {
-                out.push('_');
-              }
-              if non_null {
-                out.push('!');
-              }
-            }
-            Some(Shape::Unresolved) | None => out.push('_'),
-          }
-        }
-      }
-    }
-    out
+    ty.map_or_else(String::new, |ty: TyId| shown(self.builder, ty, false))
   }
 
   /// The wrong-type help for a suffixed number literal `literal` of primitive type `actual` given
@@ -8655,14 +8589,18 @@ impl<'p> Coercion<'_, 'p, '_> {
     Ok(())
   }
 
-  /// Reports `refused`, a node written in `tree`, that does not fit, the value it
-  /// stands in being expected of `ty`, when `mode` is written; a copy says nothing and searches for
-  /// no near miss. A node lowering reported says nothing either, as
-  /// [`reported_by_lowering`](Self::reported_by_lowering) says.
+  /// Reports `refused`, a node written in `tree`, that does not fit, the value it stands in being
+  /// expected of `ty`, when `mode` is written; a copy searches for no near miss, and says nothing
+  /// but that the steps left do not pay for an `id`'s digits. A node lowering reported says nothing
+  /// either, as [`reported_by_lowering`](Self::reported_by_lowering) says.
   fn refuse(&mut self, refused: Refused, tree: RawTree, ty: Option<TyId>, mode: Mode) {
     let source = tree.source;
-    let Mode::Written(site) = mode else {
-      return;
+    let site = match mode {
+      Mode::Written(site) => Some(site),
+      // A copy pays for an `id`'s digits, which its count did not: one that the steps left do not
+      // pay for stays unresolved, and is said where the integer is written.
+      Mode::Copied if matches!(refused.why, Why::Costly(_)) => None,
+      Mode::Copied => return,
     };
     if let Why::ExprFailed(fail_idx) = refused.why {
       self.report_expr_fail(fail_idx, tree, ty, mode);
@@ -8867,18 +8805,28 @@ impl<'p> Coercion<'_, 'p, '_> {
       }
       Why::Costly(digits) => {
         let cost = number::decimal_cost(digits);
+        let decimal = matches!(
+          self.kind(refused.node),
+          RawKind::Int(IntSpelling {
+            radix: Radix::Decimal,
+            ..
+          })
+        );
+        let what = if decimal { "decimal integer" } else { "`id`" };
         let max = self.values.max();
         (
           Coded::Kind(DiagnosticKind::ResourceLimit),
           format!(
-            "converting this decimal integer of {digits} digits takes {cost} steps, more than \
+            "converting this {what} of {digits} digits takes {cost} steps, more than \
              is left of `Limits::max_value_steps`, {max}, the steps the analysis may take to \
              complete values"
           ),
-          Some(String::from(
+          Some(String::from(if decimal {
             "raise the limit with `Limits::with_max_value_steps`, or write the integer in \
-             hexadecimal, which costs nothing to convert",
-          )),
+             hexadecimal, which costs nothing to convert"
+          } else {
+            "raise the limit with `Limits::with_max_value_steps`, or write the `id` as a string"
+          })),
         )
       }
       Why::Required(RequiredField { def, field }) => {
@@ -9045,6 +8993,9 @@ impl<'p> Coercion<'_, 'p, '_> {
         .severity(kind.severity())
         .primary_label(kind.title()),
       Coded::Site => {
+        let Some(site) = site else {
+          return;
+        };
         let (code, label) = site.refusal();
         Diagnostic::builder(code, at).primary_label(label)
       }
