@@ -1,0 +1,913 @@
+//! The plan of the documents: what each value of an answer gets, with the fragments put in their
+//! places. It runs behind coercion, and writes the tables that [`plan`](crate::graphqlx::plan)'s
+//! views read.
+//!
+//! # What is asked first
+//!
+//! - **Fields of one key are one field:** `field-selection-merging`, asked over the written fields
+//!   and without a look at `@skip` and `@include`, as GraphQL asks it, so that a document is right
+//!   here where it is right there; [`merge`] says how. It is said once of a key in a place, and of
+//!   what a fragment brings at the fragment, not where it is spread.
+//! - **A subscription has one field at its root,** no `__typename`, and nothing there under a
+//!   `@skip` or an `@include`, since it is settled before a variable has a value:
+//!   `single-root-field`. That it has none is said where nothing that stands there was refused.
+//! - **A variable that an operation, or a fragment it reaches, uses is declared by the operation,**
+//!   `all-variable-uses-defined`, and of a type that fits where the fragment uses it,
+//!   `all-variable-usages-are-allowed`. A fragment of a library that uses one is refused itself: it
+//!   would catch a variable by the chance of its name.
+//!
+//! Each is asked of what is known, so that one mistake hides no other, and is not told again as
+//! another: nothing is concluded from a field that is not there, from a type or a value that nobody
+//! knows, from an argument that a field takes none of or still needs, nor from a fragment that may
+//! not stand where it does. Planned is then each definition that is right, in which nothing was
+//! refused and every value is known, if all that it spreads is planned.
+//!
+//! The types of what an answer holds are told apart as GraphQL tells them, here and below, and not
+//! as they are written: [`one`](super::one) says which are one.
+//!
+//! # How a place is planned
+//!
+//! What stands at a place is of the type that is known there and of each type that braces are
+//! written on: fields that are one may have braces on several. Its type is the narrowest of them.
+//!
+//! Of an object there is one case. Else each object type of the program that can stand there goes
+//! through the braces, spreads and inline fragments among them, and the conditions are noted that
+//! it meets on its way, but for one that holds by what is declared of what is known around it.
+//! Types with the same conditions are one case, those with none the rest, to which each type that a
+//! newer schema adds belongs. So there is one case for each different answer, and not one for each
+//! type. A condition that none of them meets is in no case, and neither is what its fragment
+//! chooses: it may stand, as [`possible`](super::possible) says, and nothing comes of it.
+//!
+//! What a case gets is what an executor collects, but that a condition on a variable is kept and
+//! not worked out: a field is there in any of the ways to it, and a way asks all of the variables
+//! on it, from the definition's own braces on. Of what stands below a field only that is said which
+//! the field itself does not say: what each way to the field asks is left out there, what is there
+//! in each of those ways is there always, and what can be in none of them is not there.
+//!
+//! A case that an object's own condition is written for is read by that object's fields, whose
+//! types may be narrower than the interface's. Any other is read by the fields of the types that
+//! the braces are written on, also where one type alone is known to be of it: a second one that a
+//! newer schema has must not change what the first is read as.
+//!
+//! # What it costs
+//!
+//! What the phase before it left of `Limits::max_selection_steps` pays, and before each step as
+//! there: for each of the braces that stand together in a place, for each selection that is come to,
+//! however often fragments bring it, for each type that a condition is held against, for each object
+//! type looked at, for each pair of a site and an object type of its case, for each variable of a
+//! way that is read or kept, for each two fields of one key that are held against each other, and
+//! for each list and each map of their types and each value of their arguments on the way. Past it
+//! the definition is `resource-limit`, at its name, and nothing is planned: a plan is whole, or
+//! there is none.
+
+use std::{
+  collections::{BTreeMap, BTreeSet},
+  vec,
+  vec::Vec,
+};
+
+use tokora::diagnostic::Location;
+
+use crate::graphqlx::{
+  builtin::{CORE, DIRECTIVE},
+  declare::Declarations,
+  diagnostic::Reporter,
+  id::{
+    ApplicationId, CaseId, DefId, IdRange, MemberId, PlaceId, SelectionId, SiteId, Sym, TyId,
+    TypeExprId, dense,
+  },
+  instantiate::binding,
+  model::{
+    DefKind, Executable, ModelBuilder, Places, Plan, Resolution, RootOperation, Selected,
+    SelectionKind, Shape, ValueKind,
+    plan::{Below, Narrowed, VariableIs},
+  },
+  raw::RawValues,
+  resolve::Scopes,
+  source::SourceMap,
+  types::{Stop, Types},
+};
+
+use super::{Budget, Documents, HeldBack, Select, possible::Meeting};
+
+mod merge;
+mod variables;
+
+pub(super) use merge::Conflict;
+
+/// The places, the cases and the sites of a plan, and which place reads as which other.
+pub(super) struct Planner<'q, 's, 'd, 'x, 'p> {
+  /// What both phases ask of the types.
+  pub(super) select: &'q mut Select<'s, 'd, 'x, 'p>,
+  /// `core`'s `@skip` and `@include`.
+  skip: Option<DefId>,
+  include: Option<DefId>,
+  /// Under which variables each selection that has a condition is there: none of them for one that
+  /// never is.
+  conditions: BTreeMap<SelectionId, Option<Vec<Asks>>>,
+  /// Every set of variables met so far.
+  ways: Ways,
+  /// Whether each type is always of another, for the pairs asked.
+  implied: BTreeMap<(TyId, TyId), bool>,
+  /// The type that each fragment is on, by its place among the operations and fragments.
+  on: Vec<Option<TyId>>,
+  /// Whether conditions are passed over.
+  blind: bool,
+  /// What is written.
+  plan: Plan,
+  /// The one fragment that is all that each place chooses, by the place.
+  lone: Vec<Option<u32>>,
+  /// Where the errors stand that were reported before.
+  errors: Places,
+  /// The fields at which it was said that they are not one with another of their key, each with the
+  /// definition that it was said of.
+  told: BTreeMap<SelectionId, DefId>,
+}
+
+/// Plans the operations and the fragments of `builder`, of which `documents` says what the phase
+/// that held them against types found, and `values` what they give. What it passes over it notes in
+/// `held_back`.
+#[allow(
+  clippy::too_many_arguments,
+  reason = "each is a phase's own answer or a store the phases share"
+)]
+pub(crate) fn plan(
+  documents: Documents,
+  declarations: &Declarations<'_, '_>,
+  scopes: &Scopes<'_>,
+  sources: &SourceMap,
+  values: &RawValues<'_>,
+  types: &mut Types,
+  builder: &mut ModelBuilder,
+  reporter: &mut Reporter,
+  held_back: &mut HeldBack,
+) {
+  let Documents {
+    kept,
+    spreads,
+    mut refused,
+  } = documents;
+  if refused.is_empty() {
+    return;
+  }
+  // Whichever phase reported it, one that an error stands in is not planned.
+  let errors = Places::new(reporter.marks());
+  for (index, refused) in refused.iter_mut().enumerate() {
+    let extent = builder.executable_extent(index);
+    *refused |= extent.is_some_and(|extent: Location| errors.any_in(extent));
+  }
+  // Nor is one with a value that nobody knows.
+  for &def in &held_back.unknown {
+    let index = builder.executable_index(def);
+    if let Some(slot) = index.and_then(|index: usize| refused.get_mut(index)) {
+      *slot = true;
+    }
+  }
+  let (skip, include) = (
+    binding(declarations, builder, CORE, DIRECTIVE, b"skip"),
+    binding(declarations, builder, CORE, DIRECTIVE, b"include"),
+  );
+  let mut select = Select::again(
+    kept,
+    declarations,
+    scopes,
+    sources,
+    values,
+    types,
+    builder,
+    reporter,
+    held_back,
+  );
+  select.as_graphql();
+  let count = refused.len();
+  let mut planner = Planner {
+    skip,
+    include,
+    conditions: BTreeMap::new(),
+    ways: Ways::new(),
+    implied: BTreeMap::new(),
+    on: vec![None; count],
+    blind: false,
+    plan: Plan::default(),
+    lone: Vec::new(),
+    errors,
+    told: BTreeMap::new(),
+    select: &mut select,
+  };
+  if let Err((def, stop)) = planner.read() {
+    planner.select.stopped(def, stop);
+    return;
+  }
+  let order = spreads.order();
+  let mut whole: Vec<bool> = vec![false; count];
+  // A fragment comes before what spreads it. On a circle one comes that is not judged yet.
+  for &index in &order {
+    let Some(executable) = planner.select.builder.executable(index as usize) else {
+      continue;
+    };
+    let is_whole = |index: u32| whole.get(index as usize) == Some(&true);
+    let known = refused.get(index as usize) == Some(&false)
+      && spreads.of(index).iter().all(|edge| is_whole(edge.to));
+    match planner.judge(&executable, index, &spreads) {
+      Ok(right) => {
+        if let Some(slot) = whole.get_mut(index as usize) {
+          *slot = known && right;
+        }
+      }
+      Err(stop) => {
+        planner.select.stopped(executable.def, stop);
+        return;
+      }
+    }
+  }
+  for (index, _) in whole.iter().enumerate().filter(|(_, whole)| **whole) {
+    let Some(executable) = planner.select.builder.executable(index) else {
+      continue;
+    };
+    if let Err(stop) = planner.define(&executable) {
+      planner.select.stopped(executable.def, stop);
+      return;
+    }
+  }
+  if let Err((def, stop)) = planner.items(&order).and_then(|()| planner.readers()) {
+    planner.select.stopped(def, stop);
+    return;
+  }
+  let plan = planner.plan;
+  builder.set_plan(plan);
+}
+
+/// A variable, and what it has to be.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Asks {
+  /// Its name.
+  name: Sym,
+  /// What it has to be.
+  value: bool,
+}
+
+/// Sets of variables, each with what every one of them has to be. A set is known by its place; the
+/// first is the empty one.
+///
+/// A way has a variable for each condition on it, so what is kept of a long one grows with the
+/// square of its length: a set's variables are paid for before they are read or kept, each a step of
+/// the phase's budget.
+struct Ways {
+  /// Each set, sorted.
+  sets: Vec<Vec<Asks>>,
+  /// Where each is.
+  places: BTreeMap<Vec<Asks>, u32>,
+}
+
+/// The empty set of variables: what is there always.
+const ALWAYS: u32 = 0;
+
+impl Ways {
+  /// The empty set alone.
+  fn new() -> Self {
+    Self {
+      sets: vec![Vec::new()],
+      places: BTreeMap::from([(Vec::new(), ALWAYS)]),
+    }
+  }
+
+  /// The variables of the set at `at`.
+  fn of(&self, at: u32) -> &[Asks] {
+    self.sets.get(at as usize).map_or(&[], |set| set.as_slice())
+  }
+
+  /// Where `set`, sorted, is.
+  fn keep(&mut self, budget: &Budget, set: Vec<Asks>) -> Result<u32, Stop> {
+    budget.pay_for(set.len())?;
+    if let Some(&at) = self.places.get(&set) {
+      return Ok(at);
+    }
+    let at = dense(self.sets.len());
+    self.sets.push(set.clone());
+    self.places.insert(set, at);
+    Ok(at)
+  }
+
+  /// The set at `at` with `asks`: `None` when one variable had to be both.
+  fn with(&mut self, budget: &Budget, at: u32, asks: &[Asks]) -> Result<Option<u32>, Stop> {
+    if asks.is_empty() {
+      return Ok(Some(at));
+    }
+    budget.pay_for(self.of(at).len().saturating_add(asks.len()))?;
+    let mut set = self.of(at).to_vec();
+    for one in asks {
+      match set.binary_search_by_key(&one.name, |has: &Asks| has.name) {
+        Ok(place) if set.get(place) == Some(one) => {}
+        Ok(_) => return Ok(None),
+        Err(place) => set.insert(place, *one),
+      }
+    }
+    self.keep(budget, set).map(Some)
+  }
+
+  /// Whether each variable of the set at `few` is in the one at `many`.
+  fn within(&self, budget: &Budget, few: u32, many: u32) -> Result<bool, Stop> {
+    let (few, many) = (self.of(few), self.of(many));
+    budget.pay()?;
+    if few.len() > many.len() {
+      return Ok(false);
+    }
+    budget.pay_for(few.len())?;
+    Ok(few.iter().all(|one: &Asks| many.binary_search(one).is_ok()))
+  }
+
+  /// Whether one of `ways` asks nothing beside what the set at `at` asks.
+  fn any_within(&self, budget: &Budget, ways: &[u32], at: u32) -> Result<bool, Stop> {
+    for &one in ways {
+      if self.within(budget, one, at)? {
+        return Ok(true);
+      }
+    }
+    Ok(false)
+  }
+
+  /// Whether what is there in the ways `ways` is there in each of `others` too.
+  fn cover(&self, budget: &Budget, ways: &[u32], others: &[u32]) -> Result<bool, Stop> {
+    for &at in others {
+      if !self.any_within(budget, ways, at)? {
+        return Ok(false);
+      }
+    }
+    Ok(true)
+  }
+
+  /// The set at `many` without the one variable that the set at `few` has otherwise, when it has all
+  /// the others of `few` too: what is there in either way does not turn on that variable in `many`.
+  fn reduced(&mut self, budget: &Budget, few: u32, many: u32) -> Result<Option<u32>, Stop> {
+    budget.pay()?;
+    let (one, other) = (self.of(few), self.of(many));
+    if one.len() > other.len() {
+      return Ok(None);
+    }
+    budget.pay_for(one.len())?;
+    let mut place = None;
+    for one in one {
+      let Ok(at) = other.binary_search_by_key(&one.name, |has: &Asks| has.name) else {
+        return Ok(None);
+      };
+      if other.get(at) != Some(one) && place.replace(at).is_some() {
+        return Ok(None);
+      }
+    }
+    let Some(place) = place else {
+      return Ok(None);
+    };
+    budget.pay_for(other.len())?;
+    let mut set = other.to_vec();
+    set.remove(place);
+    self.keep(budget, set).map(Some)
+  }
+
+  /// Adds the way `at` to `ways`, which stay as few as they can be told in: none of them asks all
+  /// that another does, nor all but one variable that it asks and that the other wants otherwise.
+  /// So what is there with a variable and without it is there whatever it is.
+  fn join(&mut self, budget: &Budget, ways: &mut Vec<u32>, at: u32) -> Result<(), Stop> {
+    let mut next = vec![at];
+    while let Some(mut at) = next.pop() {
+      let mut index = 0;
+      while let Some(&one) = ways.get(index) {
+        index = match self.reduced(budget, one, at)? {
+          // What is left of it is held against each of them anew.
+          Some(less) => {
+            at = less;
+            0
+          }
+          None => index.saturating_add(1),
+        };
+      }
+      if self.any_within(budget, ways, at)? {
+        continue;
+      }
+      let mut kept = Vec::with_capacity(ways.len().saturating_add(1));
+      for &one in ways.iter() {
+        if self.within(budget, at, one)? {
+          continue;
+        }
+        match self.reduced(budget, at, one)? {
+          Some(less) => next.push(less),
+          None => kept.push(one),
+        }
+      }
+      kept.push(at);
+      *ways = kept;
+    }
+    Ok(())
+  }
+
+  /// What every one of `ways` asks.
+  fn common(&self, budget: &Budget, ways: &[u32]) -> Result<Vec<Asks>, Stop> {
+    let Some((&first, rest)) = ways.split_first() else {
+      return Ok(Vec::new());
+    };
+    budget.pay_for(self.of(first).len())?;
+    let mut common = self.of(first).to_vec();
+    for &way in rest {
+      let set = self.of(way);
+      budget.pay_for(common.len().saturating_add(1))?;
+      common.retain(|one: &Asks| set.binary_search(one).is_ok());
+    }
+    Ok(common)
+  }
+}
+
+/// A pair of braces, the type that they choose from, and what is asked of the variables for them to
+/// be there.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Part {
+  /// The first selection in them.
+  first: SelectionId,
+  /// One past the last, at every depth.
+  end: SelectionId,
+  /// The type, written nullable.
+  scope: TyId,
+  /// The variables, a set of [`Ways`].
+  all: u32,
+}
+
+/// `parts`, each once: the same braces under the same conditions say nothing new.
+pub(super) fn once(mut parts: Vec<Part>) -> Vec<Part> {
+  let mut seen: BTreeSet<Part> = BTreeSet::new();
+  parts.retain(|&part: &Part| seen.insert(part));
+  parts
+}
+
+/// A field that a value comes to.
+#[derive(Clone, Copy)]
+pub(super) struct Field {
+  /// The selection.
+  id: SelectionId,
+  /// The type of the braces that it is written in.
+  scope: TyId,
+  /// The conditions on the way to it, a set of [`Ways`].
+  all: u32,
+}
+
+/// A fragment that a value comes to.
+struct Come {
+  /// The fragment, by its place among the operations and fragments.
+  fragment: u32,
+  /// The one that brings it first, among those that the value comes to.
+  through: Option<u32>,
+  /// The ways to it.
+  ways: Vec<u32>,
+}
+
+/// All that a value comes to.
+#[derive(Default)]
+pub(super) struct Reached {
+  /// The fields that are known, in the order in which an executor collects them.
+  fields: Vec<Field>,
+  /// The fragments, each once.
+  spreads: Vec<Come>,
+  /// The conditions that it met, but for those that hold by what is known around them.
+  met: BTreeSet<TyId>,
+  /// The selections under a `@skip` or an `@include`, where those are passed over.
+  passed: Vec<SelectionId>,
+  /// Whether nobody knows of something what it brings, or whether it comes, since it was refused, or
+  /// what that turns on.
+  lost: bool,
+}
+
+/// Which conditions a value meets, beside those that hold by what is known of it.
+#[derive(Clone, Copy)]
+enum Meets<'m> {
+  /// Every one: the value is of whichever type is asked.
+  All,
+  /// None.
+  None,
+  /// Those that each value of this object type meets.
+  Object(TyId),
+  /// These, sorted.
+  These(&'m [TyId]),
+}
+
+/// Whether a value enters what stands on a type.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Enters {
+  /// It does not.
+  No,
+  /// It does, by what is known of it.
+  Known,
+  /// It does, and is of that type besides.
+  Met,
+}
+
+/// One pair of braces on the way.
+struct Frame {
+  /// The next selection, and one past the last.
+  next: SelectionId,
+  end: SelectionId,
+  /// The type that they choose from.
+  scope: TyId,
+  /// The conditions on the way to them.
+  all: u32,
+  /// How many types were known of the value around them.
+  known: usize,
+  /// The fragment whose braces they are in, of those that the value came to.
+  through: Option<u32>,
+}
+
+/// A place that is still to be planned.
+struct Pending {
+  under: Option<SiteId>,
+  /// The type of the values there.
+  ty: TyId,
+  parts: Vec<Part>,
+  /// The ways in which a value is there, from the definition's own braces on: each a set of
+  /// [`Ways`].
+  ways: Vec<u32>,
+}
+
+/// When a value of a place is there.
+struct Above {
+  /// The ways, of which none asks all that another does.
+  ways: Vec<u32>,
+  /// What every one of them asks.
+  common: Vec<Asks>,
+}
+
+/// The object types that come to one answer.
+struct Class {
+  types: Vec<TyId>,
+  reached: Reached,
+}
+
+impl Planner<'_, '_, '_, '_, '_> {
+  /// Reads which selections have a condition, and the type that each fragment is on, where it is
+  /// known. Of a stop, it answers at which definition.
+  fn read(&mut self) -> Result<(), (DefId, Stop)> {
+    for index in 0..self.on.len() {
+      let Some(executable) = self.select.builder.executable(index) else {
+        continue;
+      };
+      if executable.operation.is_none() {
+        let def = executable.def;
+        let on = self
+          .select
+          .fragment_on(def)
+          .and_then(|on: Option<TyId>| on.map(|on: TyId| self.chosen_from(on)).transpose())
+          .map_err(|stop: Stop| (def, stop))?;
+        if let Some(slot) = self.on.get_mut(index) {
+          *slot = on;
+        }
+      }
+      for id in executable.selections {
+        let count = self.select.builder.selection_applications(id).len();
+        let mut asks: Vec<Asks> = Vec::new();
+        let (mut has, mut never) = (false, false);
+        for at in 0..count {
+          let application = self
+            .select
+            .builder
+            .selection_applications(id)
+            .get(at)
+            .copied();
+          let Some(asked) = application.and_then(|application| self.condition(application)) else {
+            continue;
+          };
+          has = true;
+          match asked {
+            Condition::Always => {}
+            Condition::Never => never = true,
+            Condition::If(one) => asks.push(one),
+          }
+        }
+        if has {
+          asks.sort_unstable();
+          asks.dedup();
+          // Or one is once wanted and once not.
+          never |= asks
+            .iter()
+            .zip(asks.iter().skip(1))
+            .any(|(one, next): (&Asks, &Asks)| one.name == next.name);
+          self.conditions.insert(id, (!never).then_some(asks));
+        }
+      }
+    }
+    Ok(())
+  }
+
+  /// What `application` asks for its selection to be there, when it is a `@skip` or an `@include`:
+  /// nothing, where that was refused.
+  fn condition(&self, application: ApplicationId) -> Option<Condition> {
+    let model = self.select.builder.so_far();
+    let applied = model.application(application);
+    let Resolution::Resolved(directive) = applied.directive() else {
+      return None;
+    };
+    let wanted = if self.include == Some(directive) {
+      true
+    } else if self.skip == Some(directive) {
+      false
+    } else {
+      return None;
+    };
+    let given = applied.arguments().iter().next();
+    Some(match given.map(|given| model.value(given.value()).kind()) {
+      Some(ValueKind::Bool(value)) if value != wanted => Condition::Never,
+      Some(ValueKind::Variable(variable)) => Condition::If(Asks {
+        name: variable.name(),
+        value: wanted,
+      }),
+      _ => Condition::Always,
+    })
+  }
+
+  /// The conditions on the selection `id` beside those of `all`: `None` where it is never there.
+  fn when(&mut self, id: SelectionId, all: u32) -> Result<Option<u32>, Stop> {
+    if self.blind {
+      return Ok(Some(all));
+    }
+    match self.conditions.get(&id) {
+      None => Ok(Some(all)),
+      Some(None) => Ok(None),
+      Some(Some(asks)) => self.ways.with(&self.select.budget, all, asks),
+    }
+  }
+
+  /// Whether each value of `on` is one of `to`, one of a type that nobody knows yet among them.
+  fn implies(&mut self, on: TyId, to: TyId) -> Result<bool, Stop> {
+    if on == to {
+      return Ok(true);
+    }
+    if let Some(&implied) = self.implied.get(&(on, to)) {
+      return Ok(implied);
+    }
+    let implied = match self.select.builder.ty_shape(on) {
+      Some(Shape::Named(def))
+        if matches!(
+          self.select.builder.def_kind(def),
+          Some(DefKind::Object | DefKind::Interface)
+        ) =>
+      {
+        self.select.is_of(on, def, to)?
+      }
+      _ => false,
+    };
+    self.implied.insert((on, to), implied);
+    Ok(implied)
+  }
+
+  /// Whether a value of which `known` is known, and that meets `meets`, enters what stands on `to`:
+  /// a condition that it meets is noted in `reached`, and for what is asked of a whole document also
+  /// where nobody knows whether it does.
+  fn enters(
+    &mut self,
+    known: &[TyId],
+    to: TyId,
+    meets: Meets<'_>,
+    reached: &mut Reached,
+  ) -> Result<Enters, Stop> {
+    if matches!(meets, Meets::All) {
+      return Ok(Enters::Known);
+    }
+    for &on in known {
+      self.select.budget.pay()?;
+      if self.implies(on, to)? {
+        return Ok(Enters::Known);
+      }
+    }
+    let enters = match meets {
+      Meets::All => true,
+      Meets::None => false,
+      Meets::Object(object) => self.implies(object, to)?,
+      Meets::These(these) => these.binary_search(&to).is_ok(),
+    };
+    if !enters {
+      if let (true, Meets::Object(object)) = (self.blind, meets) {
+        reached.lost |= self.select.meet(object, to)? == Meeting::Refused;
+      }
+      return Ok(Enters::No);
+    }
+    reached.met.insert(to);
+    Ok(Enters::Met)
+  }
+
+  /// All that a value comes to in `parts`, of which `known` is known, and that meets `meets`.
+  fn reach(&mut self, known: &[TyId], parts: &[Part], meets: Meets<'_>) -> Result<Reached, Stop> {
+    let mut reached = Reached::default();
+    // Where each fragment is among those come to, and with which conditions it was entered: none is
+    // entered twice alike.
+    let mut come: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut entered: BTreeSet<(u32, u32)> = BTreeSet::new();
+    let mut types = known.to_vec();
+    let mut open: Vec<Frame> = Vec::new();
+    for part in parts {
+      types.truncate(known.len());
+      open.push(Frame {
+        next: part.first,
+        end: part.end,
+        scope: part.scope,
+        all: part.all,
+        known: types.len(),
+        through: None,
+      });
+      // None are read of braces in which there were too many.
+      reached.lost |= part.first >= part.end;
+      types.push(part.scope);
+      while let Some(frame) = open.last_mut() {
+        if frame.next >= frame.end {
+          types.truncate(frame.known);
+          open.pop();
+          continue;
+        }
+        let (id, scope, through) = (frame.next, frame.scope, frame.through);
+        let all = frame.all;
+        let Some(selection) = self.select.builder.selected_at(id) else {
+          open.pop();
+          continue;
+        };
+        frame.next = selection.after;
+        self.select.budget.pay()?;
+        if self.blind && self.conditions.contains_key(&id) {
+          reached.passed.push(id);
+        }
+        let Some(all) = self.when(id, all)? else {
+          continue;
+        };
+        let below = |scope: TyId, through: Option<u32>, known: usize| Frame {
+          next: SelectionId::new(id.get().saturating_add(1)),
+          end: selection.after,
+          scope,
+          all,
+          known,
+          through,
+        };
+        match selection.kind {
+          SelectionKind::Field(field) => {
+            if field.field().is_some() || self.is_known(field.ty()) {
+              reached.fields.push(Field { id, scope, all });
+            } else {
+              reached.lost = true;
+            }
+          }
+          // It may not stand there.
+          _ if self.is_marked(id) => reached.lost = true,
+          SelectionKind::Inline(None) => {
+            open.push(below(scope, through, types.len()));
+          }
+          SelectionKind::Inline(Some(condition)) => {
+            let Some(to) = self.condition_ty(condition)? else {
+              reached.lost = true;
+              continue;
+            };
+            let enters = self.enters(&types, to, meets, &mut reached)?;
+            if enters == Enters::No {
+              continue;
+            }
+            open.push(below(to, through, types.len()));
+            // What is known already says as much.
+            if enters == Enters::Met {
+              types.push(to);
+            }
+          }
+          SelectionKind::Spread(fragment) => {
+            let index = fragment.and_then(|def: DefId| self.select.builder.executable_index(def));
+            let Some((index, fragment, to)) = index.and_then(|index: usize| {
+              Some((
+                dense(index),
+                self.select.builder.executable(index)?,
+                self.on.get(index).copied().flatten()?,
+              ))
+            }) else {
+              reached.lost = true;
+              continue;
+            };
+            let enters = self.enters(&types, to, meets, &mut reached)?;
+            if enters == Enters::No {
+              continue;
+            }
+            reached.lost |= fragment.selections.is_empty();
+            let at = *come.entry(index).or_insert_with(|| {
+              reached.spreads.push(Come {
+                fragment: index,
+                through,
+                ways: Vec::new(),
+              });
+              dense(reached.spreads.len()).saturating_sub(1)
+            });
+            if let Some(spread) = reached.spreads.get_mut(at as usize) {
+              self.ways.join(&self.select.budget, &mut spread.ways, all)?;
+            }
+            if !entered.insert((index, all)) {
+              continue;
+            }
+            open.push(Frame {
+              next: SelectionId::new(fragment.selections.start()),
+              end: SelectionId::new(fragment.selections.end()),
+              scope: to,
+              all,
+              known: types.len(),
+              through: Some(at),
+            });
+            if enters == Enters::Met {
+              types.push(to);
+            }
+          }
+        }
+      }
+    }
+    Ok(reached)
+  }
+
+  /// Whether an error stands in what the selection `id` selects, or in what that is given.
+  fn is_marked(&self, id: SelectionId) -> bool {
+    let head = self.select.builder.selection_head(id);
+    head.is_some_and(|head: Location| self.errors.any_in(head))
+  }
+
+  /// Whether anything is known of `ty`: one that holds a type that nobody knows is that one.
+  fn is_known(&self, ty: TyId) -> bool {
+    !matches!(
+      self.select.builder.ty_shape(ty),
+      None | Some(Shape::Unresolved)
+    )
+  }
+
+  /// The type that `condition`, an inline fragment's, names, as something is chosen from it: `None`
+  /// when nothing can be, or nobody knows.
+  fn condition_ty(&mut self, condition: TypeExprId) -> Result<Option<TyId>, Stop> {
+    match self.select.named_by(condition)? {
+      Some(ty) => self.chosen_from(ty).map(Some),
+      None => Ok(None),
+    }
+  }
+
+  /// `ty`, a type that something is chosen from: written nullable, in its one spelling.
+  fn chosen_from(&mut self, ty: TyId) -> Result<TyId, Stop> {
+    let ty = self.select.nullable(ty)?;
+    self.select.one(ty)
+  }
+
+  /// The braces of `executable`, on the type that they choose from: `None` when it is not known.
+  fn whole(&mut self, executable: &Executable) -> Result<Option<Part>, Stop> {
+    let on = if executable.operation.is_some() {
+      self.select.builder.def_root(executable.def)
+    } else {
+      self.select.fragment_on(executable.def)?
+    };
+    let Some(on) = on else {
+      return Ok(None);
+    };
+    Ok(Some(Part {
+      first: SelectionId::new(executable.selections.start()),
+      end: SelectionId::new(executable.selections.end()),
+      scope: self.chosen_from(on)?,
+      all: ALWAYS,
+    }))
+  }
+
+  /// The braces of the field `field`, of its own type: `None` when it has none.
+  fn part_below(&mut self, field: Field) -> Result<Option<Part>, Stop> {
+    let Some(Selected {
+      kind: SelectionKind::Field(selected),
+      braces: Some(_),
+      after,
+      ..
+    }) = self.select.builder.selected_at(field.id)
+    else {
+      return Ok(None);
+    };
+    Ok(Some(Part {
+      first: SelectionId::new(field.id.get().saturating_add(1)),
+      end: after,
+      scope: self.held(selected.ty())?,
+      all: field.all,
+    }))
+  }
+
+  /// What `ty` holds under its lists, its sets, its maps and `NonZero`, as something is chosen from
+  /// it.
+  fn held(&mut self, ty: TyId) -> Result<TyId, Stop> {
+    let held = self.select.held(ty)?.ty;
+    self.chosen_from(held)
+  }
+
+  /// `fields` by their keys, each key where it is first written.
+  fn by_key(&self, fields: &[Field]) -> Vec<Vec<Field>> {
+    let mut places: BTreeMap<Sym, usize> = BTreeMap::new();
+    let mut groups: Vec<Vec<Field>> = Vec::new();
+    for &field in fields {
+      let Some(Selected {
+        kind: SelectionKind::Field(selected),
+        ..
+      }) = self.select.builder.selected_at(field.id)
+      else {
+        continue;
+      };
+      let place = *places.entry(selected.key()).or_insert_with(|| {
+        groups.push(Vec::new());
+        groups.len().saturating_sub(1)
+      });
+      if let Some(group) = groups.get_mut(place) {
+        group.push(field);
+      }
+    }
+    groups
+  }
+}
