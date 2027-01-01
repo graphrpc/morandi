@@ -524,6 +524,7 @@ struct CoercionBudget {
   work_remaining: usize,
   bytes_remaining: usize,
   retained_bytes: usize,
+  depth_limit: usize,
   max_depth: usize,
   max_alloc_bytes: usize,
   exhausted: bool,
@@ -536,6 +537,7 @@ impl CoercionBudget {
       work_remaining: MAX_COERCION_WORK,
       bytes_remaining: MAX_COERCION_BYTES,
       retained_bytes: 0,
+      depth_limit: MAX_COERCION_DEPTH,
       max_depth: 0,
       max_alloc_bytes: MAX_COERCION_ALLOC_BYTES,
       exhausted: false,
@@ -547,6 +549,33 @@ impl CoercionBudget {
   const fn with_alloc_limit(max_alloc_bytes: usize) -> Self {
     Self {
       max_alloc_bytes,
+      ..Self::new()
+    }
+  }
+
+  #[cfg(all(test, feature = "std"))]
+  #[inline]
+  const fn with_byte_limit(bytes_remaining: usize) -> Self {
+    Self {
+      bytes_remaining,
+      ..Self::new()
+    }
+  }
+
+  #[cfg(all(test, feature = "std"))]
+  #[inline]
+  const fn with_work_limit(work_remaining: usize) -> Self {
+    Self {
+      work_remaining,
+      ..Self::new()
+    }
+  }
+
+  #[cfg(all(test, feature = "std"))]
+  #[inline]
+  const fn with_depth_limit(depth_limit: usize) -> Self {
+    Self {
+      depth_limit,
       ..Self::new()
     }
   }
@@ -637,7 +666,7 @@ impl CoercionBudget {
 
   #[inline]
   fn descend(&mut self, depth: usize) -> Result<usize, &'static str> {
-    if depth >= MAX_COERCION_DEPTH {
+    if depth >= self.depth_limit {
       self.exhausted = true;
       Err("Input coercion exceeded maximum nesting depth.")
     } else {
@@ -656,7 +685,7 @@ impl CoercionBudget {
     subtree_depth: usize,
   ) -> Result<(), &'static str> {
     let combined = depth.saturating_add(subtree_depth);
-    if combined > MAX_COERCION_DEPTH {
+    if combined > self.depth_limit {
       self.exhausted = true;
       Err("Input coercion exceeded maximum nesting depth.")
     } else {
