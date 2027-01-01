@@ -3,7 +3,7 @@
 //! - [`Operation`]: a query, a mutation or a subscription as a type, with its text and its variables.
 //! - [`Request`] and [`Response`]: what goes to a GraphQL server and what comes back, as JSON has them.
 //! - [`wire`]: the forms that the JSON of a lowered GraphQLx schema has for what GraphQL has no word
-//!   for: an integer wider than a double holds, and a map.
+//!   for: an integer wider than a double holds, a byte string, and a map.
 //!
 //! It opens no connection: how a request travels is the program's.
 //!

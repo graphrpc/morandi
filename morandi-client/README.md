@@ -7,6 +7,7 @@ cannot represent natively when a GraphQLx schema is lowered to standard GraphQL.
 | In the schema | In generated Rust | Lowered JSON |
 |---|---|---|
 | `u64!` | `u64` | `"7"` |
+| `bytes!` | `Bytes` | `"/w=="` |
 | `HashMap<string, i64!>!` | `HashMap<Utf8Bytes, i64>` | `[{"key":"a","value":"1"}]` |
 | `HashSet<u64>!` | `HashSet<u64>` | `["7"]` |
 | `i32!`, `u32!`, `f64!`, `string!`, `HashSet<string>!` | `i32`, … | unchanged |
