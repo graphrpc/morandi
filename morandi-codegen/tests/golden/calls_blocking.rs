@@ -10,26 +10,16 @@ pub mod schema {
     const _: () = {
         ::morandi_resolver::arguments!(self::QueryOneArgs { of : "of" });
     };
-    /// Answers the fields of `Query` that no struct holds.
-    ///
-    /// Written for a schema included as `mod shop`; paths written in `@repr` stay as written.
-    ///
-    /// ```text
-    /// impl shop::schema::QueryResolver for Shop {
-    ///     fn one(
-    ///         &self,
-    ///         args: &shop::schema::QueryOneArgs,
-    ///         cx: shop::schema::OneCx<'_, Self>,
-    ///     ) -> ::core::result::Result<::core::option::Option<shop::schema::One>, Self::Error> {
-    ///         todo!()
-    ///     }
-    /// }
-    /// ```
+    #[cfg_attr(
+        not(doctest),
+        doc = "Answers the fields of `Query` that no struct holds.\n\nWritten for a schema included as `mod shop`; paths written in `@repr` stay as written.\n\n```text\nimpl shop::schema::QueryResolver for Shop {\n    fn one(\n        &self,\n        args: &shop::schema::QueryOneArgs,\n        cx: shop::schema::OneCx<'_, Self>,\n    ) -> ::core::result::Result<::core::option::Option<shop::schema::One>, Self::Error> {\n        todo!()\n    }\n}\n```"
+    )]
     #[diagnostic::on_unimplemented(
         message = "`{Self}` does not resolve `Query`: `one`",
         label = "write `impl QueryResolver for {Self}`",
         note = "the docs of `QueryResolver` hold each of its methods, ready to copy"
     )]
+    #[allow(rustdoc::all)]
     pub trait QueryResolver: ::morandi_resolver::Resolver {
         /// `Query.one`.
         ///
@@ -94,60 +84,16 @@ pub mod schema {
     const _: () = {
         ::morandi_resolver::arguments!(self::SubscriptionOnesArgs { of : "of" });
     };
-    /// Answers the fields of `Subscription` that no struct holds.
-    ///
-    /// Written for a schema included as `mod shop`; paths written in `@repr` stay as written.
-    ///
-    /// ```text
-    /// impl shop::schema::SubscriptionResolver for Shop {
-    ///     fn ones(
-    ///         &self,
-    ///         args: &shop::schema::SubscriptionOnesArgs,
-    ///         cx: shop::schema::OneCx<'_, Self>,
-    ///     ) -> ::core::result::Result<
-    ///         ::std::boxed::Box<
-    ///             dyn ::core::iter::Iterator<
-    ///                 Item = ::core::result::Result<shop::schema::One, Self::Error>,
-    ///             >,
-    ///         >,
-    ///         Self::Error,
-    ///     > {
-    ///         todo!()
-    ///     }
-    ///     fn now(
-    ///         &self,
-    ///         cx: ::morandi_resolver::Cx<'_, Self>,
-    ///     ) -> ::core::result::Result<
-    ///         ::std::boxed::Box<
-    ///             dyn ::core::iter::Iterator<
-    ///                 Item = ::core::result::Result<
-    ///                     ::core::option::Option<::core::primitive::i32>,
-    ///                     Self::Error,
-    ///                 >,
-    ///             >,
-    ///         >,
-    ///         Self::Error,
-    ///     > {
-    ///         todo!()
-    ///     }
-    /// }
-    /// ```
-    ///
-    /// A step of an iterator may block its thread, and has to come back from time to time: nobody can end it
-    /// from outside. Until it returns it has its thread, also when its client has gone, and a server that
-    /// stops waits for it. So it waits with a limit, and ends there, or gives an event or an error:
-    ///
-    /// ```text
-    /// std::iter::from_fn(move || match changes.recv_timeout(Duration::from_secs(30)) {
-    ///   Ok(change) => Some(Ok(change)),
-    ///   Err(_) => None,
-    /// })
-    /// ```
+    #[cfg_attr(
+        not(doctest),
+        doc = "Answers the fields of `Subscription` that no struct holds.\n\nWritten for a schema included as `mod shop`; paths written in `@repr` stay as written.\n\n```text\nimpl shop::schema::SubscriptionResolver for Shop {\n    fn ones(\n        &self,\n        args: &shop::schema::SubscriptionOnesArgs,\n        cx: shop::schema::OneCx<'_, Self>,\n    ) -> ::core::result::Result<\n        ::std::boxed::Box<\n            dyn ::core::iter::Iterator<\n                Item = ::core::result::Result<shop::schema::One, Self::Error>,\n            >,\n        >,\n        Self::Error,\n    > {\n        todo!()\n    }\n    fn now(\n        &self,\n        cx: ::morandi_resolver::Cx<'_, Self>,\n    ) -> ::core::result::Result<\n        ::std::boxed::Box<\n            dyn ::core::iter::Iterator<\n                Item = ::core::result::Result<\n                    ::core::option::Option<::core::primitive::i32>,\n                    Self::Error,\n                >,\n            >,\n        >,\n        Self::Error,\n    > {\n        todo!()\n    }\n}\n```\n\nA step of an iterator may block its thread, and has to come back from time to time: nobody can end it\nfrom outside. Until it returns it has its thread, also when its client has gone, and a server that\nstops waits for it. So it waits with a limit, and ends there, or gives an event or an error:\n\n```text\nstd::iter::from_fn(move || match changes.recv_timeout(Duration::from_secs(30)) {\n  Ok(change) => Some(Ok(change)),\n  Err(_) => None,\n})\n```"
+    )]
     #[diagnostic::on_unimplemented(
         message = "`{Self}` does not resolve `Subscription`: `ones`, `now`",
         label = "write `impl SubscriptionResolver for {Self}`",
         note = "the docs of `SubscriptionResolver` hold each of its methods, ready to copy"
     )]
+    #[allow(rustdoc::all)]
     pub trait SubscriptionResolver: ::morandi_resolver::Resolver {
         /// `Subscription.ones`.
         ///
@@ -249,40 +195,16 @@ pub mod schema {
     const _: () = {
         ::morandi_resolver::arguments!(self::OneOnesArgs { first : "first" });
     };
-    /// Answers the fields of `One` that no struct holds.
-    ///
-    /// Written for a schema included as `mod shop`; paths written in `@repr` stay as written.
-    ///
-    /// ```text
-    /// impl shop::schema::OneResolver for Shop {
-    ///     fn now(
-    ///         &self,
-    ///         parent: &shop::schema::One,
-    ///         cx: ::morandi_resolver::Cx<'_, Self>,
-    ///     ) -> ::core::result::Result<
-    ///         ::core::option::Option<::core::primitive::i32>,
-    ///         Self::Error,
-    ///     > {
-    ///         todo!()
-    ///     }
-    ///     fn ones(
-    ///         &self,
-    ///         parents: ::morandi_resolver::Level<'_, shop::schema::One>,
-    ///         args: &shop::schema::OneOnesArgs,
-    ///         cx: shop::schema::OneCx<'_, Self>,
-    ///     ) -> ::core::result::Result<
-    ///         ::morandi_resolver::Each<::std::vec::Vec<shop::schema::One>>,
-    ///         Self::Error,
-    ///     > {
-    ///         todo!()
-    ///     }
-    /// }
-    /// ```
+    #[cfg_attr(
+        not(doctest),
+        doc = "Answers the fields of `One` that no struct holds.\n\nWritten for a schema included as `mod shop`; paths written in `@repr` stay as written.\n\n```text\nimpl shop::schema::OneResolver for Shop {\n    fn now(\n        &self,\n        parent: &shop::schema::One,\n        cx: ::morandi_resolver::Cx<'_, Self>,\n    ) -> ::core::result::Result<\n        ::core::option::Option<::core::primitive::i32>,\n        Self::Error,\n    > {\n        todo!()\n    }\n    fn ones(\n        &self,\n        parents: ::morandi_resolver::Level<'_, shop::schema::One>,\n        args: &shop::schema::OneOnesArgs,\n        cx: shop::schema::OneCx<'_, Self>,\n    ) -> ::core::result::Result<\n        ::morandi_resolver::Each<::std::vec::Vec<shop::schema::One>>,\n        Self::Error,\n    > {\n        todo!()\n    }\n}\n```"
+    )]
     #[diagnostic::on_unimplemented(
         message = "`{Self}` does not resolve `One`: `now`, `ones`",
         label = "write `impl OneResolver for {Self}`",
         note = "the docs of `OneResolver` hold each of its methods, ready to copy"
     )]
+    #[allow(rustdoc::all)]
     pub trait OneResolver: ::morandi_resolver::Resolver {
         /// `One.now`.
         fn now(

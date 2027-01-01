@@ -10,26 +10,16 @@ pub mod schema {
     const _: () = {
         ::morandi_resolver::arguments!(self::QueryOneArgs { of : "of" });
     };
-    /// Answers the fields of `Query` that no struct holds.
-    ///
-    /// Written for a schema included as `mod shop`; paths written in `@repr` stay as written.
-    ///
-    /// ```text
-    /// impl shop::schema::QueryResolver for Shop {
-    ///     async fn one(
-    ///         &self,
-    ///         args: &shop::schema::QueryOneArgs,
-    ///         cx: shop::schema::OneCx<'_, Self>,
-    ///     ) -> ::core::result::Result<::core::option::Option<shop::schema::One>, Self::Error> {
-    ///         todo!()
-    ///     }
-    /// }
-    /// ```
+    #[cfg_attr(
+        not(doctest),
+        doc = "Answers the fields of `Query` that no struct holds.\n\nWritten for a schema included as `mod shop`; paths written in `@repr` stay as written.\n\n```text\nimpl shop::schema::QueryResolver for Shop {\n    async fn one(\n        &self,\n        args: &shop::schema::QueryOneArgs,\n        cx: shop::schema::OneCx<'_, Self>,\n    ) -> ::core::result::Result<::core::option::Option<shop::schema::One>, Self::Error> {\n        todo!()\n    }\n}\n```"
+    )]
     #[diagnostic::on_unimplemented(
         message = "`{Self}` does not resolve `Query`: `one`",
         label = "write `impl QueryResolver for {Self}`",
         note = "the docs of `QueryResolver` hold each of its methods, ready to copy"
     )]
+    #[allow(rustdoc::all)]
     pub trait QueryResolver: ::morandi_resolver::Resolver {
         /// `Query.one`.
         ///
@@ -88,46 +78,16 @@ pub mod schema {
     const _: () = {
         ::morandi_resolver::arguments!(self::SubscriptionOnesArgs { of : "of" });
     };
-    /// Answers the fields of `Subscription` that no struct holds.
-    ///
-    /// Written for a schema included as `mod shop`; paths written in `@repr` stay as written.
-    ///
-    /// ```text
-    /// impl shop::schema::SubscriptionResolver for Shop {
-    ///     async fn ones(
-    ///         &self,
-    ///         args: &shop::schema::SubscriptionOnesArgs,
-    ///         cx: shop::schema::OneCx<'_, Self>,
-    ///     ) -> ::core::result::Result<
-    ///         ::morandi_resolver::Source<
-    ///             shop::schema::One,
-    ///             Self::Error,
-    ///             ::morandi_resolver::Local,
-    ///         >,
-    ///         Self::Error,
-    ///     > {
-    ///         todo!()
-    ///     }
-    ///     fn now(
-    ///         &self,
-    ///         cx: ::morandi_resolver::Cx<'_, Self>,
-    ///     ) -> ::core::result::Result<
-    ///         ::morandi_resolver::Source<
-    ///             ::core::option::Option<::core::primitive::i32>,
-    ///             Self::Error,
-    ///             ::morandi_resolver::Local,
-    ///         >,
-    ///         Self::Error,
-    ///     > {
-    ///         todo!()
-    ///     }
-    /// }
-    /// ```
+    #[cfg_attr(
+        not(doctest),
+        doc = "Answers the fields of `Subscription` that no struct holds.\n\nWritten for a schema included as `mod shop`; paths written in `@repr` stay as written.\n\n```text\nimpl shop::schema::SubscriptionResolver for Shop {\n    async fn ones(\n        &self,\n        args: &shop::schema::SubscriptionOnesArgs,\n        cx: shop::schema::OneCx<'_, Self>,\n    ) -> ::core::result::Result<\n        ::morandi_resolver::Source<\n            shop::schema::One,\n            Self::Error,\n            ::morandi_resolver::Local,\n        >,\n        Self::Error,\n    > {\n        todo!()\n    }\n    fn now(\n        &self,\n        cx: ::morandi_resolver::Cx<'_, Self>,\n    ) -> ::core::result::Result<\n        ::morandi_resolver::Source<\n            ::core::option::Option<::core::primitive::i32>,\n            Self::Error,\n            ::morandi_resolver::Local,\n        >,\n        Self::Error,\n    > {\n        todo!()\n    }\n}\n```"
+    )]
     #[diagnostic::on_unimplemented(
         message = "`{Self}` does not resolve `Subscription`: `ones`, `now`",
         label = "write `impl SubscriptionResolver for {Self}`",
         note = "the docs of `SubscriptionResolver` hold each of its methods, ready to copy"
     )]
+    #[allow(rustdoc::all)]
     pub trait SubscriptionResolver: ::morandi_resolver::Resolver {
         /// `Subscription.ones`.
         ///
@@ -232,40 +192,16 @@ pub mod schema {
     const _: () = {
         ::morandi_resolver::arguments!(self::OneOnesArgs { first : "first" });
     };
-    /// Answers the fields of `One` that no struct holds.
-    ///
-    /// Written for a schema included as `mod shop`; paths written in `@repr` stay as written.
-    ///
-    /// ```text
-    /// impl shop::schema::OneResolver for Shop {
-    ///     fn now(
-    ///         &self,
-    ///         parent: &shop::schema::One,
-    ///         cx: ::morandi_resolver::Cx<'_, Self>,
-    ///     ) -> ::core::result::Result<
-    ///         ::core::option::Option<::core::primitive::i32>,
-    ///         Self::Error,
-    ///     > {
-    ///         todo!()
-    ///     }
-    ///     async fn ones(
-    ///         &self,
-    ///         parents: ::morandi_resolver::Level<'_, shop::schema::One>,
-    ///         args: &shop::schema::OneOnesArgs,
-    ///         cx: shop::schema::OneCx<'_, Self>,
-    ///     ) -> ::core::result::Result<
-    ///         ::morandi_resolver::Each<::std::vec::Vec<shop::schema::One>>,
-    ///         Self::Error,
-    ///     > {
-    ///         todo!()
-    ///     }
-    /// }
-    /// ```
+    #[cfg_attr(
+        not(doctest),
+        doc = "Answers the fields of `One` that no struct holds.\n\nWritten for a schema included as `mod shop`; paths written in `@repr` stay as written.\n\n```text\nimpl shop::schema::OneResolver for Shop {\n    fn now(\n        &self,\n        parent: &shop::schema::One,\n        cx: ::morandi_resolver::Cx<'_, Self>,\n    ) -> ::core::result::Result<\n        ::core::option::Option<::core::primitive::i32>,\n        Self::Error,\n    > {\n        todo!()\n    }\n    async fn ones(\n        &self,\n        parents: ::morandi_resolver::Level<'_, shop::schema::One>,\n        args: &shop::schema::OneOnesArgs,\n        cx: shop::schema::OneCx<'_, Self>,\n    ) -> ::core::result::Result<\n        ::morandi_resolver::Each<::std::vec::Vec<shop::schema::One>>,\n        Self::Error,\n    > {\n        todo!()\n    }\n}\n```"
+    )]
     #[diagnostic::on_unimplemented(
         message = "`{Self}` does not resolve `One`: `now`, `ones`",
         label = "write `impl OneResolver for {Self}`",
         note = "the docs of `OneResolver` hold each of its methods, ready to copy"
     )]
+    #[allow(rustdoc::all)]
     pub trait OneResolver: ::morandi_resolver::Resolver {
         /// `One.now`.
         fn now(
