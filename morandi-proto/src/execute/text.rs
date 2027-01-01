@@ -267,15 +267,15 @@ pub(super) struct Unfinished<V> {
 }
 
 /// The object or the list whose turn it is, and what is unfinished in it.
-struct Work<V> {
+struct Work<'w, V> {
   /// It has a slot.
   first: Unfinished<V>,
   /// Each stands in the one before it. They are a stack of their own, for fragments nest as deep as
   /// a document likes.
-  inner: Vec<Unfinished<V>>,
+  inner: &'w mut Vec<Unfinished<V>>,
 }
 
-impl<V> Work<V> {
+impl<V> Work<'_, V> {
   /// The innermost.
   #[inline]
   fn top(&mut self) -> &mut Unfinished<V> {
@@ -422,6 +422,8 @@ where
   {
     let (mark, visits) = (self.mark(slot), self.visits.mark());
     self.conditions.note();
+    // The state lends its room for this alone.
+    let mut unfinished = mem::take(&mut self.unfinished);
     let mut work = Work {
       first: Unfinished {
         value,
@@ -430,13 +432,12 @@ where
         from: NONE,
         place: Place::new(slot, items),
       },
-      // The state lends its room for this alone.
-      inner: mem::take(&mut self.unfinished),
+      inner: &mut unfinished,
     };
     let done = self.finish(holder, ctx, &mut work);
-    let Work { first, mut inner } = work;
-    inner.clear();
-    self.unfinished = inner;
+    let first = work.first;
+    unfinished.clear();
+    self.unfinished = unfinished;
     if let Err(Refused) = done {
       self.cut(slot, mark, visits);
       self.is_full = true;
@@ -452,7 +453,7 @@ where
     &mut self,
     holder: &'r H,
     ctx: &mut V,
-    work: &mut Work<V::Value>,
+    work: &mut Work<'_, V::Value>,
   ) -> Result<(), Refused>
   where
     'h: 'r,
@@ -550,7 +551,7 @@ where
   /// `from` on.
   fn set_apart(
     &mut self,
-    work: &mut Work<V::Value>,
+    work: &mut Work<'_, V::Value>,
     from: u32,
     number: u32,
     state: State<V::Value>,
@@ -564,7 +565,7 @@ where
   }
 
   /// Gives a slot to everything in `work` that has none.
-  fn give_slots(&mut self, work: &mut Work<V::Value>) {
+  fn give_slots(&mut self, work: &mut Work<'_, V::Value>) {
     let Work { first, inner } = work;
     let with_slot = inner.iter().rposition(|one| one.place.slot != NONE);
     for at in with_slot.map_or(0, |at| at + 1)..inner.len() {
@@ -608,7 +609,7 @@ where
 
   /// Ends `ended`, which was the innermost of `work`. If all of it is text, it is written as a
   /// member of what it stands in.
-  fn close(&mut self, work: &mut Work<V::Value>, mut ended: Unfinished<V::Value>) {
+  fn close(&mut self, work: &mut Work<'_, V::Value>, mut ended: Unfinished<V::Value>) {
     if ended.place.slot == NONE {
       let bracket = match ended.place.items {
         Some(_) => "]",
@@ -710,7 +711,7 @@ where
     &mut self,
     holder: &'r H,
     ctx: &mut V,
-    work: &mut Work<V::Value>,
+    work: &mut Work<'_, V::Value>,
     member: Member,
     value: V::Value,
   ) -> Result<Begun<V::Value>, Refused>
