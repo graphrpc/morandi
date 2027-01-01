@@ -109,14 +109,9 @@ on:
   # to print the same zeros.
 
 concurrency:
-  # Identical in shape to `CI`'s and `Miri`'s; see the comment in `ci.yml` for why
-  # `${{ github.workflow }}` leads the group and why a push is keyed on the commit SHA. One
-  # addition: a dispatch with `base` carries the base in its group, so dispatches of different
-  # bases on one ref run side by side rather than the later cancelling the earlier, while a repeat
-  # of the same base replaces the one before it. Without the input the suffix is empty, and a push
-  # or a pull request gets the group it always got.
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && github.sha || '' }}${{ inputs.base && format('-against-{0}', inputs.base) || '' }}${{ inputs.owned_rows && '-owned-rows' || '' }}
-  cancel-in-progress: ${{ !(github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') }}
+  # Only the newest commit is checked. A run started by hand has a group of its own.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}${{ github.event_name == 'workflow_dispatch' && format('-{0}', github.run_number) || '' }}
+  cancel-in-progress: true
 
 # Every `run:` here is bash — the same block every other workflow here carries, and `ci.yml`'s has
 # the full account. Nothing in this file runs on a Windows host today, and the default is stated

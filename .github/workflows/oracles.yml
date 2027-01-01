@@ -30,10 +30,9 @@ on:
   workflow_dispatch:
 
 concurrency:
-  # As in `.github/workflows/ci.yml`: one run per ref, except that every push to an integration
-  # branch keeps its own.
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && github.sha || '' }}
-  cancel-in-progress: ${{ !(github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') }}
+  # Only the newest commit is checked. A run started by hand has a group of its own.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}${{ github.event_name == 'workflow_dispatch' && format('-{0}', github.run_number) || '' }}
+  cancel-in-progress: true
 
 defaults:
   run:
