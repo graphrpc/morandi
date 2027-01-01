@@ -1190,6 +1190,7 @@ impl Coercion<'_, '_, '_> {
       }
       Class::Leaf(_)
       | Class::NoValue
+      | Class::Variable(_)
       | Class::Null
       | Class::NotNull
       | Class::List(_)

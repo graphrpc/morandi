@@ -676,7 +676,7 @@ impl Coercion<'_, '_, '_> {
     }
     let typed = !headed && self.head_of(node).is_some();
     Ok(match self.classify(at) {
-      Class::Null | Class::Object(_) | Class::Ascribed(_) => Fit::Fits,
+      Class::Null | Class::Object(_) | Class::Ascribed(_) | Class::Variable(_) => Fit::Fits,
       Class::NotNull | Class::NoValue | Class::Lone(_) => Fit::Misses,
       Class::List(element) | Class::Set(element) => {
         let types = MapTypes {
@@ -1189,7 +1189,8 @@ impl Coercion<'_, '_, '_> {
 
   /// The help of `node`, one of `tree`'s, that is a value of no member of the union `ty`: its
   /// members; or, for the path of one written where a tree leans on no type's default, where a
-  /// member's name may stand alone.
+  /// member's name may stand alone, and what is written here, which in a document has no type
+  /// before it.
   pub(super) fn unmatched_help(&mut self, node: u32, tree: RawTree, ty: TyId) -> String {
     if let RawKind::Path(row) = self.kind(node)
       && !tree.leans
@@ -1197,9 +1198,14 @@ impl Coercion<'_, '_, '_> {
       && let Ok(Stand::At(_)) = self.stands_in(written, ty)
     {
       let name = self.expected_name(Some(written));
+      let value = if tree.in_braces {
+        format!("a value of `{name}`")
+      } else {
+        format!("`{name}(…)` or `{name} {{ … }}`")
+      };
       return format!(
         "a member's name stands alone, for its own default, only in the default of an output field \
-         or of a definition: write `{name}(…)` or `{name} {{ … }}` here"
+         or of a definition: write {value} here"
       );
     }
     self.no_member_help(ty)
@@ -1215,7 +1221,7 @@ impl Coercion<'_, '_, '_> {
       self.expected_name(Some(union)),
       self.types_text(&types, more)
     );
-    let help = self.tie_help(node, tree, &types);
+    let help = self.tie_help(node, tree, union, &types);
     self.ambiguous(at, message, help);
   }
 
@@ -1250,6 +1256,15 @@ impl Coercion<'_, '_, '_> {
       Excerpt(self.builder.def_name(of)),
       Excerpt(self.builder.spelling(name)),
       self.typed_text(node, &format!("{member} {{ … }}"))
+    )
+  }
+
+  /// What says of which member a value of `union` is where no type can be written before it: a
+  /// variable, as a help quotes it.
+  fn variable_text(&self, union: TyId) -> String {
+    format!(
+      "a variable that is declared as `{}!`",
+      self.expected_name(Some(union))
     )
   }
 
@@ -1347,9 +1362,9 @@ impl Coercion<'_, '_, '_> {
     }
   }
 
-  /// How to say which of `types`, the first members of a union that `node`, one of `tree`'s, is a
+  /// How to say which of `types`, the first members of `union` that `node`, one of `tree`'s, is a
   /// value of, it is.
-  fn tie_help(&mut self, node: u32, tree: RawTree, types: &[TyId]) -> String {
+  fn tie_help(&mut self, node: u32, tree: RawTree, union: TyId, types: &[TyId]) -> String {
     if types.is_empty() {
       return String::from("write the member's type before the value");
     }
@@ -1375,9 +1390,13 @@ impl Coercion<'_, '_, '_> {
     };
     let kind_of = |ty: TyId| def_of(ty).and_then(|def: DefId| self.builder.def_kind(def));
     if constant {
+      let here = if tree.in_braces {
+        self.variable_text(union)
+      } else {
+        String::from("the value here with the member's type before it")
+      };
       return format!(
-        "declare the constant with a member's own type, such as `{name}`, or write the value here \
-         with the member's type before it"
+        "declare the constant with a member's own type, such as `{name}`, or write {here}"
       );
     }
     let block = self.raw.in_block(node);
@@ -1398,13 +1417,21 @@ impl Coercion<'_, '_, '_> {
       };
       takes.then(|| self.expected_name(Some(ty)))
     });
-    // A variable's default, which stands in a document.
-    let document = tree
+    // In a document no type stands before a value, so another name says of which member it is: a
+    // variable's in a document's braces, and a constant's in a variable's default.
+    let default = tree
       .owner
       .is_some_and(|def: DefId| self.builder.def_kind(def) == Some(DefKind::Operation));
-    if document {
-      let other =
+    let other = if tree.in_braces {
+      Some(("write ", self.variable_text(union)))
+    } else if default {
+      let constant =
         format!("name a constant that is declared with a member's type, such as `{name}`");
+      Some(("", constant))
+    } else {
+      None
+    };
+    if let Some((verb, other)) = other {
       return match (kind, suffix) {
         (_, Some(suffix)) => format!(
           "write the number's type after it, {}, or {other}",
@@ -1417,7 +1444,7 @@ impl Coercion<'_, '_, '_> {
         {
           format!("write the enum before its value, such as `{name}::{value}`")
         }
-        _ => format!("{other}: no type can stand before a value here"),
+        _ => format!("{verb}{other}: no type can stand before a value here"),
       };
     }
     if let Some(suffix) = suffix {
@@ -1496,7 +1523,7 @@ impl Coercion<'_, '_, '_> {
       "it is a value of more than one member of `{}`, {}: {}",
       self.expected_name(Some(union)),
       self.types_text(&types, more),
-      self.tie_help(node, tree, &types)
+      self.tie_help(node, tree, union, &types)
     )
   }
 

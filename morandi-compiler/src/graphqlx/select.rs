@@ -34,6 +34,8 @@
 //!   package: the fragments that all come back to one another are
 //!   `fragment-spreads-must-not-form-cycles` once, at the first one's spread on the shortest way
 //!   round.
+//! - **Each variable that an operation declares is used,** by the operation or by a fragment that
+//!   it reaches, or it is `all-variables-used`, at the variable.
 //!
 //! An extension that the orphan rule refuses gives a type nothing here: no field, and no interface.
 //!
@@ -67,9 +69,10 @@
 //! holds, which objects are of which interface or union, and what a module calls a type are looked
 //! at once, and kept. Past the bound the definition is `resource-limit`, at its name, and nothing
 //! more is held against types in it, nor in any after it; and no circle is looked for. The circles
-//! take one pass over the selections, whose number `Limits::max_selections` bounds. What
-//! [`HeldBack`] asks at the end no step pays for: it goes once through what each condition that it
-//! has writes, and once through each alias that one of them names.
+//! take one pass over the selections, whose number `Limits::max_selections` bounds; and each
+//! operation pays for every fragment that it reaches, with the spreads and the variables in it.
+//! What [`HeldBack`] asks at the end no step pays for: it goes once through what each condition that
+//! it has writes, and once through each alias that one of them names.
 
 use core::cell::Cell;
 use std::{
@@ -87,7 +90,7 @@ use super::{
   builtin::{ALLOC, CORE, TYPE},
   declare::Declarations,
   diagnostic::{Diagnostic, Reporter},
-  id::{DefId, MemberId, ModuleId, SelectionId, Sym, TyId, TypeExprId, dense},
+  id::{DefId, IdRange, MemberId, ModuleId, PoolRange, SelectionId, Sym, TyId, TypeExprId, dense},
   instantiate::binding,
   model::{
     Collection, Contribution, DefKind, Executable, Keys, ModelBuilder, Primitive, Root,
@@ -95,7 +98,7 @@ use super::{
   },
   package::Tier,
   positions::{Class, Fits},
-  raw::RawValues,
+  raw::{RawValues, RawVariable},
   resolve::{Scopes, Spelled},
   rules::{Accepted, accepted},
   set::ROOT,
@@ -112,7 +115,9 @@ use spelling::Classes;
 
 /// Holds what each operation and each fragment of `builder` selects against the types it is
 /// selected from, reporting into `reporter`. `sources` says which package wrote what, and `values`
-/// which arguments have a default. What it passes over it notes in `held_back`.
+/// which arguments have a default. What it passes over it notes in `held_back`. Answers the
+/// variables of operations that nothing uses, in id order: a rule says them, so that none of the
+/// others is kept from what it says of the same operation.
 #[allow(
   clippy::too_many_arguments,
   reason = "each is a phase's own answer or a store the phases share"
@@ -126,9 +131,9 @@ pub(crate) fn select(
   builder: &mut ModelBuilder,
   reporter: &mut Reporter,
   held_back: &mut HeldBack,
-) {
+) -> Vec<MemberId> {
   if builder.executable_count() == 0 {
-    return;
+    return Vec::new();
   }
   let budget = Budget::new(types.limits().max_selection_steps());
   let mut select = Select {
@@ -160,16 +165,23 @@ pub(crate) fn select(
   };
   for index in 0..select.builder.executable_count() {
     let Some(executable) = select.builder.executable(index) else {
-      return;
+      return Vec::new();
     };
     if let Err(stop) = select.definition(&executable) {
       select.stopped(executable.def, stop);
       if matches!(stop, Stop::Steps) {
-        return;
+        return Vec::new();
       }
     }
   }
-  select.circles();
+  let spreads = select.spreads();
+  select.circles(&spreads);
+  let mut unused: Vec<MemberId> = Vec::new();
+  if let Err((def, stop)) = select.unused(&spreads, &mut unused) {
+    select.stopped(def, stop);
+  }
+  unused.sort_unstable();
+  unused
 }
 
 /// What is left of `Limits::max_selection_steps`. Whatever the phase looks at it takes from here,
@@ -271,8 +283,8 @@ enum Chosen {
 pub(crate) struct HeldBack {
   /// The conditions on a type from which nothing can be chosen.
   conditions: Vec<Condition>,
-  /// Where the first thing is that was passed over in silence.
-  silent: Option<Location>,
+  /// What would be said of the first thing that was passed over in silence.
+  silent: Option<Diagnostic>,
 }
 
 /// A condition on a type from which nothing can be chosen.
@@ -286,7 +298,12 @@ struct Condition {
 impl HeldBack {
   /// Notes that what is at `at` is passed over in silence.
   fn pass_over(&mut self, at: Location) {
-    self.silent.get_or_insert(at);
+    self.silent.get_or_insert_with(|| say::no_choice(at));
+  }
+
+  /// Notes that no value is made of the one that is given at `at`, and nothing is said of it.
+  pub(crate) fn pass_over_value(&mut self, at: Location) {
+    self.silent.get_or_insert_with(|| say::no_value(at));
   }
 
   /// Notes the condition `written`, and what is said of it.
@@ -359,10 +376,50 @@ struct Select<'s, 'd, 'x, 'p> {
   extends: Option<bool>,
 }
 
-/// One spread of a fragment in another, or in itself.
+/// Every spread of a fragment that is there.
+#[derive(Default)]
+struct Spreads {
+  /// The spreads, by what writes them, and then as written.
+  edges: Vec<Edge>,
+  /// For each operation and each fragment, by its place among them, what it spreads.
+  of: Vec<Reaches>,
+}
+
+/// What one operation or one fragment spreads.
+#[derive(Clone, Copy)]
+struct Reaches {
+  /// Its spreads, a run of the edges.
+  spreads: PoolRange,
+  /// Whether each of them names a fragment.
+  whole: bool,
+}
+
+impl Spreads {
+  /// The spreads that the operation or the fragment at `at` writes.
+  fn of(&self, at: u32) -> &[Edge] {
+    self
+      .of
+      .get(at as usize)
+      .and_then(|one: &Reaches| {
+        let PoolRange { start, end } = one.spreads;
+        self.edges.get(start as usize..end as usize)
+      })
+      .unwrap_or_default()
+  }
+
+  /// Whether each spread that it writes names a fragment.
+  fn whole(&self, at: u32) -> bool {
+    self
+      .of
+      .get(at as usize)
+      .is_some_and(|one: &Reaches| one.whole)
+  }
+}
+
+/// One spread of a fragment.
 #[derive(Clone, Copy)]
 struct Edge {
-  /// The fragment that writes it, by its place among the operations and fragments.
+  /// What writes it, by its place among the operations and fragments.
   from: u32,
   /// The fragment that it names, by its.
   to: u32,
@@ -803,7 +860,10 @@ impl Select<'_, '_, '_, '_> {
     for one in &supplied {
       let argument = taken.get(&one.name).copied();
       if let Some(argument) = argument {
-        self.builder.set_selection_argument(id, one.index, argument);
+        let ty = self.member_type(argument, braces, def, one.at)?;
+        self
+          .builder
+          .set_selection_argument(id, one.index, argument, ty);
       }
       if let Some(before) = one.before {
         self.given_again(one.name, one.at, before);
@@ -994,40 +1054,107 @@ impl Select<'_, '_, '_, '_> {
     Ok(self.builder.intern_nullness(ty, false))
   }
 
-  /// Reports the fragments that all come back to one another, once for all of them, by whichever
-  /// spreads: also by one that can bring nothing where it stands, as GraphQL has it.
-  fn circles(&mut self) {
-    let count = self.builder.executable_count();
-    let mut edges: Vec<Edge> = Vec::new();
-    for from in 0..count {
-      let Some(executable) = self.builder.executable(from) else {
-        break;
-      };
-      if executable.operation.is_some() {
-        continue;
-      }
-      for at in executable.selections {
-        if let Some(selection) = self.builder.selected_at(at)
-          && let SelectionKind::Spread(Some(fragment)) = selection.kind
-          && let Some(to) = self.builder.executable_index(fragment)
-        {
-          edges.push(Edge {
+  /// Every spread of a fragment that is there, by the operation or the fragment that writes it.
+  fn spreads(&self) -> Spreads {
+    let mut spreads = Spreads::default();
+    for from in 0..self.builder.executable_count() {
+      let first = dense(spreads.edges.len());
+      let mut whole = true;
+      let within = self.builder.executable(from).map(|one| one.selections);
+      for at in within.unwrap_or(IdRange::new(0, 0)) {
+        let Some(selection) = self.builder.selected_at(at) else {
+          continue;
+        };
+        let SelectionKind::Spread(fragment) = selection.kind else {
+          continue;
+        };
+        match fragment.and_then(|fragment: DefId| self.builder.executable_index(fragment)) {
+          Some(to) => spreads.edges.push(Edge {
             from: dense(from),
             to: dense(to),
             at,
-          });
+          }),
+          None => whole = false,
         }
       }
+      let end = dense(spreads.edges.len());
+      spreads.of.push(Reaches {
+        spreads: PoolRange { start: first, end },
+        whole,
+      });
     }
-    if edges.is_empty() {
+    spreads
+  }
+
+  /// Adds to `unused` the variables that an operation declares, and that neither the operation nor a
+  /// fragment that it reaches by `spreads` uses, one operation after another: where the steps run out
+  /// in one, those of the operations before it are there. Where a spread on the way names no fragment, or
+  /// something there that may hold a variable was refused before it was read, nothing is known, and
+  /// none is added.
+  fn unused(&self, spreads: &Spreads, unused: &mut Vec<MemberId>) -> Result<(), (DefId, Stop)> {
+    let count = self.builder.executable_count();
+    // The last operation that each was reached from, one past its place.
+    let mut reached: Vec<u32> = vec![0; count];
+    for index in 0..count {
+      let Some(Executable {
+        def,
+        operation: Some(_),
+        ..
+      }) = self.builder.executable(index)
+      else {
+        continue;
+      };
+      let mut left: BTreeMap<Sym, Vec<MemberId>> = BTreeMap::new();
+      for variable in self.builder.def_members(def) {
+        if let Some(name) = self.builder.member_name(variable) {
+          left.entry(name).or_default().push(variable);
+        }
+      }
+      let mark = dense(index).saturating_add(1);
+      let mut whole = true;
+      let mut next = vec![dense(index)];
+      while !left.is_empty()
+        && let Some(at) = next.pop()
+      {
+        match reached.get_mut(at as usize) {
+          Some(slot) if *slot != mark => *slot = mark,
+          _ => continue,
+        }
+        let Some(of) = self.builder.executable(at as usize) else {
+          continue;
+        };
+        for variable in self.budget.each(self.uses(of.def)) {
+          left.remove(&variable.map_err(|stop: Stop| (def, stop))?.name);
+        }
+        for spread in self.budget.each(spreads.of(at)) {
+          next.push(spread.map_err(|stop: Stop| (def, stop))?.to);
+        }
+        whole &= spreads.whole(at) && !self.values.unread.contains(&of.def);
+      }
+      if whole {
+        unused.extend(left.into_values().flatten());
+      }
+    }
+    Ok(())
+  }
+
+  /// The variables that `def`, an operation or a fragment, writes in what it gives.
+  fn uses(&self, def: DefId) -> &'_ [RawVariable] {
+    let all = &self.values.variables;
+    let first = all.partition_point(|variable: &RawVariable| variable.def < def);
+    let rest = all.get(first..).unwrap_or_default();
+    let len = rest.partition_point(|variable: &RawVariable| variable.def == def);
+    rest.get(..len).unwrap_or_default()
+  }
+
+  /// Reports the fragments that all come back to one another by `spreads`, once for all of them,
+  /// by whichever spreads: also by one that can bring nothing where it stands, as GraphQL has it.
+  fn circles(&mut self, spreads: &Spreads) {
+    if spreads.edges.is_empty() {
       return;
     }
-    let row = |node: u32| -> &[Edge] {
-      let first = edges.partition_point(|edge: &Edge| edge.from < node);
-      let rest = edges.get(first..).unwrap_or_default();
-      let len = rest.partition_point(|edge: &Edge| edge.from == node);
-      rest.get(..len).unwrap_or_default()
-    };
+    let count = self.builder.executable_count();
+    let row = |node: u32| spreads.of(node);
     let group = scc::components(count, |node: usize, successors: &mut Vec<u32>| {
       successors.extend(row(dense(node)).iter().map(|edge: &Edge| edge.to));
     });
