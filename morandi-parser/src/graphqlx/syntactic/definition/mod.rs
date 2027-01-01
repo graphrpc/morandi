@@ -21,7 +21,7 @@ use tokora::{
 use super::{
   GraphqlxContext, GraphqlxInput,
   directive::eat_schema_directives,
-  eat_keyword,
+  eat_keyword, enclosed,
   generic::{Place, definition_name, eat_where_clause, extension_name, type_path},
   graphqlx_api, name_at_head, peek_keyword, refuse_empty, refuse_empty_document, refuse_leaf, take,
   take_keyword, take_name,
@@ -32,7 +32,7 @@ use super::{
   },
 };
 use crate::{
-  combinator::{Enclosed, enclosed, list, list_of, make_room},
+  combinator::{Enclosed, list, list_of, make_room},
   generic::FieldDefinition as FieldDefinitionCore,
   graphqlx::{
     ast::{

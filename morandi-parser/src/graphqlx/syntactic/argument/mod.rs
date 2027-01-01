@@ -12,11 +12,11 @@ use morandi_lexer::graphqlx::syntactic::SyntacticTokenKind as Kind;
 use tokora::{PResult, SimpleSpan, punct::Paren};
 
 use super::{
-  GraphqlxContext, GraphqlxInput, graphqlx_api, take, take_name,
+  GraphqlxContext, GraphqlxInput, enclosed, graphqlx_api, take, take_name,
   value::{const_value, refuse_expression_after, schema_value, value},
 };
 use crate::{
-  combinator::{Enclosed, enclosed, list},
+  combinator::{Enclosed, list},
   graphqlx::{
     ast::{Argument, Arguments, ConstArgument, ConstArguments},
     error::Expectation,

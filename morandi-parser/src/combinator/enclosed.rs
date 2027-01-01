@@ -4,7 +4,7 @@ use core::alloc::Allocator;
 use std::{alloc::Global, vec::Vec};
 
 use tokora::{
-  Context, Failure, Input, KindOf, Lexer, PResult, SimpleSpan,
+  Context, Failure, Input, KindOf, Lexer, PResult, SimpleSpan, Source,
   error::{TokenHint, Unclosed, UnexpectedEot, UnexpectedToken},
   problem::{UnclosedOf, UnexpectedEndOf, UnexpectedTokenOf},
   punct::{Pair, Punct},
@@ -48,8 +48,48 @@ pub(crate) struct Enclosed<T, A: Allocator = Global> {
 ///
 /// It is the loop of tokora's `repeated_while(..).delimited_by::<D>().collect::<Vec<_, _>>()`, written
 /// out for the lists that a document is made of.
+#[cfg(feature = "graphql")]
 #[inline(always)]
 pub(crate) fn enclosed<'inp, C, D, T>(
+  inp: &mut Input<'inp, C>,
+  element: impl FnMut(
+    &mut Input<'inp, C>,
+    Kind<'inp, C>,
+    &mut Vec<T, C::Alloc>,
+  ) -> PResult<'inp, bool, C>,
+) -> PResult<'inp, Enclosed<T, C::Alloc>, C>
+where
+  C: Context<'inp, Lexer: Lexer<'inp, Offset = usize, Span = SimpleSpan>>,
+  C::Error:
+    From<UnexpectedTokenOf<'inp, C>> + From<UnexpectedEndOf<'inp, C>> + From<UnclosedOf<'inp, C>>,
+  D: Pair<'inp, Token<'inp, C>>,
+{
+  enclosed_with::<C, D, T, false>(inp, element)
+}
+
+/// As [`enclosed`], placing a missing opening mark at end of input at the end of the source text
+/// rather than the last token's end.
+#[cfg(feature = "graphqlx")]
+#[inline(always)]
+pub(crate) fn enclosed_to_source_end<'inp, C, D, T>(
+  inp: &mut Input<'inp, C>,
+  element: impl FnMut(
+    &mut Input<'inp, C>,
+    Kind<'inp, C>,
+    &mut Vec<T, C::Alloc>,
+  ) -> PResult<'inp, bool, C>,
+) -> PResult<'inp, Enclosed<T, C::Alloc>, C>
+where
+  C: Context<'inp, Lexer: Lexer<'inp, Offset = usize, Span = SimpleSpan>>,
+  C::Error:
+    From<UnexpectedTokenOf<'inp, C>> + From<UnexpectedEndOf<'inp, C>> + From<UnclosedOf<'inp, C>>,
+  D: Pair<'inp, Token<'inp, C>>,
+{
+  enclosed_with::<C, D, T, true>(inp, element)
+}
+
+#[inline(always)]
+fn enclosed_with<'inp, C, D, T, const END_OF_SOURCE: bool>(
   inp: &mut Input<'inp, C>,
   mut element: impl FnMut(
     &mut Input<'inp, C>,
@@ -66,7 +106,7 @@ where
   let opener = match inp.eat(D::Open::kind())? {
     Some(span) => span,
     // It stands for a mark that is not there, and has no width.
-    None => not_opened::<C, D>(inp)?,
+    None => not_opened::<C, D, END_OF_SOURCE>(inp)?,
   };
   let start = opener.start();
   let mut elements = list(inp);
@@ -96,15 +136,22 @@ where
 /// Tells that the opening mark of `D` is not there, and gives the empty span in front of what is.
 #[cold]
 #[inline(never)]
-fn not_opened<'inp, C, D>(inp: &mut Input<'inp, C>) -> PResult<'inp, SimpleSpan, C>
+fn not_opened<'inp, C, D, const END_OF_SOURCE: bool>(
+  inp: &mut Input<'inp, C>,
+) -> PResult<'inp, SimpleSpan, C>
 where
   C: Context<'inp, Lexer: Lexer<'inp, Offset = usize, Span = SimpleSpan>>,
   C::Error: From<UnexpectedTokenOf<'inp, C>> + From<UnexpectedEndOf<'inp, C>>,
   D: Pair<'inp, Token<'inp, C>>,
 {
   let Some(problem) = unexpected_head(inp, D::Open::kind())? else {
+    let offset = if END_OF_SOURCE {
+      inp.source().len()
+    } else {
+      inp.offset()
+    };
     let end: UnexpectedEndOf<'inp, C> =
-      UnexpectedEot::maybe_expected_of(inp.offset(), None, TokenHint, None);
+      UnexpectedEot::maybe_expected_of(offset, None, TokenHint, None);
     return Err(Failure::new(end));
   };
   let span = *problem.span_ref();

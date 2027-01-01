@@ -38,11 +38,15 @@ mod enclosed;
 mod memory;
 mod token;
 
+#[cfg(all(any(feature = "std", feature = "alloc"), feature = "graphql"))]
+pub(crate) use enclosed::enclosed;
+#[cfg(all(any(feature = "std", feature = "alloc"), feature = "graphqlx"))]
+pub(crate) use enclosed::enclosed_to_source_end;
 #[cfg(all(
   any(feature = "std", feature = "alloc"),
   any(feature = "graphql", feature = "graphqlx")
 ))]
-pub(crate) use enclosed::{Enclosed, enclosed, not_closed};
+pub(crate) use enclosed::{Enclosed, not_closed};
 #[cfg(all(any(feature = "std", feature = "alloc"), feature = "graphqlx"))]
 pub(crate) use memory::list_of;
 #[cfg(all(

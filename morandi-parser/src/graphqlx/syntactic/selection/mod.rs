@@ -11,13 +11,13 @@ use super::{
   GraphqlxContext, GraphqlxInput,
   argument::committed_arguments,
   directive::{directives_after_at, eat_directives},
-  eat_keyword,
+  eat_keyword, enclosed,
   generic::{relative_type_path, type_path},
   graphqlx_api, leading_path_separator, name_at_head, peek_keyword, refuse_empty, refuse_leaf,
   take, take_keyword, take_name, unexpected,
 };
 use crate::{
-  combinator::{Enclosed, enclosed},
+  combinator::Enclosed,
   graphqlx::{
     ast::{
       Alias, Field, FragmentSpread, InlineFragment, Name, Selection, SelectionSet, TypeCondition,
