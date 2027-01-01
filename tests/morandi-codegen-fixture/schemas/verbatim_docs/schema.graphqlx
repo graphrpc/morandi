@@ -1,0 +1,33 @@
+"Root query with plain description."
+type Query {
+  "Plain field."
+  ok: Int!
+  "Intro\n\n   \u00A0\n    assert!(false);\n\n[broken] <tag> | table | https://example.org"
+  tricky: Status!
+}
+
+"Status enum with ```rust\nassert!(false);\n``` and <tag>."
+enum Status {
+  "Plain variant."
+  GOOD
+  "~~~text\n~~~\u00A0\n~~~rust\nassert!(false);\n~~~"
+  OTHER
+}
+
+"Plain module."
+mod plain_mod {
+  "Plain leaf item."
+  type Leaf {
+    "Plain leaf field."
+    n: Int!
+  }
+}
+
+"Non-plain module [broken]\n\n```rust\nassert!(false);\n```\n\nxhttps://example.org"
+mod verbatim_mod {
+  "Non-plain item | Value |\n| --- |\n| first | second |"
+  type Entry {
+    "Field [guide](./guide.html) and ~~~json\n{\"a\":1}\n~~~"
+    code: Int!
+  }
+}

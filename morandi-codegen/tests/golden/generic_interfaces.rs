@@ -1,8 +1,8 @@
-/// The scope of this tree's `vitrina::Nullness` impls.
-///
-/// A type that Rust code passes to a parameter bounded by `vitrina::Nullness`, and that this tree
-/// does not implement, takes `impl vitrina::Nullness<Scope> for MyType { type NonNull = Self; }`
-/// in this crate, or in the crate that defines `MyType`.
+#[cfg_attr(
+    not(doctest),
+    doc = "The scope of this tree's `vitrina::Nullness` impls.\n\nA type that Rust code passes to a parameter bounded by `vitrina::Nullness`, and that this tree\ndoes not implement, takes `impl vitrina::Nullness<Scope> for MyType { type NonNull = Self; }`\nin this crate, or in the crate that defines `MyType`."
+)]
+#[allow(rustdoc::all)]
 pub enum Scope {}
 /// The name of an object type, asked of a value of it or of any trait object.
 pub trait Typename {
@@ -112,11 +112,13 @@ pub mod app {
         where
             Self: ::core::marker::Sized;
     }
-    /// What leads to one thing.
-    ///
-    /// A value of any object type that implements `Edge<User>`.
+    #[cfg_attr(
+        not(doctest),
+        doc = "What leads to one thing.\n\nA value of any object type that implements `Edge<User>`."
+    )]
     #[derive(Debug, Clone)]
     #[allow(clippy::large_enum_variant)]
+    #[allow(rustdoc::all)]
     pub enum EdgeUserValue {
         UserEdge(super::app::UserEdge),
     }
@@ -218,9 +220,13 @@ pub mod app {
         where
             Self: ::core::marker::Sized;
     }
-    /// A value of any object type that implements `Count<Int>`.
+    #[cfg_attr(
+        not(doctest),
+        doc = "A value of any object type that implements `Count<Int>`."
+    )]
     #[derive(Debug, Clone)]
     #[allow(clippy::large_enum_variant)]
+    #[allow(rustdoc::all)]
     pub enum CountIntValue {
         Twice(super::app::Twice),
     }
@@ -289,9 +295,13 @@ pub mod app {
             }
         }
     }
-    /// A value of any object type that implements `Count<Int!>`.
+    #[cfg_attr(
+        not(doctest),
+        doc = "A value of any object type that implements `Count<Int!>`."
+    )]
     #[derive(Debug, Clone)]
     #[allow(clippy::large_enum_variant)]
+    #[allow(rustdoc::all)]
     pub enum CountIntNonNullValue {
         Twice(super::app::Twice),
     }
