@@ -6,7 +6,9 @@ use core::fmt;
 use derive_more::{IsVariant, TryUnwrap, Unwrap};
 use tokora::diagnostic::Location;
 
-use crate::graphqlx::id::{DefId, IdRange, MemberId, SelectionId, Sym, TyId, TypeExprId, dense};
+use crate::graphqlx::id::{
+  ApplicationId, DefId, IdRange, MemberId, SelectionId, Sym, TyId, TypeExprId, ValueId, dense,
+};
 
 use super::{
   Model,
@@ -165,6 +167,13 @@ impl<'a> Selection<'a> {
       .map(move |row: &SelectionArgumentRow| SelectionArgument { model, row })
   }
 
+  /// The directive applications on it, in order.
+  #[inline]
+  pub fn applications(&self) -> &'a [ApplicationId] {
+    let model: &'a Model = self.model;
+    self.row().applications.of(&model.selection_applications)
+  }
+
   /// The selections in its braces, each with what lies in it skipped.
   #[inline]
   pub fn selections(&self) -> Selections<'a> {
@@ -258,6 +267,19 @@ impl<'a> SelectionArgument<'a> {
   #[inline]
   pub const fn argument(&self) -> Option<MemberId> {
     self.row.argument
+  }
+
+  /// The type of that argument, under the type arguments of the type that the field is selected
+  /// from: `None` where nothing is known of it, which was reported.
+  #[inline]
+  pub const fn ty(&self) -> Option<TyId> {
+    self.row.ty
+  }
+
+  /// Its value, coerced against that type, or `None` where there is no such argument.
+  #[inline]
+  pub const fn value(&self) -> Option<ValueId> {
+    self.row.value
   }
 }
 

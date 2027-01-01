@@ -34,11 +34,11 @@ use std::{
 
 use morandi_lexer::graphqlx::FloatSuffix;
 use morandi_parser::graphqlx::ast::{
-  BinaryOperatorKind, ConstDefinition, ConstDirectives, ConstInputValue, DefinitionName,
-  ExecutableDefinition, FieldDefinition, ImplementInterfaces, InputValueDefinition, Name,
-  OperationDefinition, Path, Selection, SelectionSet, Type, TypeDefinition, TypeExtension,
-  TypePath, TypeSystemDefinition, TypeSystemExtension, UseDefinition, UsePrefix, UseTree,
-  UseTreeKind, WhereClause,
+  Arguments, BinaryOperatorKind, ConstDefinition, ConstDirectives, ConstInputValue, DefinitionName,
+  Directives, ExecutableDefinition, FieldDefinition, FloatValue, ImplementInterfaces, InputValue,
+  InputValueDefinition, IntValue, Name, OperationDefinition, Path, Selection, SelectionSet, Type,
+  TypeDefinition, TypeExtension, TypePath, TypeSystemDefinition, TypeSystemExtension,
+  UseDefinition, UsePrefix, UseTree, UseTreeKind, WhereClause,
 };
 use tokora::{SimpleSpan, diagnostic::Location, span::AsSpan};
 
@@ -310,9 +310,8 @@ impl<'p> Widths<'p> {
     self.value(constant.value().value());
   }
 
-  /// Reads an operation or a fragment: its variables, the type a fragment is on, and the types that
-  /// the inline fragments in its braces are on. No directive and no value there is lowered, so none
-  /// is read.
+  /// Reads an operation or a fragment: its variables, the type a fragment is on, the directives on
+  /// it, and all that stands in its braces.
   pub(crate) fn executable<S: AsRef<[u8]>>(&mut self, definition: &ExecutableDefinition<S>) {
     match definition {
       ExecutableDefinition::Operation(OperationDefinition::Named(operation)) => {
@@ -327,12 +326,14 @@ impl<'p> Widths<'p> {
           }
           self.directives(variable.directives());
         }
+        self.applied(operation.directives());
         self.selections(operation.selection_set().target());
       }
       // A shorthand is not kept.
       ExecutableDefinition::Operation(OperationDefinition::Shorthand(_)) => {}
       ExecutableDefinition::Fragment(fragment) => {
         self.type_path(fragment.type_condition().name());
+        self.applied(fragment.directives());
         self.selections(fragment.selection_set().target());
       }
       // Both enums are `#[non_exhaustive]`: counted, as an unknown definition is.
@@ -340,7 +341,8 @@ impl<'p> Widths<'p> {
     }
   }
 
-  /// Reads what stands in `braces`, at every depth, in written order.
+  /// Reads what stands in `braces`, at every depth, in written order: the types that inline
+  /// fragments are on, the values that arguments are given, and the directives.
   fn selections<S: AsRef<[u8]>>(&mut self, braces: &SelectionSet<S>) {
     let mut open: Vec<&[Selection<S>]> = vec![braces.selections()];
     while let Some(rest) = open.last_mut() {
@@ -351,15 +353,19 @@ impl<'p> Widths<'p> {
       *rest = after;
       match next {
         Selection::Field(field) => {
+          self.arguments(field.arguments());
+          self.applied(field.directives());
           open.extend(field.selection_set().map(|braces| braces.selections()));
         }
         Selection::InlineFragment(inline) => {
           if let Some(condition) = inline.type_condition() {
             self.type_path(condition.name());
           }
+          self.applied(inline.directives());
           open.push(inline.selection_set().selections());
         }
-        Selection::FragmentSpread(_) => {}
+        // A fragment takes no type arguments: what is written there is refused, and not read.
+        Selection::FragmentSpread(spread) => self.applied(spread.directives()),
         // `Selection` is `#[non_exhaustive]`: counted, as an unknown definition is.
         _ => self.unknown = self.unknown.saturating_add(1),
       }
@@ -446,6 +452,75 @@ impl<'p> Widths<'p> {
     }
   }
 
+  /// Notes the primitive that the suffix of `int` writes.
+  fn int<S: AsRef<[u8]>>(&mut self, int: &IntValue<S>) {
+    if let Some(suffix) = int.source().suffix() {
+      self.record(
+        Primitive::Int(IntPrimitive::new(suffix.is_signed(), suffix.width())),
+        *int.as_span(),
+      );
+    }
+  }
+
+  /// Notes the primitive that the suffix of `float` writes.
+  fn float<S: AsRef<[u8]>>(&mut self, float: &FloatValue<S>) {
+    match float.source().suffix() {
+      None => {}
+      Some(FloatSuffix::F32) => self.record(Primitive::F32, *float.as_span()),
+      Some(FloatSuffix::F64) => self.record(Primitive::F64, *float.as_span()),
+      Some(_) => self.unknown = self.unknown.saturating_add(1),
+    }
+  }
+
+  /// Reads the arguments of a field, or of a directive in a document.
+  fn arguments<S: AsRef<[u8]>>(&mut self, arguments: Option<&Arguments<S>>) {
+    for argument in arguments.into_iter().flat_map(|all| all.arguments()) {
+      self.given(argument.value());
+    }
+  }
+
+  /// Reads the directives on an operation, on a fragment, or in the braces of either: the type
+  /// arguments and the values. A directive's own name is never a type's.
+  fn applied<S: AsRef<[u8]>>(&mut self, directives: Option<&Directives<S>>) {
+    for directive in directives.into_iter().flat_map(|all| all.directives()) {
+      if let Some(arguments) = directive.name().type_generics() {
+        for argument in arguments.params() {
+          self.ty(argument);
+        }
+      }
+      self.arguments(directive.arguments());
+    }
+  }
+
+  /// Reads a value in the braces of a document and every value it holds, as [`value`](Self::value)
+  /// reads a constant one. No type and no operator stands in it.
+  fn given<S: AsRef<[u8]>>(&mut self, value: &InputValue<S>) {
+    let mut stack: Vec<&InputValue<S>> = vec![value];
+    while let Some(value) = stack.pop() {
+      match value {
+        InputValue::Int(int) => self.int(int),
+        InputValue::Float(float) => self.float(float),
+        InputValue::Enum(path) => self.path(path.source()),
+        InputValue::List(list) => stack.extend(list.values().iter().rev()),
+        InputValue::Set(set) => stack.extend(set.values().iter().rev()),
+        InputValue::Map(map) => {
+          for entry in map.entries().iter().rev() {
+            stack.push(entry.value());
+            stack.push(entry.key());
+          }
+        }
+        InputValue::Object(object) => {
+          stack.extend(object.fields().iter().rev().map(|field| field.value()));
+        }
+        InputValue::Variable(_)
+        | InputValue::Boolean(_)
+        | InputValue::Char(_)
+        | InputValue::String(_)
+        | InputValue::Null(_) => {}
+      }
+    }
+  }
+
   /// Reads a constant value and every value it holds: an enum value's path may name a type, as a
   /// `TypeRef` argument's does, a suffixed number's suffix writes its primitive width, and a shift
   /// operator writes `u32` for its right operand's position. The type a typed form writes is
@@ -465,23 +540,8 @@ impl<'p> Widths<'p> {
         }
       };
       match value {
-        ConstInputValue::Int(int) => {
-          if let Some(suffix) = int.source().suffix() {
-            self.record(
-              Primitive::Int(IntPrimitive::new(suffix.is_signed(), suffix.width())),
-              *value.as_span(),
-            );
-          }
-        }
-        ConstInputValue::Float(float) => {
-          if let Some(suffix) = float.source().suffix() {
-            match suffix {
-              FloatSuffix::F32 => self.record(Primitive::F32, *value.as_span()),
-              FloatSuffix::F64 => self.record(Primitive::F64, *value.as_span()),
-              _ => self.unknown = self.unknown.saturating_add(1),
-            }
-          }
-        }
+        ConstInputValue::Int(int) => self.int(int),
+        ConstInputValue::Float(float) => self.float(float),
         ConstInputValue::Typed(typed) => {
           self.type_path(typed.ty());
           stack.push(Step::Value(typed.value()));

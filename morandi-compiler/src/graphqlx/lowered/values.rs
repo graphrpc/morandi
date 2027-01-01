@@ -1172,8 +1172,10 @@ impl<'a> Writer<'_, 'a> {
         }
         self.kept_literal(value.literal_row(), literal.text())?;
       }
-      // No input of an analysis that is ok holds either.
-      ValueKind::Type(_) | ValueKind::Unresolved => return Err(Stop::Untold(Why::Form)),
+      // No input of an analysis that is ok holds the first two, and no value of a schema the last.
+      ValueKind::Type(_) | ValueKind::Unresolved | ValueKind::Variable(_) => {
+        return Err(Stop::Untold(Why::Form));
+      }
     }
     Ok(())
   }

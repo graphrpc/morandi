@@ -24,12 +24,15 @@
 //! whole value is written. The budget travels with the trees: lowering spends it on the literals it
 //! reads, and coercion goes on spending it on the values it makes that no literal writes.
 
-use std::{collections::BTreeMap, vec::Vec};
+use std::{
+  collections::{BTreeMap, BTreeSet},
+  vec::Vec,
+};
 
 use tokora::{SimpleSpan, diagnostic::Location};
 
 use super::{
-  id::{ApplicationId, DefId, MemberId, ModuleId, Sym, TypeExprId, dense},
+  id::{ApplicationId, DefId, MemberId, ModuleId, SelectionId, Sym, TyId, TypeExprId, dense},
   model::{BinaryOp, Model, PathRoot, Run, Segments, UnaryOp},
   resolve::{Failed, Resolved, Root},
   rules::{Accepted, Meanings, accepts_application},
@@ -59,6 +62,8 @@ pub(crate) enum RawKind {
   Bytes,
   /// An `i"…"` prefixed id string literal, inside a `const { … }` block.
   Id,
+  /// A variable, in a value that a document gives: its row of the table's variables.
+  Variable(u32),
   /// A path: its row of the table's paths.
   Path(u32),
   List,
@@ -276,6 +281,45 @@ pub(crate) struct RawTree {
   /// The definition whose type parameters are in scope where it is written: `None` for one the
   /// schema's applications write.
   pub(crate) owner: Option<DefId>,
+  /// Whether it stands in the braces of a document, where no type is written before a value and no
+  /// block around it.
+  pub(crate) in_braces: bool,
+}
+
+/// A variable that a document writes in a value.
+#[derive(Clone, Copy)]
+pub(crate) struct RawVariable {
+  /// The operation or the fragment that writes it.
+  pub(crate) def: DefId,
+  /// Its name, without its `$`.
+  pub(crate) name: Sym,
+  /// The variable of that definition that it is: `None` when the definition declares none of the
+  /// name.
+  pub(crate) declared: Option<MemberId>,
+}
+
+/// What a variable has to fit where it is written.
+#[derive(Clone, Copy)]
+pub(crate) struct Wanted {
+  /// The type expected there, with its `!`.
+  pub(crate) ty: TyId,
+  /// Whether the argument or the input field that it is given to has a default, which a request
+  /// without the variable leaves standing.
+  pub(crate) leans: bool,
+  /// Whether it is given to the one field of a OneOf input object, which takes no `null` whatever
+  /// its type says.
+  pub(crate) alone: bool,
+}
+
+/// An argument that a selected field is given.
+#[derive(Clone, Copy)]
+pub(crate) struct RawSelected {
+  /// The field.
+  pub(crate) selection: SelectionId,
+  /// The argument's place among those that the field is given.
+  pub(crate) index: u32,
+  /// Its value.
+  pub(crate) tree: u32,
 }
 
 /// One argument an application writes that its directive declares.
@@ -319,6 +363,15 @@ pub(crate) struct RawValues<'p> {
   pub(crate) heads: Vec<RawHead>,
   /// Every typed object, indexed by [`RawKind::TypedObject`].
   pub(crate) typed_objects: Vec<RawTypedObject>,
+  /// Every variable that a document writes, definition by definition, indexed by
+  /// [`RawKind::Variable`].
+  pub(crate) variables: Vec<RawVariable>,
+  /// Every argument that a document gives a field, in the order of the selections and then as
+  /// written.
+  pub(crate) selected: Vec<RawSelected>,
+  /// The definitions of which something that holds a variable, or may hold one, was refused before
+  /// it was read: which variables an operation or a fragment among them uses is not known.
+  pub(crate) unread: BTreeSet<DefId>,
   /// How many of the heads name nothing.
   pub(crate) nameless: u32,
   /// The first row of the block of heads: every occurrence from it on is a head's or nested in one.
@@ -373,6 +426,9 @@ impl<'p> RawValues<'p> {
       binaries: Vec::new(),
       heads: Vec::new(),
       typed_objects: Vec::new(),
+      variables: Vec::new(),
+      selected: Vec::new(),
+      unread: BTreeSet::new(),
       nameless: 0,
       heads_from: TypeExprId::new(0),
       by_owner: Vec::new(),
@@ -418,6 +474,13 @@ impl<'p> RawValues<'p> {
     row
   }
 
+  /// Appends a variable that a document writes: its row of the variables.
+  pub(crate) fn push_variable(&mut self, variable: RawVariable) -> u32 {
+    let row = dense(self.variables.len());
+    self.variables.push(variable);
+    row
+  }
+
   /// Appends a node of `kind`, written at `span`, with nothing under it yet: its index.
   pub(crate) fn push_node(&mut self, kind: RawKind, span: SimpleSpan) -> u32 {
     let at = dense(self.nodes.len());
@@ -457,8 +520,16 @@ impl<'p> RawValues<'p> {
       module,
       leans,
       owner,
+      in_braces: false,
     });
     tree
+  }
+
+  /// Notes that `tree` stands in the braces of a document.
+  pub(crate) fn set_in_braces(&mut self, tree: u32) {
+    if let Some(tree) = self.trees.get_mut(tree as usize) {
+      tree.in_braces = true;
+    }
   }
 
   /// Appends a value lowering did not read, written at `span` in the source `source` and in the

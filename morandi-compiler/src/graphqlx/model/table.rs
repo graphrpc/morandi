@@ -107,6 +107,9 @@ pub(super) const VALUE_BYTES: u8 = 13;
 pub(super) const VALUE_CHAR: u8 = 14;
 /// `ValueKind::Variant`: `payload` indexes the model's variant table.
 pub(super) const VALUE_VARIANT: u8 = 15;
+/// `ValueKind::Variable`: `payload` is its name's symbol; `member` is the variable that it is, of
+/// the definition `def`, which is `NO_DEF` for a variable that the definition does not declare.
+pub(super) const VALUE_VARIABLE: u8 = 16;
 
 // Every row type below derives `PartialEq` and none derives `Eq`: a `Model` is compared whole,
 // by its derive, and it holds floats.
@@ -257,6 +260,8 @@ pub(super) struct SelectionRow {
   pub(super) after: u32,
   /// A field's arguments, in the model's pool of them.
   pub(super) arguments: Run,
+  /// Its applications, in the model's pool of the applications on selections.
+  pub(super) applications: Run,
   /// The path of a spread, as it is written.
   pub(super) path: Option<PathRow>,
 }
@@ -269,6 +274,11 @@ pub(super) struct SelectionArgumentRow {
   pub(super) location: Location,
   /// The argument of the field that it gives.
   pub(super) argument: Option<MemberId>,
+  /// The type of that argument, under the type arguments of the type that the field is selected
+  /// from.
+  pub(super) ty: Option<TyId>,
+  /// Its value, against that type.
+  pub(super) value: Option<ValueId>,
 }
 
 /// The definition of a definition, one of its extensions, or one of the schema's: what one
@@ -417,6 +427,7 @@ pub(super) struct ValueRow {
   /// `VALUE_STRING`: the text, in the text arena. `VALUE_BYTES`: the bytes, in the byte pool.
   /// `VALUE_LIST` and `VALUE_SET`: the elements, in the value-item pool. `VALUE_MAP`: the entries,
   /// in the map-entry pool. `VALUE_OBJECT`: the entries, in the object-entry pool.
+  /// `VALUE_LITERAL`: the variables in it, in the value-item pool.
   pub(super) run: Run,
   pub(super) location: Location,
   /// Its type: [`UNSET_TY`] until a phase sets it.

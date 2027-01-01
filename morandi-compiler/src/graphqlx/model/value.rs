@@ -3,14 +3,14 @@
 use derive_more::{IsVariant, TryUnwrap, Unwrap};
 use tokora::diagnostic::Location;
 
-use crate::graphqlx::id::{DefId, MemberId, TyId, TypeExprId, ValueId};
+use crate::graphqlx::id::{DefId, MemberId, Sym, TyId, TypeExprId, ValueId};
 
 use super::{
   Model,
   table::{
-    NO_EXPR, VALUE_BOOL, VALUE_BYTES, VALUE_CHAR, VALUE_ENUM, VALUE_FLOAT, VALUE_INT, VALUE_LIST,
-    VALUE_LITERAL, VALUE_MAP, VALUE_NULL, VALUE_OBJECT, VALUE_SET, VALUE_STRING, VALUE_TYPE,
-    VALUE_UNRESOLVED, VALUE_VARIANT, ValueRow,
+    NO_DEF, NO_EXPR, VALUE_BOOL, VALUE_BYTES, VALUE_CHAR, VALUE_ENUM, VALUE_FLOAT, VALUE_INT,
+    VALUE_LIST, VALUE_LITERAL, VALUE_MAP, VALUE_NULL, VALUE_OBJECT, VALUE_SET, VALUE_STRING,
+    VALUE_TYPE, VALUE_UNRESOLVED, VALUE_VARIABLE, VALUE_VARIANT, ValueRow,
   },
   ty::Path,
 };
@@ -124,6 +124,9 @@ pub enum ValueKind<'a> {
   Bytes(&'a [u8]),
   /// A value of an enum.
   Enum(EnumValueRef),
+  /// A variable, `$first`, in a value that an operation or a fragment gives an argument, and
+  /// nowhere else: its type fits the type expected where it stands.
+  Variable(VariableRef),
   /// A `TypeRef` value: the definition it names, never an instantiation, of any kind, named by a
   /// path resolved as a type where the value is written; a generic definition is named bare.
   Type(DefId),
@@ -193,6 +196,28 @@ impl EnumValueRef {
   #[inline]
   pub const fn value(&self) -> MemberId {
     self.value
+  }
+}
+
+/// A variable where it is used: [`ValueKind::Variable`]'s payload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct VariableRef {
+  pub(crate) name: Sym,
+  pub(crate) declared: Option<MemberId>,
+}
+
+impl VariableRef {
+  /// Its name, without its `$`.
+  #[inline]
+  pub const fn name(&self) -> Sym {
+    self.name
+  }
+
+  /// The variable that it is, of the operation or the fragment that writes the value. `None` in a
+  /// fragment that declares none of the name: the operation that spreads the fragment gives it.
+  #[inline]
+  pub const fn declared(&self) -> Option<MemberId> {
+    self.declared
   }
 }
 
@@ -482,12 +507,14 @@ pub enum BinaryOp {
   BitOr,
 }
 
-/// A value kept as written: its syntactic kind, its text and where it is written.
+/// A value kept as written: its syntactic kind, its text, where it is written, and the variables in
+/// it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Literal<'a> {
   kind: LiteralKind,
   text: &'a str,
   location: Location,
+  variables: &'a [ValueId],
 }
 
 impl<'a> Literal<'a> {
@@ -507,6 +534,15 @@ impl<'a> Literal<'a> {
   #[inline]
   pub const fn location(&self) -> Location {
     self.location
+  }
+
+  /// The variables that are written in it, in written order: each a [`ValueKind::Variable`] of its
+  /// own, whose [`location`](Value::location) is its place in the text. Only what a document gives
+  /// has any. No type is expected where one stands in such a literal, so a variable there has the
+  /// unresolved type.
+  #[inline]
+  pub const fn variables(&self) -> &'a [ValueId] {
+    self.variables
   }
 }
 
@@ -575,6 +611,10 @@ impl<'a> Value<'a> {
         def: row.def,
         value: row.member,
       }),
+      VALUE_VARIABLE => ValueKind::Variable(VariableRef {
+        name: Sym::new(row.payload),
+        declared: (row.def != NO_DEF).then_some(row.member),
+      }),
       VALUE_TYPE => ValueKind::Type(row.def),
       VALUE_LIST => ValueKind::List(row.run.of(&model.value_items)),
       VALUE_SET => ValueKind::Set(row.run.of(&model.value_items)),
@@ -586,6 +626,7 @@ impl<'a> Value<'a> {
           kind: literal.kind,
           text: literal.text.text(&model.text),
           location: row.location,
+          variables: row.run.of(&model.value_items),
         })
       }
       VALUE_VARIANT => model

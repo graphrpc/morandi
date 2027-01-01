@@ -542,6 +542,10 @@ impl Limits {
   /// type whose answer cannot be known, where the type is written first or at its definition's
   /// name, each type not answered from there on having none.
   ///
+  /// Where a document gives a variable, each list that its type is, held against one that the type
+  /// expected there is, is a step, and so is each type argument of what is under them. One of the
+  /// very type that is expected takes none.
+  ///
   /// Nothing else takes a step, and [`max_source_bytes`](Self::max_source_bytes) bounds the rest of
   /// the work on what is written: a hexadecimal, octal or binary integer converts in one pass, and
   /// a decimal literal read as a float takes time linear in its length, the parser reading at most
@@ -721,8 +725,9 @@ impl Limits {
   /// holds; each object, interface and member of a union that says whether two types share a value;
   /// each definition that a help could name, and once for a module that names it, each name on its
   /// path; each type, and each argument or element of one, that is read under another's type
-  /// arguments; and once for a type that is judged or built, each of its arguments, those among
-  /// them that a default fills and that no text writes.
+  /// arguments; once for a type that is judged or built, each of its arguments, those among them
+  /// that a default fills and that no text writes; and for each operation, each variable and each
+  /// spread in it and in the fragments that it reaches.
   ///
   /// So they pay for all that the documents and the types can multiply. What they do not pay for is
   /// looked at once: where a fragment is on a union that is both of what is given and of what is

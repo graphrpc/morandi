@@ -17,7 +17,8 @@
 //!       alias's aliased type, or the type a fragment is on;
 //!    3. its applications, every contribution's in order;
 //!    4. its direct members, in id order;
-//!    5. what it selects, in written order: an inline fragment's type condition;
+//!    5. what it selects, in written order: an inline fragment's type condition, or the value of
+//!       each argument that a field is given; then the selection's applications;
 //!    6. its own default;
 //! 2. each member: its type; its default; its applications; then, for a field, each argument the
 //!    same way;
@@ -27,8 +28,8 @@
 //!    subscription; then its applications.
 //!
 //! A type occurrence is followed by its arguments, or by its element. A list or a set is followed
-//! by its elements, a map by each key and then its value, an object by each entry's value, and an
-//! interface's or a union's value by the value it holds.
+//! by its elements, a map by each key and then its value, an object by each entry's value, an
+//! interface's or a union's value by the value it holds, and a literal by the variables in it.
 //!
 //! A type a value writes is reached with the value, before what the value holds, and numbered
 //! apart: those occurrences come after every other, in the order of the values.
@@ -51,8 +52,8 @@ use super::{
   selection::SelectionKind,
   table::{
     ApplicationRow, ContributionRow, DefRow, ExecutableRow, KIND_LIST, KIND_NAMED, KIND_UNRESOLVED,
-    MemberRow, ModuleRow, NO_EXPR, PackageRow, Run, UNSET_MODULE, UNSET_TY, VALUE_LIST, VALUE_MAP,
-    VALUE_OBJECT, VALUE_SET, VALUE_VARIANT, ValueRow,
+    MemberRow, ModuleRow, NO_EXPR, PackageRow, Run, UNSET_MODULE, UNSET_TY, VALUE_LIST,
+    VALUE_LITERAL, VALUE_MAP, VALUE_OBJECT, VALUE_SET, VALUE_VARIANT, ValueRow,
   },
   value::VariantValue,
 };
@@ -612,6 +613,14 @@ fn walk(model: &Model) {
       if let SelectionKind::Inline(Some(condition)) = selection.kind {
         cursor.type_expr(model, condition);
       }
+      for argument in selection.arguments.of(&model.selection_arguments) {
+        if let Some(value) = argument.value {
+          cursor.value(model, value);
+        }
+      }
+      for application in selection.applications.of(&model.selection_applications) {
+        cursor.application(model, *application);
+      }
     }
     if let Some(default) = def.default {
       cursor.value(model, default);
@@ -773,7 +782,7 @@ impl Cursor {
         self.typed = Self::occurrences(model, typed, self.typed);
       }
       match row.shape {
-        VALUE_LIST | VALUE_SET => {
+        VALUE_LIST | VALUE_SET | VALUE_LITERAL => {
           stack.extend(row.run.of(&model.value_items).iter().rev().copied());
         }
         VALUE_MAP => {

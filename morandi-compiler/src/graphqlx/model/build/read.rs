@@ -194,6 +194,30 @@ impl ModelBuilder {
       .map(|written: &SelectionArgumentRow| (written.name, written.location))
   }
 
+  /// The argument that the one at `index` of those that the selection `id` writes gives, with the
+  /// type that it has there, and where its name is written: `None` where one of the two is not
+  /// known.
+  pub(crate) fn selection_argument_type(
+    &self,
+    id: SelectionId,
+    index: u32,
+  ) -> Option<(MemberId, TyId, Location)> {
+    let row: &SelectionRow = self.model.selections.get(id.get() as usize)?;
+    let written: &SelectionArgumentRow = row
+      .arguments
+      .of(&self.model.selection_arguments)
+      .get(index as usize)?;
+    Some((written.argument?, written.ty?, written.location))
+  }
+
+  /// The applications on the selection `id`, in order.
+  pub(crate) fn selection_applications(&self, id: SelectionId) -> &[ApplicationId] {
+    match self.model.selections.get(id.get() as usize) {
+      Some(row) => row.applications.of(&self.model.selection_applications),
+      None => &[],
+    }
+  }
+
   /// How many definitions the model holds.
   pub(crate) fn def_count(&self) -> u32 {
     dense(self.model.defs.len())
