@@ -12,9 +12,13 @@
 //! It reads the directory `schema` and writes `shop.rs` and `shop.graphql` to `OUT_DIR`. The first holds
 //! the types of the schema, a struct for the arguments of each field that has some, and for each object
 //! `Product` with such a field the trait `ProductResolver`, whose methods are those fields. The second is
-//! the schema that a server is given. `answers::<Shop>()` gives the answers of every object, for a `Shop`
-//! that implements all of the traits; more by hand can be chained to them. A field that no method
-//! answers, a method with another type and a wrong argument are errors of the compiler.
+//! the schema that a server is given.
+//!
+//! `graphql(shop)` gives the program, for a `Shop` that implements all of the traits. It is made of
+//! `SDL`, the text of the second file, and `answers::<Shop>()`, the answers of every object, to which
+//! more by hand can be chained. A field that no method answers, a method with another type and a wrong
+//! argument are errors of the compiler. Whoever includes the file depends on `morandi-resolver` alone,
+//! with its feature `graphql`, and on `morandi-reactor` too where [`Build::with_upload`] names a file.
 //!
 //! # Who answers a field
 //!
@@ -27,6 +31,28 @@
 //! 2. **Which form has a method that is there?** The nearest mark: own field, own type, the
 //!    interface's field, the interface, the schema; without any, `@async` (or a plain blocking
 //!    function under [`Calls::Blocking`]).
+//!
+//! An object that the served schema does not reach has no methods, and its struct keeps every field.
+//! A word that a form of the calls forbids is refused on every field, of an object or an interface, also
+//! where it decides nothing: where nothing reaches it, or another word is nearer. On a type and on the
+//! schema it is refused where it decides.
+//!
+//! A field of the subscription's root opens a source, one event after another. Its method gives a
+//! `Source` of them, by a future or under `@sync` at once; under `@blocking`, or in a program of
+//! [`Calls::Blocking`], it gives an iterator in a box, and may block, and so may each step of that.
+//!
+//! A step that blocks has to come back from time to time. Nobody can end it from outside: until it
+//! returns it has its thread, also when its client has gone, and a server that stops waits for it. So it
+//! waits with a limit, and ends the source there, or gives an event, or an error:
+//!
+//! ```rust,ignore
+//! let events = std::iter::from_fn(move || match changes.recv_timeout(Duration::from_secs(30)) {
+//!   Ok(change) => Some(Ok(change)),
+//!   // Nothing for so long: the source ends, and a client that still wants it subscribes again.
+//!   Err(_) => None,
+//! });
+//! Ok(Box::new(events))
+//! ```
 //!
 //! `@async` answers a whole level by a future; `@sync` answers for each object by a plain
 //! function; `@blocking` answers a whole level by a plain function that may block its thread. A
@@ -52,28 +78,37 @@
 //! })?;
 //! ```
 //!
+//! Where a scalar stands for a file, [`Resolvers::with_upload`] says so.
+//!
 //! # What it refuses in this release
 //!
-//! A field of a subscription's root, a type with type parameters, a member of a union that is no object,
+//! A type with type parameters, a member of a union that is no object, a field that can give the root of
+//! the subscriptions, a file as an answer, and another Rust type for a file than its handle;
 //! an object whose item another tree or crate holds, and any field, input member, or argument whose type
 //! falls outside the built-in GraphQL scalars (`Boolean`, `Int`, `Float`, `String`, `ID`), the schema's
 //! own types, and `@extern` scalars (such as wide integers, `f32`, `char`, `bytes`, sets, and maps).
 
 use std::{
   collections::{BTreeMap, BTreeSet},
+  io, iter,
   path::{Path, PathBuf},
 };
 
 use morandi_compiler::graphqlx::{
-  Analysis, ApplicationId, Def, DefId, DefKind, Diagnostic, Layout, Limits, Lowering, MemberId,
-  Model, Options, Resolution, Root, RootOperation, Stands, Tier, TyKind,
+  Analysis, ApplicationId, Def, DefId, DefKind, Diagnostic, Layout, Limits, Lowering, Member,
+  MemberId, Model, Namespace, Options, Resolution, Root, RootOperation, Stands, Tier, TyKind,
+  TypeExprId, ValueKind,
 };
-use tokora::diagnostic::Location;
+use syn::parse_quote;
+use tokora::diagnostic::{Diagnose as _, Location, Severity};
 
 use crate::{
   Base, BaseForm, CodegenOptions, DiagnosticKind, Downstream, Generator, Items, Plan, Plugin,
   PluginCx, Run,
   build::{self, Directory, Failed, Schema},
+  facts::canonical,
+  options::is_name,
+  types::{position_repr, routed_by},
 };
 
 mod write;
@@ -166,6 +201,59 @@ struct Decided {
   by: Option<(Location, String)>,
 }
 
+/// The word `mark` on the field at `place` itself.
+fn own(mark: Mark, place: String) -> Decided {
+  Decided {
+    way: mark.way,
+    by: Some((mark.at, place)),
+  }
+}
+
+/// What the type of `member` names, in however many lists.
+fn named_by(model: &Model, member: Member<'_>) -> Option<DefId> {
+  let mut ty = model.type_expr(member.ty()?).ty();
+  loop {
+    match model.ty(ty).kind() {
+      TyKind::List(item) => ty = item,
+      TyKind::Named(named) => return Some(named.def()),
+      _ => return None,
+    }
+  }
+}
+
+/// The definitions that can give the object `root`: itself, its interfaces, and the unions of any of
+/// those.
+fn giving(model: &Model, root: DefId) -> BTreeSet<DefId> {
+  let defs_of = |types: &[TypeExprId]| -> Vec<DefId> {
+    let kinds = types
+      .iter()
+      .map(|&at| model.ty(model.type_expr(at).ty()).kind());
+    let defs = kinds.filter_map(|kind| match kind {
+      TyKind::Named(named) => Some(named.def()),
+      _ => None,
+    });
+    defs.collect()
+  };
+  let mut unions: BTreeMap<DefId, Vec<DefId>> = BTreeMap::new();
+  for union in model.defs() {
+    for member in defs_of(model.def(union).union_members()) {
+      unions.entry(member).or_default().push(union);
+    }
+  }
+  let (mut found, mut left) = (BTreeSet::new(), vec![root]);
+  while let Some(def) = left.pop() {
+    if found.insert(def) {
+      left.extend(defs_of(model.def(def).implements()));
+      left.extend(unions.remove(&def).unwrap_or_default());
+    }
+  }
+  found
+}
+
+/// The directive of the analysis that gives a scalar its Rust type, by a path that no directive of a
+/// schema's own hides.
+const EXTERN: &str = "^::core::extern";
+
 /// What answers each field of one schema, and the plugin that writes the traits.
 #[derive(Debug)]
 pub struct Resolvers {
@@ -174,12 +262,25 @@ pub struct Resolvers {
   /// Location of `@local` on `schema` / `extend schema`, if written.
   schema_local: Option<Location>,
   roots: BTreeSet<DefId>,
+  /// The root of the subscriptions.
   events: Option<DefId>,
-  /// The fields that a method answers, and their resolved form.
+  /// What a field's type can name to give that root.
+  gives_events: BTreeSet<DefId>,
+  /// The fields that a method answers, and their resolved form. The served schema has the object of
+  /// each: no trait is written for another, whose struct keeps its fields then.
   ways: BTreeMap<MemberId, Decided>,
+  /// The word on each field that has one, of an object and of an interface. Each is judged, whether it
+  /// decides anything or not.
+  marks: Vec<Decided>,
   /// The definitions that the served schema has.
   reached: BTreeSet<DefId>,
+  /// The scalars that stand for a file.
+  uploads: BTreeSet<DefId>,
+  /// The names given for such that the schema has no scalar of, each told once.
+  unknown_uploads: BTreeSet<String>,
   sdl: String,
+  /// How deep the brackets of `sdl` nest.
+  depth: usize,
   reports: Vec<Diagnostic>,
 }
 
@@ -198,9 +299,14 @@ impl Resolvers {
       schema_local: None,
       roots: BTreeSet::new(),
       events: None,
+      gives_events: BTreeSet::new(),
       ways: BTreeMap::new(),
+      marks: Vec::new(),
       reached: BTreeSet::new(),
+      uploads: BTreeSet::new(),
+      unknown_uploads: BTreeSet::new(),
       sdl: String::new(),
+      depth: 0,
       reports: Vec::new(),
     };
     for operation in [
@@ -221,6 +327,9 @@ impl Resolvers {
         all.events = root;
       }
     }
+    all.gives_events = all
+      .events
+      .map_or_else(BTreeSet::new, |root| giving(model, root));
     all.lower(analysis);
     let found_words = match schema.downstream_source(analysis, words) {
       Some(source) => {
@@ -265,7 +374,6 @@ impl Resolvers {
       }
     };
     all.read_all(model, found_words);
-    all.warn_unserved_interface_getters(model);
     all
   }
 
@@ -314,66 +422,128 @@ impl Resolvers {
     plan
   }
 
-  /// Warns with `morandi::codegen::getter-left-out` when an unserved object removes an interface's
-  /// getter from served implementors via a resolver mark or a field with arguments.
-  fn warn_unserved_interface_getters(&mut self, model: &Model) {
-    let mut served_left_out = BTreeSet::new();
-    for &field in self.ways.keys() {
-      let member = model.member(field);
-      let owner = member.owner();
-      if !self.reached.contains(&owner) {
-        continue;
+  /// The same, where the scalar `name` of `analysis`, which [`new`](Self::new) read, is a file that a
+  /// client sends, a `morandi_reactor::UploadHandle`. The schema says that type itself, by
+  /// `@extern(lang: "rust", type: "::morandi_reactor::UploadHandle")` on the scalar. What this adds is the
+  /// scalar's name for the check at the start of a program, where a handle is an `Upload` otherwise.
+  /// It has no other type: one whose `@extern` gives another is refused, and so is a `@repr` for it, or at
+  /// a place of it.
+  ///
+  /// `name` is a path from the root package's own module, as `File` or `geo::File`, or the canonical
+  /// name of a scalar of any package, as `^::geo::File`. It is the name of a declaration: one that a
+  /// `use` brings into the module is not followed. A scalar that is not there is refused when the plugin
+  /// runs.
+  #[must_use]
+  pub fn with_upload(mut self, analysis: &Analysis, name: &str) -> Self {
+    let model = analysis.model();
+    let path = if name.starts_with("^::") {
+      name.to_owned()
+    } else {
+      let root = model.package(model.root_package()).name();
+      format!("^::{root}::{}", name.strip_prefix("~::").unwrap_or(name))
+    };
+    let scalar = model
+      .lookup(Namespace::Type, &path)
+      .and_then(|def| routed_by(model, def).ok())
+      .filter(|&def| model.def(def).kind() == DefKind::Scalar);
+    match scalar {
+      Some(scalar) => {
+        if self.uploads.insert(scalar) {
+          self.refuse_other_extern(model, scalar, name);
+          self.refuse_other_types(model, scalar);
+        }
       }
-      for &at in model.def(owner).implements() {
-        let TyKind::Named(named) = model.ty(model.type_expr(at).ty()).kind() else {
-          continue;
-        };
-        for shown in fields(model.def(named.def())) {
-          if model.member(shown).name() == member.name() {
-            served_left_out.insert(shown);
-          }
+      None => {
+        if self.unknown_uploads.insert(path) {
+          self.reports.push(report(
+            DiagnosticKind::ResolveMisuse,
+            crate::tree::package_source(model, model.root_package()),
+            &format!("`with_upload({name:?})` names no scalar of the schema"),
+            "name a scalar where the schema declares it, as `File`, `geo::File` or `^::geo::File`: a \
+             name from a `use` is not followed",
+          ));
         }
       }
     }
+    self
+  }
 
-    let mut warned = BTreeSet::new();
-    for &field in self.ways.keys() {
-      let member = model.member(field);
-      let owner = member.owner();
-      if self.reached.contains(&owner) {
+  /// Refuses the scalar `scalar`, which is called `name`, where its own `@extern` gives it another type
+  /// than the handle. One without any is refused wherever it is read.
+  fn refuse_other_extern(&mut self, model: &Model, scalar: DefId, name: &str) {
+    let def = model.def(scalar);
+    let Some(own) = def.externs().find(|one| one.lang() == "rust") else {
+      return;
+    };
+    let handle: syn::Type = parse_quote!(::morandi_reactor::UploadHandle);
+    if syn::parse_str(own.r#type()).is_ok_and(|ty| canonical(&ty) == canonical(&handle)) {
+      return;
+    }
+    let at = own
+      .application()
+      .map_or(def.location(), |at| model.application(at).location());
+    self.reports.push(report(
+      DiagnosticKind::ResolveMisuse,
+      at,
+      &no_file(name),
+      "give the scalar the type `::morandi_reactor::UploadHandle`, or name another",
+    ));
+  }
+
+  /// Refuses each `@repr` that has the file `scalar` read into another type than the handle.
+  fn refuse_other_types(&mut self, model: &Model, scalar: DefId) {
+    let mut refuse = |at: Location, what: &str| {
+      self.reports.push(report(
+        DiagnosticKind::Unsupported,
+        at,
+        &format!(
+          "{what} stands for a file, and a file is read as the handle of one, a \
+           `morandi_reactor::UploadHandle`"
+        ),
+        "remove the `@repr`, or take a scalar of its own for the other type",
+      ));
+    };
+    for &at in model.schema().applications() {
+      let one = model.application(at);
+      if one.directive() != Resolution::Resolved(model.builtins().repr()) {
         continue;
       }
-      for &at in model.def(owner).implements() {
-        let TyKind::Named(named) = model.ty(model.type_expr(at).ty()).kind() else {
-          continue;
-        };
-        let iface_id = named.def();
-        if !self.reached.contains(&iface_id) {
-          continue;
+      let (mut is_rust, mut target) = (false, None);
+      for argument in one.arguments() {
+        match (
+          model.member(argument.argument()).name(),
+          model.value(argument.value()).kind(),
+        ) {
+          ("lang", ValueKind::String(lang)) => is_rust = lang == "rust",
+          ("for", ValueKind::Type(def)) => target = routed_by(model, def).ok(),
+          _ => {}
         }
-        let iface = model.def(iface_id);
-        for shown in fields(iface) {
-          let shown_member = model.member(shown);
-          if shown_member.name() == member.name()
-            && !served_left_out.contains(&shown)
-            && warned.insert(shown)
-          {
-            let kind = DiagnosticKind::GetterLeftOut;
-            self.reports.push(
-              Diagnostic::builder(kind.code(), shown_member.location())
-                .severity(kind.severity())
-                .message(format!(
-                  "the trait `{}` has no getter for `{}.{}`: the unserved object `{}` leaves it out",
-                  iface.name(),
-                  iface.name(),
-                  shown_member.name(),
-                  model.def(owner).name()
-                ))
-                .label(member.location(), "the object's field")
-                .help("read the field through the object, or remove the resolver mark from the unserved object")
-                .build(),
-            );
+      }
+      if let Some(def) = target.filter(|&def| is_rust && def == scalar) {
+        refuse(one.location(), &format!("`{}`", model.def(def).name()));
+      }
+    }
+    for id in model.defs() {
+      let def = model.def(id);
+      for field in fields(def).chain(input_fields(def)) {
+        let field = model.member(field);
+        let arguments = field.arguments().into_iter().map(|at| model.member(at));
+        for member in iter::once(field).chain(arguments) {
+          let Some((_, at)) = position_repr(model, member) else {
+            continue;
+          };
+          if named_by(model, member) != Some(scalar) {
+            continue;
           }
+          let argument = member.parent().map(|_| format!("({}:)", member.name()));
+          let what = format!(
+            "`{}` of `{}.{}{}`",
+            model.def(scalar).name(),
+            def.name(),
+            field.name(),
+            argument.unwrap_or_default()
+          );
+          refuse(at, &what);
         }
       }
     }
@@ -383,7 +553,14 @@ impl Resolvers {
   fn lower(&mut self, analysis: &Analysis) {
     let lowered = match Lowering::new().lower(analysis) {
       Ok(lowered) => lowered,
-      Err(refused) => return self.reports.extend(refused.iter().cloned()),
+      Err(refused) => {
+        // It tells nothing of an analysis with errors, which are told already, but for those that the
+        // options waive.
+        if refused.is_empty() {
+          self.refuse_waived(analysis);
+        }
+        return self.reports.extend(refused.iter().cloned());
+      }
     };
     self.reports.extend(lowered.warnings().iter().cloned());
     if let Err(refused) = lowered.schema() {
@@ -397,6 +574,28 @@ impl Resolvers {
       })
       .collect();
     self.sdl = lowered.sdl().to_owned();
+    self.depth = lowered.nesting_depth();
+  }
+
+  /// Refuses each code that `analysis` reports as an error, once. This run comes to be only where the
+  /// options waive all of them, and there is no schema to serve then.
+  fn refuse_waived(&mut self, analysis: &Analysis) {
+    let mut told = Vec::new();
+    for one in analysis.diagnostics().iter() {
+      if one.severity() != Severity::Error || told.contains(&one.code()) {
+        continue;
+      }
+      told.push(one.code());
+      self.reports.push(report(
+        DiagnosticKind::ResolveMisuse,
+        one.primary(),
+        &format!(
+          "`{}` is waived, and a schema with that error is none that a server can be given",
+          one.code()
+        ),
+        "mend the schema, and take the code out of `CodegenOptions::with_waived`",
+      ));
+    }
   }
 
   /// Reads marks across `applications` at `place`, reporting a second mark at the same place.
@@ -507,25 +706,29 @@ impl Resolvers {
       }
     }
 
+    self.marks = field_marks
+      .iter()
+      .map(|(&field, &mark)| {
+        let field = model.member(field);
+        let owner = model.def(field.owner());
+        own(mark, format!("`{}.{}`", owner.name(), field.name()))
+      })
+      .collect();
+
     for id in model.defs() {
       let def = model.def(id);
-      if def.kind() != DefKind::Object {
+      if def.kind() != DefKind::Object || !self.reached.contains(&id) {
         continue;
       }
       let is_root = self.roots.contains(&id);
-      let is_reached = self.reached.contains(&id);
-      // Interface marks apply only to objects that the served schema reaches; unreached objects
-      // keep their struct fields as if no interface mark were written.
       let mut ifaces: Vec<DefId> = Vec::new();
-      if is_reached {
-        for &at in def.implements() {
-          let TyKind::Named(named) = model.ty(model.type_expr(at).ty()).kind() else {
-            continue;
-          };
-          let iface_id = named.def();
-          if model.def(iface_id).kind() == DefKind::Interface && !ifaces.contains(&iface_id) {
-            ifaces.push(iface_id);
-          }
+      for &at in def.implements() {
+        let TyKind::Named(named) = model.ty(model.type_expr(at).ty()).kind() else {
+          continue;
+        };
+        let iface_id = named.def();
+        if model.def(iface_id).kind() == DefKind::Interface && !ifaces.contains(&iface_id) {
+          ifaces.push(iface_id);
         }
       }
 
@@ -566,10 +769,7 @@ impl Resolvers {
 
         // Question 2: which form does the method take, and which written word decided it?
         let decided = if let Some(mark) = own_field {
-          Decided {
-            way: mark.way,
-            by: Some((mark.at, format!("`{}.{}`", def.name(), field.name()))),
-          }
+          own(mark, format!("`{}.{}`", def.name(), field.name()))
         } else if let Some(mark) = own_type {
           Decided {
             way: mark.way,
@@ -659,6 +859,13 @@ impl Resolvers {
     self.reports.push(builder.build());
   }
 
+  /// Whether `field` can give the root of the subscriptions: by itself, in a list, or as an object of an
+  /// interface or a union. The fields of that are sources of events, which no field gives a value of, so
+  /// a table of such a schema is refused as a program begins.
+  fn gives_events(&self, model: &Model, field: Member<'_>) -> bool {
+    named_by(model, field).is_some_and(|def| self.gives_events.contains(&def))
+  }
+
   /// Whether the served schema has `def`, and this run can write its half of the table.
   fn is_served(&self, cx: &mut PluginCx<'_, '_>, def: Def<'_>) -> bool {
     let is_read = matches!(
@@ -713,6 +920,20 @@ fn fields(def: Def<'_>) -> impl Iterator<Item = MemberId> {
   def.fields().into_iter()
 }
 
+/// The fields of the input object `def`, which no plan leaves out.
+#[allow(
+  clippy::disallowed_methods,
+  reason = "a `@repr` is judged wherever it is written"
+)]
+fn input_fields(def: Def<'_>) -> impl Iterator<Item = MemberId> {
+  def.input_fields().into_iter()
+}
+
+/// What is said of `with_upload(name)` where the scalar is none for a file.
+fn no_file(name: &str) -> String {
+  format!("`with_upload({name:?})` names no scalar that can stand for a file")
+}
+
 fn report(kind: DiagnosticKind, at: Location, message: &str, help: &str) -> Diagnostic {
   Diagnostic::builder(kind.code(), at)
     .severity(kind.severity())
@@ -751,18 +972,16 @@ impl Plugin for Resolvers {
     let calls = self.effective_calls();
     let model = cx.model();
     let mut reported: Vec<Location> = Vec::new();
-    for (&field_id, decided) in &self.ways {
-      let owner = model.member(field_id).owner();
-      let def = model.def(owner);
-      let is_written = def.kind() == DefKind::Object
-        && self.reached.contains(&owner)
-        && self.events != Some(owner)
-        && def.type_params().next().is_none()
+    // A word on a field is judged wherever it stands. Any other is judged where it decides, and so where
+    // a method is written.
+    let deciding = self.ways.iter().filter(|&(&field, _)| {
+      let owner = model.member(field).owner();
+      model.def(owner).type_params().next().is_none()
         && !cx.place(owner).is_elsewhere()
-        && cx.item(owner).is_some();
-      if !is_written {
-        continue;
-      }
+        && cx.item(owner).is_some()
+    });
+    let deciding: Vec<_> = deciding.map(|(_, decided)| decided).collect();
+    for decided in self.marks.iter().chain(deciding) {
       let Some((at, place)) = &decided.by else {
         continue;
       };
@@ -812,8 +1031,19 @@ pub fn graphql(dir: impl Into<PathBuf>) -> Build {
   Build {
     dir: dir.into(),
     calls: None,
-    options: CodegenOptions::new().with_base_form(BaseForm::File),
+    options: ours(CodegenOptions::new()),
+    uploads: Vec::new(),
   }
+}
+
+/// `options` for a file that names `morandi-resolver` alone: whoever includes it depends on none of what
+/// its types are made of.
+fn ours(options: CodegenOptions) -> CodegenOptions {
+  options
+    .with_base_form(BaseForm::File)
+    .with_vitrina(parse_quote!(::morandi_resolver::__private::vitrina))
+    .with_packvec(parse_quote!(::morandi_resolver::__private::packvec))
+    .with_text_params(Some(parse_quote!(::morandi_resolver::IntoText)))
 }
 
 /// What [`Build::write`] and [`Build::write_into`] wrote.
@@ -837,6 +1067,69 @@ impl Files {
   }
 }
 
+/// Whether `name` is a path of a schema from its root module: names apart by `::`, after `~::`, `^::` or
+/// nothing.
+fn is_path(name: &str) -> bool {
+  let names = name
+    .strip_prefix("~::")
+    .or_else(|| name.strip_prefix("^::"));
+  names.unwrap_or(name).split("::").all(is_name)
+}
+
+/// The path of the source that gives the scalar of the upload at `at` its type. No file of a directory is
+/// called so: one whose name begins with a dot is not read.
+fn upload_source(at: usize) -> String {
+  format!(".with_upload.{at}.graphql")
+}
+
+/// What the sources of the uploads came to in one analysis, each at its upload's place.
+struct Uploads {
+  /// The scalar that each gave its type.
+  scalars: Vec<Option<DefId>>,
+  /// Whether the analysis reports an error in it.
+  are_refused: Vec<bool>,
+}
+
+impl Uploads {
+  /// Reads the first `count` of them.
+  fn of(analysis: &Analysis, count: usize) -> Self {
+    let (model, sources) = (analysis.model(), analysis.sources());
+    let paths: BTreeMap<String, usize> = (0..count).map(|at| (upload_source(at), at)).collect();
+    let ours = model.package(model.root_package()).sources().into_iter();
+    let ours = ours.filter_map(|source| {
+      let at = paths.get(sources.source(source).path())?;
+      Some((source.get(), *at))
+    });
+    let ours: BTreeMap<u32, usize> = ours.collect();
+
+    let mut all = Self {
+      scalars: vec![None; count],
+      are_refused: vec![false; count],
+    };
+    for def in model.defs() {
+      for written in model.def(def).externs().filter_map(|one| one.application()) {
+        let source = model.application(written).location().source();
+        if let Some(&at) = ours.get(&source) {
+          all.scalars[at] = Some(def);
+        }
+      }
+    }
+    for one in analysis.diagnostics().iter() {
+      if one.severity() == Severity::Error
+        && let Some(&at) = ours.get(&one.primary().source())
+      {
+        all.are_refused[at] = true;
+      }
+    }
+    all
+  }
+
+  /// Whether the upload at `at` is the scalar of an earlier one, by another name.
+  fn is_again(&self, at: usize) -> bool {
+    self.scalars[at].is_some() && self.scalars[..at].contains(&self.scalars[at])
+  }
+}
+
 /// What [`graphql`] reads, and how it writes.
 #[derive(Clone, Debug)]
 #[must_use = "nothing is written until `write` is called"]
@@ -844,6 +1137,8 @@ pub struct Build {
   dir: PathBuf,
   calls: Option<Calls>,
   options: CodegenOptions,
+  /// The scalars that stand for a file.
+  uploads: Vec<String>,
 }
 
 impl Build {
@@ -853,10 +1148,25 @@ impl Build {
     self
   }
 
-  /// The same, whose types are written as `options` say. The form of the base stays
-  /// [`BaseForm::File`].
+  /// The same, whose types are written as `options` say, but for these: the form of the base is
+  /// [`BaseForm::File`], the types reach vitrina and packvec through `morandi-resolver`, and `new`,
+  /// `set_x` and `with_x` take any text for a text.
   pub fn with_options(mut self, options: CodegenOptions) -> Self {
-    self.options = options.with_base_form(BaseForm::File);
+    self.options = ours(options);
+    self
+  }
+
+  /// The same, where the schema's scalar `name` is a file that a client sends, a
+  /// `morandi_reactor::UploadHandle`. The scalar needs no `@extern`, and has none of its own for Rust. An
+  /// `@extern` with that type is not the same: a program knows a handle as the scalar `Upload`, and this
+  /// says the name that the schema has for it. `name` is a path as the schema's root module writes it,
+  /// `File` or `geo::File`.
+  /// It has no other type: a `@repr` for it, or at a place of it, is refused.
+  pub fn with_upload(mut self, name: impl Into<String>) -> Self {
+    let name = name.into();
+    if !self.uploads.contains(&name) {
+      self.uploads.push(name);
+    }
     self
   }
 
@@ -882,26 +1192,104 @@ impl Build {
   }
 
   fn read(&self) -> Result<Directory, Failed> {
+    let wrong = self.uploads.iter().filter(|name| !is_path(name));
+    let wrong: Vec<String> = wrong
+      .map(|name| {
+        format!(
+          "error[{}]: `with_upload({name:?})` is given no path of a scalar\n  = help: name it as the \
+           schema does, as `File` or `geo::File`\n",
+          DiagnosticKind::ResolveMisuse.code()
+        )
+      })
+      .collect();
+    if !wrong.is_empty() {
+      return Err(Failed::new(wrong.join("\n")));
+    }
     // `morandi_resolver::schema!` knows the package, and so its module, by this name.
     Directory::read("schema", &self.dir, Layout::Flat, Tier::Std)
       .map_err(|error| Failed::io(format!("error: {error}"), error))
   }
 
-  fn write_all(&self, directory: &Directory, out: &Path, name: &str) -> Result<Files, Failed> {
+  /// Builds `directory`, which has a source for each of `uploads`: what is to be written, and the schema
+  /// that a server is given. Of an upload that is an earlier one by another name it gives the place, and
+  /// nothing is generated then.
+  fn build(
+    &self,
+    directory: &Directory,
+    out: &Path,
+    file: &str,
+    uploads: &[&str],
+  ) -> Result<(build::Built, String, Vec<usize>), Failed> {
     let (generator, root) = (Base::new(self.options.clone()), directory.package());
     let words = [&words(&self.options)];
     let schema = Schema::new(&generator, &root, &[]).with_downstreams(&words);
-    let mut sdl = String::new();
-    let file = format!("{name}.rs");
-    build::write_runs_into(out, &schema, &Limits::new(), &Options::new(), |runs| {
-      let mut resolvers = Resolvers::new(&schema, runs.analysis(), words[0]);
-      if let Some(calls) = self.calls {
-        resolvers = resolvers.with_calls(calls);
-      }
-      let run = Run::new(&generator).with_plan(resolvers.plan(runs.analysis()));
-      runs.run(&file, run.with_plugins(&[&resolvers]));
-      sdl = resolvers.sdl;
+    let (limits, options) = (Limits::new(), Options::new());
+    let (mut sdl, mut again) = (String::new(), Vec::new());
+    let built = build::on_stack(|| {
+      Ok(build::build_runs(&schema, &limits, &options, out, |runs| {
+        let analysis = runs.analysis();
+        let found = Uploads::of(analysis, uploads.len());
+        again = (0..uploads.len())
+          .filter(|&at| found.is_again(at))
+          .collect();
+        if !again.is_empty() {
+          return;
+        }
+        let mut resolvers = Resolvers::new(&schema, analysis, words[0]);
+        if let Some(calls) = self.calls {
+          resolvers = resolvers.with_calls(calls);
+        }
+        let model = analysis.model();
+        // A scalar without its type is the fault of its name, unless an error that no run passes over
+        // tells more.
+        let mut errors = analysis.diagnostics().iter();
+        let waived = self.options.waived();
+        let is_read =
+          !errors.any(|one| one.severity() == Severity::Error && !waived.contains(&one.code()));
+        for (at, name) in uploads.iter().enumerate() {
+          if found.are_refused[at] || (is_read && found.scalars[at].is_none()) {
+            runs.report(report(
+              DiagnosticKind::ResolveMisuse,
+              crate::tree::package_source(model, model.root_package()),
+              &no_file(name),
+              "name the scalar itself, not an alias or a `use` of it: one that the schema defines, and \
+               that has no `@extern` of its own for Rust",
+            ));
+          } else if let Some(scalar) = found.scalars[at] {
+            resolvers = resolvers.with_upload(analysis, &model.canonical_name(scalar).to_string());
+          }
+        }
+        let run = Run::new(&generator).with_plan(resolvers.plan(analysis));
+        runs.run(file, run.with_plugins(&[&resolvers]));
+        sdl = resolvers.sdl;
+      }))
     })?;
+    Ok((built, sdl, again))
+  }
+
+  fn write_all(&self, directory: &Directory, out: &Path, name: &str) -> Result<Files, Failed> {
+    let file = format!("{name}.rs");
+    let mut uploads: Vec<&str> = self.uploads.iter().map(String::as_str).collect();
+    let (built, sdl) = loop {
+      let mut directory = directory.clone();
+      for (at, name) in uploads.iter().enumerate() {
+        let text = format!(
+          "extend scalar {name} @{EXTERN}(lang: \"rust\", type: \"::morandi_reactor::UploadHandle\")\n"
+        );
+        directory.add(&upload_source(at), text);
+      }
+      let (built, sdl, again) = self.build(&directory, out, &file, &uploads)?;
+      if again.is_empty() {
+        break (built, sdl);
+      }
+      // Two names of one scalar are one upload, and only the analysis knows that they are.
+      let mut at = 0;
+      uploads.retain(|_| {
+        at += 1;
+        !again.contains(&(at - 1))
+      });
+    };
+    build::publish(built, &mut io::stdout())?;
     let graphql = out.join(format!("{name}.graphql"));
     build::store(&graphql, sdl.as_bytes())?;
     Ok(Files {

@@ -519,7 +519,9 @@ const _: () = assert!(
 
 /// Runs `work` on a thread of [`STACK`] bytes, and answers what it returns. A thread that cannot
 /// start is a [`Failed`] that holds its I/O error, and a panic on it is resumed here.
-fn on_stack<T: Send>(work: impl FnOnce() -> Result<T, Failed> + Send) -> Result<T, Failed> {
+pub(crate) fn on_stack<T: Send>(
+  work: impl FnOnce() -> Result<T, Failed> + Send,
+) -> Result<T, Failed> {
   thread::scope(|scope| {
     let started = thread::Builder::new()
       .name(String::from("morandi-codegen"))
@@ -624,6 +626,12 @@ impl<'a> Runs<'a> {
   /// The analysis that every run reads.
   pub const fn analysis(&self) -> &'a Analysis {
     self.analysis
+  }
+
+  /// Adds `report` to what the runs report.
+  #[cfg(feature = "resolver")]
+  pub(crate) fn report(&mut self, report: morandi_compiler::graphqlx::Diagnostic) {
+    self.diagnostics.merge(iter::once(report).collect());
   }
 
   /// Generates one tree for the file `file_name`, and answers what it wrote, which a later run's plan
@@ -1037,7 +1045,7 @@ pub struct Failed {
 }
 
 impl Failed {
-  fn new(rendered: String) -> Self {
+  pub(crate) fn new(rendered: String) -> Self {
     Self {
       rendered,
       cause: None,

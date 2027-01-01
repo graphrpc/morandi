@@ -3,15 +3,20 @@
 use std::collections::BTreeMap;
 
 use morandi_compiler::graphqlx::{Def, DefId, DefKind, Member, MemberId, TyKind, TypeExprId};
+use morandi_lexer::limits::MAX_NESTING_DEPTH;
 use quote::{ToTokens, format_ident, quote};
 use syn::{GenericArgument, Ident, Path, PathArguments, Type, ext::IdentExt};
 use tokora::diagnostic::Location;
 use vitrina_codegen::FieldIdent;
 
-use super::{Calls, Resolvers, Way, report};
+use super::{Calls, Resolvers, Way, named_by, report};
 use crate::{
-  DefItem, DiagnosticKind, Item, Items, PluginCx, RustType, Shape, VariantOf, docs, facts,
-  proc_macro2::TokenStream,
+  CodegenOptions, DefItem, DiagnosticKind, Item, Items, PluginCx, RustType, Shape, VariantOf, docs,
+  facts,
+  facts::Packvec,
+  kinds::is_deprecated,
+  print,
+  proc_macro2::{Literal, TokenStream},
   rust_type::{FloatWidth, Leaf, Lower, MapKind, SetKind},
   types::route::Target as RouteTarget,
 };
@@ -40,11 +45,14 @@ pub(super) fn items(all: &Resolvers, cx: &mut PluginCx<'_, '_>, def: Def<'_>) ->
         let member = variant.member().map(|member| member.name().to_owned());
         (variant.model().ident().clone(), member)
       }));
-      unnamed(quote!(::morandi_resolver::enumeration!(self::#name = #served { #values });))
+      let allow = allow_deprecated(cx, members_of(item));
+      let calls =
+        unnamed(quote!(::morandi_resolver::enumeration!(self::#name = #served { #values });));
+      quote!(#allow #calls)
     }),
     DefKind::InputObject => cx
       .item(def.id())
-      .map(|item| input(cx, item, &name, served, &cx.options().vitrina())),
+      .map(|item| input(all, cx, item, &name, served, &cx.options().vitrina())),
     DefKind::Interface => cx.value_enum(def.id()).map(|item| {
       let value = item.ident();
       let members = variants(cx, item, def.location());
@@ -70,6 +78,24 @@ pub(super) fn items(all: &Resolvers, cx: &mut PluginCx<'_, '_>, def: Def<'_>) ->
 /// macro: these stand where they can add none.
 fn unnamed(calls: TokenStream) -> TokenStream {
   quote!(const _: () = { #calls };)
+}
+
+/// `#[allow(deprecated)]`, where one of `members` is `@deprecated`: whoever includes the file did not write
+/// what names it there.
+fn allow_deprecated<'m>(
+  cx: &PluginCx<'_, '_>,
+  mut members: impl Iterator<Item = Member<'m>>,
+) -> Option<TokenStream> {
+  let model = cx.model();
+  members
+    .any(|member| is_deprecated(model, member))
+    .then(|| quote!(#[allow(deprecated)]))
+}
+
+/// The members of the schema that `item` holds.
+fn members_of<'a>(item: DefItem<'_, 'a>) -> impl Iterator<Item = Member<'a>> {
+  let fields = item.fields().filter_map(|field| field.member());
+  fields.chain(item.variants().filter_map(|variant| variant.member()))
 }
 
 /// `ProductCx`, what a call that answers a `Product` lends its resolver. The names of what is wanted
@@ -139,10 +165,35 @@ struct Read {
   /// The type that its value is read into, without the `Presence` around it.
   ty: Type,
   is_presence: bool,
+  /// The scalar of a file that it is, or holds in a list. Its reader does not know that name.
+  upload: Option<String>,
+}
+
+impl Read {
+  /// Whether the macros of `morandi-resolver` say all that is to be said of it.
+  const fn is_plain(&self) -> bool {
+    !self.is_presence && self.upload.is_none()
+  }
+
+  /// What it is for the check at the start of a program, where it is read into a `ty`.
+  fn member(&self, ty: &TokenStream) -> TokenStream {
+    let served = &self.served;
+    let member = quote!(::morandi_resolver::Member::of::<#ty>(#served));
+    match &self.upload {
+      Some(name) => quote!(#member.of_scalar(#name)),
+      None => member,
+    }
+  }
+}
+
+/// The name of the scalar that `member` is of, if that stands for a file.
+fn upload(all: &Resolvers, cx: &PluginCx<'_, '_>, member: Member<'_>) -> Option<String> {
+  let scalar = named_by(cx.model(), member).filter(|def| all.uploads.contains(def))?;
+  Some(cx.model().def(scalar).name().to_owned())
 }
 
 /// The members of `item` that the schema has.
-fn reads(item: DefItem<'_, '_>) -> Vec<Read> {
+fn reads(all: &Resolvers, cx: &PluginCx<'_, '_>, item: DefItem<'_, '_>) -> Vec<Read> {
   let fields = item.fields().filter_map(|field| {
     let (FieldIdent::Named(ident), member) = (field.model().ident(), field.member()?) else {
       return None;
@@ -155,15 +206,18 @@ fn reads(item: DefItem<'_, '_>) -> Vec<Read> {
       ident: ident.clone(),
       served: member.name().to_owned(),
       is_presence: presence.is_some(),
+      upload: upload(all, cx, member),
       ty: presence.unwrap_or_else(|| field.model().ty().clone()),
     })
   });
   let variants = item.variants().filter_map(|variant| {
+    let member = variant.member()?;
     Some(Read {
       ident: variant.model().ident().clone(),
-      served: variant.member()?.name().to_owned(),
+      served: member.name().to_owned(),
       ty: variant.model().payload()?.clone(),
       is_presence: false,
+      upload: upload(all, cx, member),
     })
   });
   fields.chain(variants).collect()
@@ -175,7 +229,31 @@ fn reads(item: DefItem<'_, '_>) -> Vec<Read> {
 /// Written as an allow-list of what the table implements (`bool`, `i32`, `f64`, `String`,
 /// `Utf8Bytes`, the schema's own types, `@extern` scalars, and `Option`/`Vec`/`Box`/`Presence`
 /// around them), so any leaf added later is refused until the table learns it too.
-fn check_table_type(cx: &mut PluginCx<'_, '_>, member: Member<'_>, rt: &RustType, is_input: bool) {
+///
+/// Of a type that somebody wrote by hand, in `@extern` or `@repr`, it finds the common mistakes: a help and
+/// no promise, since rustc decides whether the table takes it.
+fn check_table_type(
+  all: &Resolvers,
+  cx: &mut PluginCx<'_, '_>,
+  member: Member<'_>,
+  rt: &RustType,
+  is_input: bool,
+) {
+  if !is_input && upload(all, cx, member).is_some() {
+    let owner = cx.model().def(member.owner()).name();
+    let message = format!(
+      "`{owner}.{}` answers a file, which no resolver does: a file comes in as an argument, and goes out by \
+       a download",
+      member.name()
+    );
+    cx.report(report(
+      DiagnosticKind::Unsupported,
+      member.location(),
+      &message,
+      "answer the address of the file, and open it in `Site::open_download`",
+    ));
+    return;
+  }
   if let Some(unsupported) = first_unsupported(cx, rt.lower()) {
     let message = if is_input {
       format!("no argument is read as `{unsupported}` yet")
@@ -214,7 +292,7 @@ fn first_unsupported(cx: &PluginCx<'_, '_>, lower: &Lower) -> Option<String> {
       // `Box`) so unsupported standard collections, primitives, `NonZero`, `packvec::Bytes`,
       // `Presence`, and non-path compound types are refused, while unknown external paths pass.
       Leaf::Routed(route) => match route.target() {
-        RouteTarget::Type(ty) => first_unsupported_routed_type(cx, ty, &cx.options().vitrina()),
+        RouteTarget::Type(ty) => first_unsupported_routed_type(cx, ty),
         RouteTarget::Path(_) | RouteTarget::Beside { .. } => None,
       },
       Leaf::Int { signed, width } => Some(format!("{}{width}", if *signed { "i" } else { "u" })),
@@ -247,27 +325,23 @@ fn first_unsupported(cx: &PluginCx<'_, '_>, lower: &Lower) -> Option<String> {
 /// Recursively checks a routed Rust type (`@repr` or `@extern`) against what the resolver table
 /// implements: known transparent wrappers (`Option`, `Vec`, `Box`) are traversed, unsupported
 /// standard types and non-path compound types are refused, and unknown external paths pass.
-fn first_unsupported_routed_type(
-  cx: &PluginCx<'_, '_>,
-  ty: &Type,
-  vitrina: &Path,
-) -> Option<String> {
+fn first_unsupported_routed_type(cx: &PluginCx<'_, '_>, ty: &Type) -> Option<String> {
   match facts::unwrap_parens(ty) {
     Type::Path(tp) => {
       if tp.qself.is_some() {
         return None;
       }
-      let last = tp.path.segments.last()?;
-      let has_intermediate_args = tp
-        .path
+      let path = facts::origin(&tp.path);
+      let last = path.segments.last()?;
+      let has_intermediate_args = path
         .segments
         .iter()
-        .take(tp.path.segments.len().saturating_sub(1))
+        .take(path.segments.len().saturating_sub(1))
         .any(|seg| !seg.arguments.is_none());
       if has_intermediate_args {
         return None;
       }
-      let names = facts::unraw_segments(&tp.path);
+      let names = facts::unraw_segments(&path);
       let refs: Vec<&str> = names.iter().map(String::as_str).collect();
       if last.arguments.is_none()
         && let Some(prim) = facts::canonical_primitive(&refs)
@@ -290,7 +364,7 @@ fn first_unsupported_routed_type(
             let Some(inner) = single_type_arg(&last.arguments) else {
               return Some(String::from(*stem.last().unwrap_or(&"type")));
             };
-            first_unsupported_routed_type(cx, inner, vitrina)
+            first_unsupported_routed_type(cx, inner)
           }
           ["alloc", "collections", "BTreeSet"] => Some(String::from("BTreeSet")),
           ["std", "collections", "HashSet"] => Some(String::from("HashSet")),
@@ -303,7 +377,7 @@ fn first_unsupported_routed_type(
       if last.arguments.is_none()
         && let Some(nz) = nonzero_alias(&refs)
       {
-        let is_local_bare = tp.path.leading_colon.is_none()
+        let is_local_bare = path.leading_colon.is_none()
           && refs.len() == 1
           && cx
             .module()
@@ -312,13 +386,12 @@ fn first_unsupported_routed_type(
           return Some(String::from(nz));
         }
       }
-      if last.arguments.is_none() && matches!(refs.as_slice(), ["packvec", "Bytes"]) {
-        return Some(String::from("bytes"));
+      match facts::packvec_type(&path, &cx.options().packvec()) {
+        Some(Packvec::Bytes) => return Some(String::from("bytes")),
+        Some(Packvec::Text) => return None,
+        None => {}
       }
-      if last.arguments.is_none() && matches!(refs.as_slice(), ["packvec", "Utf8Bytes"]) {
-        return None;
-      }
-      if is_vitrina_presence(&refs, vitrina) {
+      if facts::is_presence(&path, &cx.options().vitrina()) {
         return Some(String::from("Presence"));
       }
       None
@@ -329,7 +402,7 @@ fn first_unsupported_routed_type(
           .lifetime
           .as_ref()
           .is_some_and(|lt| lt.ident == "static")
-        && is_opaque_external_type(&reference.elem, vitrina)
+        && is_opaque_external_type(&reference.elem, cx.options())
       {
         None
       } else {
@@ -343,29 +416,30 @@ fn first_unsupported_routed_type(
 /// Whether `ty` is an opaque caller-defined path (not a primitive, standard library type,
 /// `packvec` type, `vitrina::Presence`, or non-path compound type) that a downstream crate may
 /// implement `morandi_resolver::Output` or `Input` for behind `&'static`.
-fn is_opaque_external_type(ty: &Type, vitrina: &Path) -> bool {
+fn is_opaque_external_type(ty: &Type, options: &CodegenOptions) -> bool {
   let Type::Path(tp) = facts::unwrap_parens(ty) else {
     return false;
   };
   if tp.qself.is_some() {
     return true;
   }
-  let Some(last) = tp.path.segments.last() else {
+  let path = facts::origin(&tp.path);
+  let Some(last) = path.segments.last() else {
     return false;
   };
-  let names = facts::unraw_segments(&tp.path);
+  let names = facts::unraw_segments(&path);
   let refs: Vec<&str> = names.iter().map(String::as_str).collect();
   if refs
     .first()
     .is_some_and(|first| matches!(*first, "core" | "std" | "alloc" | "packvec"))
+    || facts::packvec_type(&path, &options.packvec()).is_some()
   {
     return false;
   }
-  let has_intermediate_args = tp
-    .path
+  let has_intermediate_args = path
     .segments
     .iter()
-    .take(tp.path.segments.len().saturating_sub(1))
+    .take(path.segments.len().saturating_sub(1))
     .any(|seg| !seg.arguments.is_none());
   if has_intermediate_args {
     return true;
@@ -373,7 +447,7 @@ fn is_opaque_external_type(ty: &Type, vitrina: &Path) -> bool {
   !(facts::canonical_primitive(&refs).is_some()
     || facts::canonical_stem(&refs).is_some()
     || (last.arguments.is_none() && nonzero_alias(&refs).is_some())
-    || is_vitrina_presence(&refs, vitrina))
+    || facts::is_presence(&path, &options.vitrina()))
 }
 
 /// Returns the sole type argument when `arguments` is `<T>` with no other generic arguments.
@@ -415,25 +489,9 @@ fn nonzero_alias<'a>(segments: &[&'a str]) -> Option<&'a str> {
   .then_some(name)
 }
 
-/// Whether `segments` names `vitrina::Presence` (or `<configured vitrina>::Presence`).
-fn is_vitrina_presence(segments: &[&str], vitrina: &Path) -> bool {
-  if matches!(segments, ["vitrina", "Presence"]) {
-    return true;
-  }
-  let configured = facts::unraw_segments(vitrina);
-  let Some((last, prefix)) = segments.split_last() else {
-    return false;
-  };
-  *last == "Presence"
-    && prefix.len() == configured.len()
-    && prefix
-      .iter()
-      .zip(&configured)
-      .all(|(left, right)| *left == right.as_str())
-}
-
 /// How an input object is read.
 fn input(
+  all: &Resolvers,
   cx: &mut PluginCx<'_, '_>,
   item: DefItem<'_, '_>,
   name: &Ident,
@@ -442,27 +500,31 @@ fn input(
 ) -> TokenStream {
   for field in item.fields() {
     if let (Some(member), Some(rt)) = (field.member(), field.rust_type()) {
-      check_table_type(cx, member, rt, true);
+      check_table_type(all, cx, member, rt, true);
     }
   }
   for variant in item.variants() {
     if let (Some(member), Some(rt)) = (variant.member(), variant.rust_type()) {
-      check_table_type(cx, member, rt, true);
+      check_table_type(all, cx, member, rt, true);
     }
   }
-  let reads = reads(item);
+  let reads = reads(all, cx, item);
+  let allow = allow_deprecated(cx, members_of(item));
   let is_one_of = item.fields().next().is_none() && !reads.is_empty();
-  if !is_one_of && !reads.iter().any(|read| read.is_presence) {
+  if !is_one_of && reads.iter().all(Read::is_plain) {
     let pairs = plain(&reads);
-    return unnamed(quote!(::morandi_resolver::input!(self::#name = #served { #pairs });));
+    let calls = unnamed(quote!(::morandi_resolver::input!(self::#name = #served { #pairs });));
+    return quote!(#allow #calls);
   }
   let (idents, names): (Vec<_>, Vec<_>) =
     reads.iter().map(|read| (&read.ident, &read.served)).unzip();
   let (members, body) = if is_one_of {
-    let types = reads.iter().map(|read| &read.ty);
     // Each is nullable in the schema, and the one that is there is not.
-    let members =
-      quote!(#(::morandi_resolver::Member::of::<::core::option::Option<#types>>(#names)),*);
+    let members = reads.iter().map(|read| {
+      let ty = &read.ty;
+      read.member(&quote!(::core::option::Option<#ty>))
+    });
+    let members = quote!(#(#members),*);
     let wanted = format!("one field of `{served}`");
     let body = quote! {
       let mut __morandi_given = __morandi_fields.iter().map(|(__morandi_name, _)| __morandi_name);
@@ -478,6 +540,7 @@ fn input(
     (members(&reads), fill(&reads, vitrina))
   };
   quote! {
+    #allow
     impl<__MorandiK: ::morandi_resolver::Kind> ::morandi_resolver::Input<__MorandiK> for self::#name {
       fn describe() -> ::morandi_resolver::Type {
         ::morandi_resolver::Type::Named(#served)
@@ -501,20 +564,28 @@ fn input(
 }
 
 /// How the arguments of a field are read.
-fn arguments(cx: &mut PluginCx<'_, '_>, item: DefItem<'_, '_>, vitrina: &Path) -> TokenStream {
+fn arguments(
+  all: &Resolvers,
+  cx: &mut PluginCx<'_, '_>,
+  item: DefItem<'_, '_>,
+  vitrina: &Path,
+) -> TokenStream {
   for field in item.fields() {
     if let (Some(member), Some(rt)) = (field.member(), field.rust_type()) {
-      check_table_type(cx, member, rt, true);
+      check_table_type(all, cx, member, rt, true);
     }
   }
-  let (name, reads) = (item.ident(), reads(item));
-  if !reads.iter().any(|read| read.is_presence) {
+  let (name, reads) = (item.ident(), reads(all, cx, item));
+  let allow = allow_deprecated(cx, members_of(item));
+  if reads.iter().all(Read::is_plain) {
     let pairs = plain(&reads);
-    return unnamed(quote!(::morandi_resolver::arguments!(self::#name { #pairs });));
+    let calls = unnamed(quote!(::morandi_resolver::arguments!(self::#name { #pairs });));
+    return quote!(#allow #calls);
   }
   let names = reads.iter().map(|read| &read.served);
   let (members, fill) = (members(&reads), fill(&reads, vitrina));
   quote! {
+    #allow
     impl<__MorandiK: ::morandi_resolver::Kind> ::morandi_resolver::Arguments<__MorandiK> for self::#name {
       fn describe() -> ::std::vec::Vec<::morandi_resolver::Member<__MorandiK>> {
         ::std::vec![#members]
@@ -540,12 +611,12 @@ fn plain(reads: &[Read]) -> TokenStream {
 
 fn members(reads: &[Read]) -> TokenStream {
   let members = reads.iter().map(|read| {
-    let (ty, served) = (&read.ty, &read.served);
-    if read.is_presence {
-      quote!(::morandi_resolver::Member::of::<::core::option::Option<#ty>>(#served))
+    let ty = &read.ty;
+    read.member(&if read.is_presence {
+      quote!(::core::option::Option<#ty>)
     } else {
-      quote!(::morandi_resolver::Member::of::<#ty>(#served))
-    }
+      quote!(#ty)
+    })
   });
   quote!(#(#members),*)
 }
@@ -583,6 +654,8 @@ struct Method {
   docs: Vec<String>,
   /// The method's name, for a message.
   name: String,
+  /// Whether it gives its events by an iterator, whose steps may block.
+  steps_block: bool,
 }
 
 /// The trait of an object, its answers, and what reads the arguments of its fields.
@@ -593,18 +666,6 @@ fn object(
   name: &Ident,
 ) -> Option<TokenStream> {
   let item = cx.item(def.id())?;
-  if all.events == Some(def.id()) {
-    cx.report(report(
-      DiagnosticKind::Unsupported,
-      def.location(),
-      &format!(
-        "`{}` is the root of the subscriptions, and no resolver answers one yet",
-        def.name()
-      ),
-      "leave the subscriptions out of this schema",
-    ));
-    return None;
-  }
   let is_root = all.roots.contains(&def.id());
   let served = def.name();
   let (mut readers, mut lines, mut methods) = (TokenStream::new(), Vec::new(), Vec::new());
@@ -618,10 +679,24 @@ fn object(
     .collect();
   for id in super::fields(def) {
     let field = cx.model().member(id);
+    if all.gives_events(cx.model(), field) {
+      let root = all.events.map_or("", |root| cx.model().def(root).name());
+      cx.report(report(
+        DiagnosticKind::Unsupported,
+        field.location(),
+        &format!(
+          "`{served}.{}` can give `{root}`, the root of the subscriptions: the fields of that are sources of \
+           events, which no field gives a value of",
+          field.name()
+        ),
+        "leave it out, or give an object of its own",
+      ));
+      continue;
+    }
     if !all.ways.contains_key(&id) {
       if let Some(&(ident, rt)) = held.get(&id) {
         if let Some(rt) = rt {
-          check_table_type(cx, field, rt, false);
+          check_table_type(all, cx, field, rt, false);
         }
         let field = field.name();
         lines.push(
@@ -645,7 +720,7 @@ fn object(
         continue;
       }
       if let Some(item) = cx.arguments(id) {
-        readers.extend(arguments(cx, item, &cx.options().vitrina()));
+        readers.extend(arguments(all, cx, item, &cx.options().vitrina()));
       }
     }
     if let Some(method) = method(all, cx, field, name, &trait_, is_root) {
@@ -668,6 +743,9 @@ fn object(
   let context = has_context_alias(all, cx, def).then(|| context(name));
   let object = unnamed(quote!(::morandi_resolver::object!(self::#name = #served);));
   let docs = doc(&[String::from("Its answers, for the table.")]);
+  let model = cx.model();
+  let lent = super::fields(def).filter(|id| !all.ways.contains_key(id));
+  let allow = allow_deprecated(cx, lent.map(|id| model.member(id)));
   let parent = if is_root {
     quote!(::morandi_resolver::Root)
   } else {
@@ -681,6 +759,7 @@ fn object(
     impl self::#name {
       #docs
       #[doc(hidden)]
+      #allow
       pub fn __answers<__MorandiR>() -> ::morandi_resolver::ObjectAnswers<__MorandiR, #kind>
       where
         __MorandiR: #bound #shared,
@@ -727,11 +806,13 @@ fn method(
   };
   let (method, rt) = (cx.left_out_name(id)?.clone(), cx.left_out_type(id)?);
   let answer = rt.ty().clone();
-  check_table_type(cx, field, rt, false);
+  check_table_type(all, cx, field, rt, false);
+  let opens = all.events == Some(field.owner());
   let args = cx.arguments(id).map(|item| item.ident().clone());
   let lends = context_for(all, cx, field, |def| cx.path_to(def));
 
   let (parent, result) = match way {
+    _ if opens => (None, events(way, calls, &answer)),
     _ if is_root => (None, quote!(#answer)),
     Way::Now => (Some(quote!(parent: &#name)), quote!(#answer)),
     _ => (
@@ -766,6 +847,7 @@ fn method(
     .render_type_from_root(rt, &example_root)
     .unwrap_or_else(|| answer.clone());
   let (shown_parent, shown_result) = match way {
+    _ if opens => (None, events(way, calls, &shown_answer)),
     _ if is_root => (None, quote!(#shown_answer)),
     Way::Now => (Some(quote!(parent: &#owner_path)), quote!(#shown_answer)),
     _ => (
@@ -793,6 +875,23 @@ fn method(
   };
   let call = quote!(<__MorandiR as self::#trait_>::#method);
   let answer = match (way, is_root) {
+    (Way::Later, _) if opens => quote! {
+      ::morandi_resolver::source(|__morandi_resolver: &__MorandiR, #takes, __morandi_cx| {
+        ::morandi_resolver::pin(#call(__morandi_resolver, #given __morandi_cx.wanting()))
+      })
+    },
+    (Way::Now, _) if opens && calls != Calls::Blocking => quote! {
+      ::morandi_resolver::source(|__morandi_resolver: &__MorandiR, #takes, __morandi_cx| {
+        ::morandi_resolver::pin(async move {
+          #call(__morandi_resolver, #given __morandi_cx.wanting())
+        })
+      })
+    },
+    _ if opens => quote! {
+      ::morandi_resolver::blocking_source(|__morandi_resolver: &__MorandiR, #takes, __morandi_cx| {
+        #call(__morandi_resolver, #given __morandi_cx.wanting())
+      })
+    },
     (Way::Later, true) => quote! {
       ::morandi_resolver::root(|__morandi_resolver: &__MorandiR, #takes, __morandi_cx| {
         ::morandi_resolver::pin(#call(__morandi_resolver, #given __morandi_cx.wanting()))
@@ -860,7 +959,26 @@ fn method(
     line: quote!((#served, #answer)),
     docs: lines,
     name: method.unraw().to_string(),
+    steps_block: opens && (way == Way::Blocks || calls == Calls::Blocking),
   })
+}
+
+/// What a method of the subscription's root gives: its events, each an `answer`.
+fn events(way: Way, calls: Calls, answer: &Type) -> TokenStream {
+  let event = quote!(::core::result::Result<#answer, Self::Error>);
+  match (way, calls) {
+    (_, Calls::Blocking) => {
+      quote!(::std::boxed::Box<dyn ::core::iter::Iterator<Item = #event>>)
+    }
+    (Way::Blocks, _) => {
+      let send = quote!(::core::marker::Send);
+      quote!(::std::boxed::Box<dyn ::core::iter::Iterator<Item = #event> + #send>)
+    }
+    (_, Calls::Shared) => quote!(::morandi_resolver::Source<#answer, Self::Error>),
+    (_, Calls::Local) => {
+      quote!(::morandi_resolver::Source<#answer, Self::Error, ::morandi_resolver::Local>)
+    }
+  }
 }
 
 /// The root module path used to anchor generated items in trait doc examples.
@@ -934,6 +1052,19 @@ fn context_for(
   }
 }
 
+/// What the trait says where a method gives an iterator whose steps may block.
+const STEPS_BLOCK: &str = "\
+A step of an iterator may block its thread, and has to come back from time to time: nobody can end it
+from outside. Until it returns it has its thread, also when its client has gone, and a server that
+stops waits for it. So it waits with a limit, and ends there, or gives an event or an error:
+
+```text
+std::iter::from_fn(move || match changes.recv_timeout(Duration::from_secs(30)) {
+  Ok(change) => Some(Ok(change)),
+  Err(_) => None,
+})
+```";
+
 /// The trait of the object `name`.
 fn written(
   cx: &PluginCx<'_, '_>,
@@ -947,7 +1078,7 @@ fn written(
     .path_in_from_root(owner.module(), trait_.clone(), &root)
     .map_or_else(|| quote!(#trait_), ToTokens::into_token_stream);
   let shown: Vec<&syn::ImplItemFn> = methods.iter().map(|method| &method.shown).collect();
-  let shown: syn::File = syn::parse_quote!(impl #trait_path for Shop { #(#shown)* });
+  let shown: syn::ItemImpl = syn::parse_quote!(impl #trait_path for Shop { #(#shown)* });
   let root_note = match cx.tree_root() {
     Some(root) => format!(
       "Written for a schema included at `{}`; paths written in `@repr` stay as written.",
@@ -965,8 +1096,12 @@ fn written(
     // As text: a doctest that is ignored would stand in each report of a program's tests.
     String::from("```text"),
   ];
-  docs.extend(prettyplease::unparse(&shown).lines().map(str::to_owned));
+  docs.extend(print::shown(&shown).lines().map(str::to_owned));
   docs.push(String::from("```"));
+  if methods.iter().any(|method| method.steps_block) {
+    docs.push(String::new());
+    docs.extend(STEPS_BLOCK.lines().map(str::to_owned));
+  }
   let docs = doc(&docs);
 
   let mut names: Vec<String> = methods
@@ -1008,8 +1143,7 @@ pub(super) fn root_items(all: &Resolvers, cx: &mut PluginCx<'_, '_>) -> Items {
   let mut at = None;
   for id in model.defs() {
     let def = model.def(id);
-    let is_ours =
-      def.kind() == DefKind::Object && all.reached.contains(&id) && all.events != Some(id);
+    let is_ours = def.kind() == DefKind::Object && all.reached.contains(&id);
     let Some(path) = cx.path_to(id).filter(|_| is_ours && cx.item(id).is_some()) else {
       continue;
     };
@@ -1034,6 +1168,33 @@ pub(super) fn root_items(all: &Resolvers, cx: &mut PluginCx<'_, '_>) -> Items {
     ),
     String::from("be chained to them, and `Answers` is collected of all."),
   ]);
+  let sdl = all.sdl();
+  // What a text may nest by itself is the default of whoever reads one.
+  let depth = Some(all.depth).filter(|&depth| depth > MAX_NESTING_DEPTH);
+  let mut sdl_docs = vec![String::from("The schema that a server is given.")];
+  if let Some(depth) = depth {
+    sdl_docs.extend([
+      String::new(),
+      format!("A default in it nests deeper than a text may by itself: `Program::of_depth` reads it, given {depth}."),
+    ]);
+  }
+  let sdl_docs = doc(&sdl_docs);
+  let program = match depth {
+    Some(depth) => {
+      let depth = Literal::usize_unsuffixed(depth);
+      quote!(of_depth(SDL, #depth, answers::<__MorandiR>(), resolver))
+    }
+    None => quote!(of(SDL, answers::<__MorandiR>(), resolver)),
+  };
+  let program_docs = doc(&[
+    String::from("The program in which `resolver` answers the whole of the schema."),
+    String::new(),
+    String::from("# Errors"),
+    String::new(),
+    String::from(
+      "A type of Rust's that `@extern` names reads or answers another kind of value than the schema says.",
+    ),
+  ]);
   parsed(
     at,
     quote! {
@@ -1044,6 +1205,22 @@ pub(super) fn root_items(all: &Resolvers, cx: &mut PluginCx<'_, '_>) -> Items {
         __MorandiR: ::morandi_resolver::Resolver #(+ #bounds)* #shared,
       {
         [#(#objects::__answers::<__MorandiR>()),*].into_iter()
+      }
+
+      #sdl_docs
+      pub const SDL: &::core::primitive::str = #sdl;
+
+      #program_docs
+      pub fn graphql<__MorandiR>(
+        resolver: __MorandiR,
+      ) -> ::core::result::Result<
+        ::morandi_resolver::graphql::Program<__MorandiR, #kind>,
+        ::morandi_resolver::graphql::ProgramError,
+      >
+      where
+        __MorandiR: ::morandi_resolver::Resolver #(+ #bounds)* #shared,
+      {
+        ::morandi_resolver::graphql::Program::#program
       }
     },
     &mut out,
