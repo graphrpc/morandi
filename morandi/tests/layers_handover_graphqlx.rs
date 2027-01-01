@@ -802,6 +802,171 @@ mod lossless {
     }
   }
 
+  /// Truncated top-level items, comment-only or whitespace-only documents, truncated executable
+  /// definitions, and standalone delimited productions behind trailing trivia: the syntactic layer
+  /// places `unexpected-end-of-input` at the end of the source text, matching the lossless layer.
+  #[test]
+  fn truncated_inputs_behind_trailing_trivia_agree_at_source_end_in_both_layers() {
+    use morandi::parser::graphqlx::{
+      ast::{DefinitionTypeGenerics, FieldsDefinition, List, Object, SelectionSet},
+      error::GraphqlxErrors,
+      lossless::{parse_document, parse_executable_document},
+      syntactic::{self, document, executable_document, package_document},
+    };
+
+    const END: &str = "morandi::syntax::unexpected-end-of-input";
+
+    let first_syntactic = |refused: GraphqlxErrors<&str>| -> String {
+      let first = refused.iter().next().expect("one syntactic error");
+      let span = first.primary().span().expect("a span");
+      format!(
+        "{} at {}..{}",
+        first.code().as_str(),
+        span.start(),
+        span.end()
+      )
+    };
+    let first_lossless_span = |parse: &Parse| -> core::ops::Range<usize> {
+      parse
+        .diagnostics()
+        .iter()
+        .find(|diagnostic| diagnostic.severity() == Severity::Error)
+        .expect("one lossless error")
+        .span()
+    };
+
+    // Truncated top-level items and trivia-only documents at the type-system, mixed, and package
+    // roots.
+    for text in [
+      "const # c",
+      "\"d\" # c",
+      "type # c",
+      "enum # c",
+      "scalar # c",
+      "union # c",
+      "interface # c",
+      "mod # c",
+      "mod m # c",
+      "schema # c",
+      "use # c",
+      "extend type T\n",
+      "extend type T # c",
+      "extend scalar Url # c",
+      "type A = # c",
+      "const X: i32 # c",
+      "const X: i32 = # c",
+      "type T<A> where A: Node # c",
+      "directive @d on # c",
+      "input I { a: ~ # c",
+      "input I { a: T = ~ # c",
+      "# comment only\n",
+      "   \n  ",
+    ] {
+      let end = text.len();
+      let expected = format!("{END} at {end}..{end}");
+      let (lossless, syntactic) = lent(text);
+      assert_eq!(
+        syntactic,
+        [expected.as_str()],
+        "type-system syntactic: {text:?}"
+      );
+      assert_eq!(
+        lossless.first().map(String::as_str),
+        Some(expected.as_str()),
+        "type-system lossless: {text:?}: {lossless:?}"
+      );
+
+      let mixed_syn = syntactic::parse(document, text).expect_err("mixed syntactic refuses");
+      assert_eq!(
+        first_syntactic(mixed_syn),
+        expected,
+        "mixed syntactic: {text:?}"
+      );
+      assert_eq!(
+        first_lossless_span(&parse_document(text)),
+        end..end,
+        "mixed lossless: {text:?}"
+      );
+
+      let pkg_syn =
+        syntactic::parse(package_document, text).expect_err("package syntactic refuses");
+      assert_eq!(
+        first_syntactic(pkg_syn),
+        expected,
+        "package syntactic: {text:?}"
+      );
+    }
+
+    // Executable definitions cut off before their selection set or body, plus trivia-only
+    // documents, at the executable and mixed roots.
+    for text in [
+      "query # c",
+      "query Q # c",
+      "fragment # c",
+      "fragment F on T # c",
+      "query { ... on T # c",
+      "# comment only\n",
+      "   \n  ",
+    ] {
+      let end = text.len();
+      let expected = format!("{END} at {end}..{end}");
+
+      let exec_syn =
+        syntactic::parse(executable_document, text).expect_err("executable syntactic refuses");
+      assert_eq!(
+        first_syntactic(exec_syn),
+        expected,
+        "executable syntactic: {text:?}"
+      );
+      assert_eq!(
+        first_lossless_span(&parse_executable_document(text)),
+        end..end,
+        "executable lossless: {text:?}"
+      );
+
+      let mixed_syn = syntactic::parse(document, text).expect_err("mixed syntactic refuses");
+      assert_eq!(
+        first_syntactic(mixed_syn),
+        expected,
+        "mixed syntactic: {text:?}"
+      );
+      assert_eq!(
+        first_lossless_span(&parse_document(text)),
+        end..end,
+        "mixed lossless: {text:?}"
+      );
+    }
+
+    // Standalone delimited productions on trivia-only input report end-of-input at source end.
+    let trivia = "  # c";
+    let expected = format!("{END} at {}..{}", trivia.len(), trivia.len());
+    assert_eq!(
+      first_syntactic(syntactic::parse(FieldsDefinition::graphqlx, trivia).unwrap_err()),
+      expected,
+      "FieldsDefinition"
+    );
+    assert_eq!(
+      first_syntactic(syntactic::parse(SelectionSet::graphqlx, trivia).unwrap_err()),
+      expected,
+      "SelectionSet"
+    );
+    assert_eq!(
+      first_syntactic(syntactic::parse(List::graphqlx, trivia).unwrap_err()),
+      expected,
+      "List"
+    );
+    assert_eq!(
+      first_syntactic(syntactic::parse(Object::graphqlx, trivia).unwrap_err()),
+      expected,
+      "Object"
+    );
+    assert_eq!(
+      first_syntactic(syntactic::parse(DefinitionTypeGenerics::graphqlx, trivia).unwrap_err()),
+      expected,
+      "DefinitionTypeGenerics"
+    );
+  }
+
   /// A union, or a union extension, with no members and a `where` behind its header, at the end of
   /// input: both layers refuse the missing `=` at the `where`, before the clause is read, so that
   /// their first error is the same code at the same span.
@@ -1143,7 +1308,7 @@ mod lossless {
         theirs.len()
       ));
     }
-    if ours.first() != theirs.first() && !same_end_of_input(text, ours.first(), theirs.first()) {
+    if ours.first() != theirs.first() {
       failures.push(format!(
         "{text}: T2, lossless {ours:?}, syntactic {theirs:?}"
       ));
@@ -1176,50 +1341,6 @@ mod lossless {
   /// listed there by these texts.
   const KNOWN_DOUBLES: [&str; 2] = ["mod", "mod # c"];
 
-  /// Whether two first errors are one end-of-input refusal the two layers place differently: both
-  /// `unexpected-end-of-input`, both empty, and nothing but whitespace and comments between them.
-  /// The syntactic layer places it at the end of the last token and the lossless layer at the end
-  /// of the text, which issue 325 tracks; any other gap between them is still a T2 failure.
-  fn same_end_of_input(
-    text: &str,
-    ours: Option<&(String, usize, usize)>,
-    theirs: Option<&(String, usize, usize)>,
-  ) -> bool {
-    const END: &str = "morandi::syntax::unexpected-end-of-input";
-    let (Some((ours_code, ours_start, ours_end)), Some((theirs_code, theirs_start, theirs_end))) =
-      (ours, theirs)
-    else {
-      return false;
-    };
-    if ours_code != END
-      || theirs_code != END
-      || ours_start != ours_end
-      || theirs_start != theirs_end
-    {
-      return false;
-    }
-    let (from, to) = (*ours_start.min(theirs_start), *ours_start.max(theirs_start));
-    only_trivia(&text[from..to])
-  }
-
-  /// Whether `slice` is whitespace and comments and nothing else, a comment running from its `#` to
-  /// the end of its line.
-  fn only_trivia(slice: &str) -> bool {
-    let mut chars = slice.chars();
-    while let Some(c) = chars.next() {
-      if c == '#' {
-        for c in chars.by_ref() {
-          if c == '\n' || c == '\r' {
-            break;
-          }
-        }
-      } else if !c.is_whitespace() {
-        return false;
-      }
-    }
-    true
-  }
-
   /// Every form of [`ITEM_FORMS`] cut after each of its tokens but the last, bare and behind a
   /// comment, read at the type-system root. Where the syntactic layer accepts a cut, the lossless
   /// layer reports nothing and projects to the syntactic layer's document. Everywhere else:
@@ -1230,10 +1351,8 @@ mod lossless {
   ///   or the end of input refused where the text ends;
   /// - D5: no two lossless errors share a primary span.
   ///
-  /// Two readings are pre-existing and named where they are read: an end-of-input refusal the
-  /// syntactic layer places at the last token's end and the lossless layer at the text's end is one
-  /// refusal where only whitespace and comments stand between, issue 325; and the two `mod`
-  /// cuts that refuse the end of input twice are issue 322's, listed by their texts.
+  /// One pre-existing reading is listed by text in [`KNOWN_DOUBLES`]: the two `mod` cuts whose
+  /// lossless layer refuses the end of input twice.
   ///
   /// The bare cuts are 112 points: the forms' 128, less the 16 that are a prefix two forms share.
   /// Every failure is gathered and named.
