@@ -3903,6 +3903,92 @@ mod lossless {
     }
   }
 
+  /// Empty `()` directive arguments and empty `<>` type arguments do not count as look-ahead
+  /// evidence, even with whitespace or comments inside them; non-empty groups (including an empty
+  /// list value `[]` inside `(...)`) still do.
+  #[test]
+  fn empty_groups_are_no_look_ahead_evidence() {
+    for text in [
+      "type T @d(x: 1 @e() { f: Int } scalar S",
+      "type T @d(x: 1 @e( ) { f: Int } scalar S",
+      "type T @d(x: 1 @e(# c\n) { f: Int } scalar S",
+      "scalar A @d(x: 1 @e()",
+      "type T @d(x: 1 @e<Int>() { f: Int } scalar S",
+      "type T @d(x: 1 @e() where K: L { f: Int }",
+      "directive @d(a: Int) @x(y: 1 @e() on FIELD scalar S",
+      "type T @d(x: 1 @e<> { f: Int } scalar S",
+      "type T @d(x: 1 @e< > { f: Int } scalar S",
+      "type T @d(x: 1 @e<# c\n> { f: Int } scalar S",
+      "scalar A @d(x: 1 @e<>",
+      "type T @d(x: 1 @e<>(y: 2) { f: Int } scalar S",
+      "type T @d(x: 1 @e<> where K: L { f: Int }",
+    ] {
+      for (root, tree, _) in at_both_roots(text) {
+        let directives = written(&tree, K::Directive);
+        assert!(
+          !directives.iter().any(|dir| dir.starts_with("@e")),
+          "{text} at the {root} root: empty group must not end the header list, got {directives:?}"
+        );
+        if text.ends_with("scalar S") {
+          assert_eq!(
+            written(&tree, K::ScalarTypeDefinition),
+            ["scalar S"],
+            "{text} at the {root} root: following definition is still recovered"
+          );
+        }
+      }
+    }
+
+    for text in [
+      "union U @d(x: 1 = A<> scalar S",
+      "union U @d(x: 1 = A< > scalar S",
+      "union U @d(x: 1 = A | B<> scalar S",
+      "union U @d(x: 1 = A<>",
+    ] {
+      for (root, tree, _) in at_both_roots(text) {
+        let members = written(&tree, K::UnionMemberTypes);
+        assert!(
+          members.is_empty(),
+          "{text} at the {root} root: empty `<>` must not end the header list, got {members:?}"
+        );
+        if text.ends_with("scalar S") {
+          assert_eq!(
+            written(&tree, K::ScalarTypeDefinition),
+            ["scalar S"],
+            "{text} at the {root} root: following definition is still recovered"
+          );
+        }
+      }
+    }
+
+    for (text, kept) in [
+      (
+        "type T @d(x: 1 @e(y: 2) { f: Int } scalar S",
+        &["type T @d(x: 1 @e(y: 2) { f: Int }", "scalar S"][..],
+      ),
+      (
+        "type T @d(x: 1 @e(y: []) { f: Int } scalar S",
+        &["type T @d(x: 1 @e(y: []) { f: Int }", "scalar S"][..],
+      ),
+      (
+        "type T @d(x: 1 @e<Int> { f: Int } scalar S",
+        &["type T @d(x: 1 @e<Int> { f: Int }", "scalar S"][..],
+      ),
+      (
+        "type T @d(x: 1 @e<Int>(y: 2) { f: Int } scalar S",
+        &["type T @d(x: 1 @e<Int>(y: 2) { f: Int }", "scalar S"][..],
+      ),
+      (
+        "union U @d(x: 1 = A<Int> | B<String> scalar S",
+        &["union U @d(x: 1 = A<Int> | B<String>", "scalar S"][..],
+      ),
+    ] {
+      let answer = read(text);
+      assert_eq!(answer.reports, 1, "{text}");
+      assert_eq!(definitions(&answer.tree), kept, "{text}");
+    }
+  }
+
   /// A member, or a directive's name, spelled like a keyword a root restarts at with a token
   /// behind it that may begin that definition is no evidence, wherever the chain reaches it: the
   /// keyword may be a definition's. The list skips its junk as it always did, the owner is lost at

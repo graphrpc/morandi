@@ -1183,8 +1183,9 @@ pub(crate) fn body_ahead<'inp, C: GraphqlLosslessContext<'inp>>(
 /// open at the bottom of the crossing and asked for the nesting the parse has left as every
 /// bracket inside it is, every token behind it crossed by [`cross`] with the owner's words
 /// asked where nothing but that `(` is open, and the `)` that ends them taken. With nothing open
-/// inside, only the `)` ends them, and any other closer refuses. `written` says whether the whole
-/// of them is, with nothing in them refused.
+/// inside, only the `)` ends them, and any other closer refuses. At least one token must stand
+/// between the `(` and the `)`, so an empty `()` does not count as written. `written` says
+/// whether the whole non-empty group is written, with nothing in it refused.
 pub(crate) fn group_ahead<'inp, C: GraphqlLosslessContext<'inp>>(
   inp: &mut GraphqlLosslessInput<'inp, C>,
   owner: impl Header,
@@ -1193,6 +1194,7 @@ pub(crate) fn group_ahead<'inp, C: GraphqlLosslessContext<'inp>>(
 ) -> PResult<'inp, (), C> {
   let mut crossing = Crossing::new();
   let mut refused = false;
+  let mut nonempty = false;
   opener(inp, &mut crossing, Kind::RParen, reach, &mut refused)?;
   while !refused {
     let mut head = None;
@@ -1200,11 +1202,16 @@ pub(crate) fn group_ahead<'inp, C: GraphqlLosslessContext<'inp>>(
     match head {
       None => return Ok(()),
       Some(Kind::RParen) if crossing.depth() == 1 => {
-        take_ahead(inp, reach)?;
-        *written = true;
+        if nonempty {
+          take_ahead(inp, reach)?;
+          *written = true;
+        }
         return Ok(());
       }
-      Some(_) => cross(inp, owner, &mut crossing, true, reach, &mut refused)?,
+      Some(_) => {
+        nonempty = true;
+        cross(inp, owner, &mut crossing, true, reach, &mut refused)?;
+      }
     }
   }
   Ok(())
