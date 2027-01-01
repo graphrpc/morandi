@@ -6,12 +6,15 @@ use std::collections::BTreeMap;
 use morandi_compiler::graphqlx::{Cx, DefId, Diagnostic, Model, ModuleId, PackageId, Tier};
 use proc_macro2::Span;
 use quote::ToTokens;
-use syn::{Ident, ItemEnum, Path, Visibility, ext::IdentExt, parse_quote};
+use syn::{
+  Ident, ItemEnum, Path, Token, Visibility, ext::IdentExt, parse_quote, punctuated::Punctuated,
+};
 use tokora::diagnostic::Location;
 
 use crate::{
   CodegenOptions, DiagnosticKind, WrittenDef,
   docs::attribute,
+  kinds::is_serde_derive,
   names::Names,
   outline::{Outline, Whose, package_of},
   plugin::By,
@@ -322,6 +325,9 @@ impl Tree {
         .get_mut(index)
         .map(core::mem::take)
         .unwrap_or_default();
+      let need_mutable_key_allow = items
+        .iter()
+        .any(|item| needs_module_mutable_key_allow(&item.item, options));
       for item in items {
         add(cx, &mut body, item, depth + 1, marked);
       }
@@ -335,6 +341,9 @@ impl Tree {
       if body.is_empty() {
         text.push_str(&format!("{indent}pub mod {name} {{}}\n"));
       } else {
+        if need_mutable_key_allow {
+          text.push_str(&format!("{indent}#[allow(clippy::mutable_key_type)]\n"));
+        }
         text.push_str(&format!("{indent}pub mod {name} {{\n"));
         text.append(body);
         text.push_str(&format!("{indent}}}\n"));
@@ -595,6 +604,65 @@ fn published(cx: &mut Cx<'_>, emitted: &mut Emitted, depth: usize) -> String {
       .build(),
   );
   String::new()
+}
+
+/// Whether `item` derives serde while also carrying `#[allow(clippy::mutable_key_type)]`.
+///
+/// Serde's derive macros expand sibling `impl` blocks that do not inherit item-level lint
+/// attributes, so the enclosing module must carry `#[allow(clippy::mutable_key_type)]` as well.
+fn needs_module_mutable_key_allow(item: &syn::Item, options: &CodegenOptions) -> bool {
+  let attrs = match item {
+    syn::Item::Struct(item) => &item.attrs,
+    syn::Item::Enum(item) => &item.attrs,
+    _ => return false,
+  };
+  let has_allow = attrs.iter().any(|attr| {
+    if !attr.path().is_ident("allow") {
+      return false;
+    }
+    let mut found = false;
+    let _ = attr.parse_nested_meta(|meta| {
+      let mut segments = meta
+        .path
+        .segments
+        .iter()
+        .map(|segment| segment.ident.unraw());
+      if segments.next().is_some_and(|first| first == "clippy")
+        && segments
+          .next()
+          .is_some_and(|second| second == "mutable_key_type")
+        && segments.next().is_none()
+      {
+        found = true;
+      }
+      if meta.input.peek(Token![=]) {
+        let _ = meta.value()?.parse::<proc_macro2::TokenStream>()?;
+      }
+      Ok(())
+    });
+    found
+  });
+  if !has_allow {
+    return false;
+  }
+  if options
+    .serde()
+    .is_some_and(|serde| serde.serialize() || serde.deserialize())
+  {
+    return true;
+  }
+  attrs.iter().any(|attr| {
+    if !attr.path().is_ident("derive") {
+      return false;
+    }
+    attr
+      .parse_args_with(Punctuated::<Path, Token![,]>::parse_terminated)
+      .is_ok_and(|paths| {
+        paths
+          .iter()
+          .any(|path| is_serde_derive(path, "Serialize") || is_serde_derive(path, "Deserialize"))
+      })
+  })
 }
 
 /// The scope marker, `pub enum Scope {}` under the name `options` give it, with docs

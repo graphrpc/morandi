@@ -255,17 +255,28 @@ members is the OneOf input object it stands for, one key and its value: `{"byNam
 reads a missing value as it; a field of an object does not. A field with a default in the schema and
 one of `@rust` reads as Rust's.
 
-The including crate turns on serde's feature `derive`, packvec's `serde`, and vitrina's `serde_1`
-for a `Presence` field.
+`SerdeOptions::with_lowered_form(true)` speaks the JSON of the lowered schema, through `wire` of the
+crate at `CodegenOptions::client`: integers of 64 bits or more (`i64`, `u64`, `i128`, `u128`, and
+`NonZero` of each) are decimal strings, `bytes` are standard padded Base64 strings, and maps are
+lists of `{"key": .., "value": ..}` entries. A type that you name in `@repr` or `@extern` is
+written by its own serde, also where it names what would have been written anyway: leave the
+`@repr` out there to have the lowered form. A map whose route takes its arguments keeps the form of
+a map and always needs `Mapping` and `Default` of the accessor crate; a set whose route takes its
+arguments keeps the form of a set and needs `Set` and `Default` only where its members have a form
+(otherwise its own serde writes it). For `IndexMap` and `IndexSet`, turn on the accessor crate's
+feature `indexmap_2`; a type of another crate that implements none needs a newtype.
+
+The including crate turns on serde's feature `derive`, packvec's `serde`, vitrina's `serde_1`
+for a `Presence` field, and `morandi-client` when `with_lowered_form(true)` is on.
 
 What it does not do:
 
-- `bytes` is written as packvec writes it, an array of numbers in JSON;
-- an integer of 64 bits or more is a number, and a map is an object, where the lowered schema has a
-  string and a list of entries;
-- a 128-bit integer inside a union or an interface does not read back;
-- a map keyed by an integer or a `bool`, inside a union or an interface, does not read back from
+- without `with_lowered_form(true)`, `bytes` is written as packvec writes it, an array of numbers in
   JSON;
+- without `with_lowered_form(true)`, an integer of 64 bits or more is a number, and a map is an
+  object, where the lowered schema has a string and a list of entries;
+- without `with_lowered_form(true)`, a 128-bit integer or a map keyed by an integer or a `bool`,
+  inside a union or an interface, does not read back from JSON;
 - a type of another crate that asks more of its argument than serde's traits, such as a map that
   hashes its key, does not compile under the bound: a hook writes the item's own;
 - a union of a generic object's instantiations, of an object beside a scalar, an enum or a list, of
