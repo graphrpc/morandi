@@ -60,7 +60,7 @@ fn shapes(items: &[syn::Item]) -> Vec<String> {
     .collect()
 }
 
-/// The doc lines of `attrs`, each as its attribute holds it.
+/// The doc lines of `attrs`, reading both `#[doc = "…"]` and `#[cfg_attr(not(doctest), doc = "…")]`.
 fn docs(attrs: &[Attribute]) -> Vec<String> {
   attrs
     .iter()
@@ -72,6 +72,23 @@ fn docs(attrs: &[Attribute]) -> Vec<String> {
         },
         _ => None,
       },
+      Meta::List(list) if list.path.is_ident("cfg_attr") => {
+        let parsed = list
+          .parse_args_with(syn::punctuated::Punctuated::<Meta, syn::Token![,]>::parse_terminated)
+          .ok()?;
+        let mut iter = parsed.iter();
+        let _pred = iter.next()?;
+        match iter.next()? {
+          Meta::NameValue(pair) if pair.path.is_ident("doc") => match &pair.value {
+            Expr::Lit(literal) => match &literal.lit {
+              Lit::Str(text) => Some(text.value()),
+              _ => None,
+            },
+            _ => None,
+          },
+          _ => None,
+        }
+      }
       _ => None,
     })
     .collect()
@@ -298,36 +315,36 @@ fn a_modules_description_is_its_docs() {
 
 #[test]
 fn a_description_that_holds_a_control_stays_an_escaped_attribute() {
-  // rustc refuses a bidi control written out in a comment: a description line that holds one is
-  // `#[doc = "…"]`, escaped, as one that holds a carriage return is.
+  // Plain module descriptions stay `///` before `pub mod`; non-plain module descriptions (including
+  // bidi controls) emit `#[cfg_attr(not(doctest), doc = "…")]` and `#[allow(rustdoc::all)]` before
+  // `pub mod` with escapes intact.
   let analysis = analyze(&[(
     "schema.graphqlx",
     concat!(
       "\"\"\"\nsafe\u{202e}unsafe\nan \u{2066}isolate\u{2069}\nplain\n\"\"\"\n",
       "mod money {\n  scalar Money\n}\n",
+      "\"plain module\"\n",
+      "mod other {\n  scalar Other\n}\n",
     ),
   )]);
   let output = generate_with(&Markers::new(waive_query_root()), &analysis);
   let text = output.file().expect("a file");
   assert!(
-    text.contains("    #[doc = \" safe\\u{202e}unsafe\"]\n"),
+    text.contains(
+      "    #[cfg_attr(not(doctest), doc = \"safe\\u{202e}unsafe\\nan \\u{2066}isolate\\u{2069}\\nplain\")]\n    #[allow(rustdoc::all)]\n    pub mod money {\n"
+    ),
     "{text}"
   );
   assert!(
-    text.contains("    #[doc = \" an \\u{2066}isolate\\u{2069}\"]\n"),
+    text.contains("    /// plain module\n    pub mod other {\n"),
     "{text}"
   );
-  assert!(text.contains("    /// plain\n"), "{text}");
   assert!(crate::print::lexer::lex(text).is_some(), "{text}");
   let file = parsed(&output);
   let money = module(content(module(&file.items, "app")), "money");
   assert_eq!(
     docs(&money.attrs),
-    [
-      " safe\u{202e}unsafe",
-      " an \u{2066}isolate\u{2069}",
-      " plain"
-    ]
+    ["safe\u{202e}unsafe\nan \u{2066}isolate\u{2069}\nplain"]
   );
 }
 
@@ -345,19 +362,28 @@ fn a_keyword_of_rust_2024_is_written_raw() {
 
 #[test]
 fn the_scope_marker_is_published_as_prettyplease_prints_it() {
-  // morandi-codegen's own item carries the punctuation and the escaped literals prettyplease writes,
-  // so prettyplease's text lexes back to its tokens exactly: it keeps its formatting, under any
-  // scope name.
+  // The scope marker's doc names `vitrina::Nullness<Scope>`, which carries `<` and is printed as
+  // `#[allow(rustdoc::all)]` + `#[cfg_attr(not(doctest), doc = "…")]`, keeping prettyplease's
+  // formatting under any scope name.
   for options in [
     CodegenOptions::new(),
     CodegenOptions::new().with_scope(format_ident!("Nullness")),
   ] {
     let scope = syn::Item::Enum(super::scope_item(&options));
     let tokens = quote::ToTokens::to_token_stream(&scope);
+    let printed = crate::print::item(&scope, &tokens, 0).expect("scope prints");
+    assert!(printed.starts_with("#[cfg_attr(\n"), "{printed}");
+    assert!(
+      printed.ends_with(&format!(
+        "#[allow(rustdoc::all)]\npub enum {} {{}}\n",
+        options.scope()
+      )),
+      "{printed}"
+    );
+    let reparsed: syn::Item = syn::parse_str(&printed).expect("reparse scope");
     assert_eq!(
-      crate::print::item(&scope, &tokens, 0),
-      crate::print::pretty(&scope, 0),
-      "{tokens}"
+      crate::print::pretty(&reparsed, 0).as_deref(),
+      Some(printed.as_str())
     );
   }
 }

@@ -1,343 +1,126 @@
-use morandi_compiler::graphqlx::{Layout, Limits, Options, Package, SourceFile, Tier, schema};
+use std::{fmt::Write as _, process::Command};
 
-use super::{inline_code_span, is_safe_rustdoc, rustdoc};
-use crate::{Base, CodegenOptions, build::Schema};
+use morandi_compiler::graphqlx::{Def, Layout, Limits, Options, Package, SourceFile, Tier, schema};
+use quote::ToTokens;
+use syn::parse_quote;
+use vitrina_codegen::{FieldIdent, FieldModel, StructModel, StructShape};
 
-#[test]
-fn an_untagged_fence_is_tagged_text() {
-  let input = "Example:\n\n```\nlet x = 1;\n```\n";
-  assert_eq!(
-    rustdoc(input),
-    ["Example:", "", "```text", "let x = 1;", "```"]
-  );
+use super::{attribute, inline_code_span, is_plain, lines};
+use crate::{
+  Accessor, ArgumentOptions, Base, CodegenOptions, GenCx, Generator, Item, Items, TypeFacts,
+  build::Schema,
+};
+
+/// Extracts the single string literal inside `#[cfg_attr(not(doctest), doc = "…")]` (or `#![…]`).
+fn cfg_attr_doc_literal(attrs: &[syn::Attribute]) -> Option<String> {
+  attrs.iter().find_map(|attr| {
+    let syn::Meta::List(list) = &attr.meta else {
+      return None;
+    };
+    if !list.path.is_ident("cfg_attr") {
+      return None;
+    }
+    let args = list
+      .parse_args_with(syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated)
+      .ok()?;
+    let mut iter = args.iter();
+    let _pred = iter.next()?;
+    let syn::Meta::NameValue(nv) = iter.next()? else {
+      return None;
+    };
+    if !nv.path.is_ident("doc") {
+      return None;
+    }
+    match &nv.value {
+      syn::Expr::Lit(syn::ExprLit {
+        lit: syn::Lit::Str(s),
+        ..
+      }) => Some(s.value()),
+      _ => None,
+    }
+  })
+}
+
+/// Extracts all plain `#[doc = "…"]` (or `#![doc = "…"]`) literal values.
+fn plain_doc_literals(attrs: &[syn::Attribute]) -> Vec<String> {
+  attrs
+    .iter()
+    .filter_map(|attr| match &attr.meta {
+      syn::Meta::NameValue(nv) if nv.path.is_ident("doc") => match &nv.value {
+        syn::Expr::Lit(syn::ExprLit {
+          lit: syn::Lit::Str(s),
+          ..
+        }) => Some(s.value()),
+        _ => None,
+      },
+      _ => None,
+    })
+    .collect()
+}
+
+/// Counts `#[allow(rustdoc::all)]` / `#![allow(rustdoc::all)]` attributes on `attrs`.
+fn rustdoc_allow_count(attrs: &[syn::Attribute]) -> usize {
+  attrs
+    .iter()
+    .filter(|attr| {
+      let syn::Meta::List(list) = &attr.meta else {
+        return false;
+      };
+      list.path.is_ident("allow") && list.tokens.to_string().replace(' ', "") == "rustdoc::all"
+    })
+    .count()
 }
 
 #[test]
-fn an_indented_block_becomes_a_text_fence() {
-  let input = "Intro:\n\n    let x = [a];\n    <b> https://x.y\n\nAfter.\n";
-  assert_eq!(
-    rustdoc(input),
-    [
-      "Intro:",
-      "",
-      "```text",
-      "let x = [a];",
-      "<b> https://x.y",
-      "```",
-      "",
-      "After.",
-    ]
-  );
-
-  // Indented lines immediately inside a paragraph are paragraph continuations, not a code block.
-  let continuation = "A paragraph\n    with [high] indented.";
-  assert_eq!(
-    rustdoc(continuation),
-    ["A paragraph", "    with \\[high] indented."]
-  );
-}
-
-#[test]
-fn a_fence_rustdoc_would_test_is_retagged_text() {
-  for tag in [
-    "rust",
-    "ignore",
-    "no_run",
-    "should_panic",
-    "compile_fail",
-    "edition2021",
-    "rust,ignore",
-    "edition2024,no_run",
-    "ignore-windows",
+fn is_plain_classifies_every_trigger() {
+  for plain in [
+    "",
+    "\n",
+    "Plain prose.",
+    "Line one.\n\nLine two.",
+    "Inline `code` and `` `nested` ``.",
+    "Two  spaces are plain.",
+    "  Two leading spaces.",
+    "a:b / c and a:/b",
+    "caf\u{e9} \u{2014} \u{2026}",
+    "It's fine.",
   ] {
-    let input = format!("```{tag}\nfn main() {{}}\n```");
-    assert_eq!(
-      rustdoc(&input),
-      ["```text", "fn main() {}", "```"],
-      "tag `{tag}` should be retagged `text`"
-    );
+    assert!(is_plain(plain), "expected plain: {plain:?}");
   }
 
-  let json = "```json\n{\"a\": [1]}\n```";
-  assert_eq!(rustdoc(json), ["```json", "{\"a\": [1]}", "```"]);
-}
-
-#[test]
-fn a_bracket_that_opens_no_link_is_escaped() {
-  assert_eq!(rustdoc("Priority [high]."), ["Priority \\[high]."]);
-  assert_eq!(
-    rustdoc("See [a](https://x.y) for details."),
-    ["See [a](https://x.y) for details."]
-  );
-  assert_eq!(
-    rustdoc("See [the user](User)."),
-    ["See \\[the user](User)."]
-  );
-  assert_eq!(
-    rustdoc("See [text][ref].\n\n[ref]: https://x.y"),
-    ["See \\[text]\\[ref].", "", "\\[ref]: <https://x.y>"]
-  );
-}
-
-#[test]
-fn an_opening_angle_is_escaped_and_a_bare_url_is_wrapped() {
-  assert_eq!(rustdoc("a <b> c"), ["a \\<b> c"]);
-  assert_eq!(rustdoc("a </b> c"), ["a \\</b> c"]);
-  assert_eq!(rustdoc("a < b and c <= d"), ["a < b and c <= d"]);
-  assert_eq!(rustdoc("https://x.y/z"), ["<https://x.y/z>"]);
-  assert_eq!(rustdoc("See (https://x.y/z)."), ["See (<https://x.y/z>)."]);
-  assert_eq!(
-    rustdoc("Already <https://x.y> here."),
-    ["Already <https://x.y> here."]
-  );
-}
-
-#[test]
-fn code_spans_and_fences_are_left_as_written() {
-  assert_eq!(
-    rustdoc("Inline `[high] <b> https://x.y` and `` `Vec<T>` `` stay."),
-    ["Inline `[high] <b> https://x.y` and `` `Vec<T>` `` stay."]
-  );
-  let fenced = "```json\n[high] <b> https://x.y\n```";
-  assert_eq!(
-    rustdoc(fenced),
-    ["```json", "[high] <b> https://x.y", "```"]
-  );
-}
-
-#[test]
-fn tilde_fences_and_longer_fences_close_as_commonmark_says() {
-  let tilde = "~~~rust\n```\nnot closed by backticks\n~~~\n[outside]";
-  assert_eq!(
-    rustdoc(tilde),
-    [
-      "~~~text",
-      "```",
-      "not closed by backticks",
-      "~~~",
-      "\\[outside]",
-    ]
-  );
-
-  let longer = "````\n```\nstill inside [a] <b>\n````\n[after]";
-  assert_eq!(
-    rustdoc(longer),
-    [
-      "````text",
-      "```",
-      "still inside [a] <b>",
-      "````",
-      "\\[after]",
-    ]
-  );
-}
-
-#[test]
-fn quoted_and_list_contained_fences_are_retagged_text() {
-  let quoted = "> ```rust\n> this is not valid rust\n> ```\n> [after]";
-  assert_eq!(
-    rustdoc(quoted),
-    [
-      "> ```text",
-      "> this is not valid rust",
-      "> ```",
-      "> \\[after]",
-    ]
-  );
-
-  // When the blockquote prefix stops without a closing fence, CommonMark closes the fence too.
-  let unclosed_quote = "> ```rust\n> not valid rust\nOutside [link].";
-  assert_eq!(
-    rustdoc(unclosed_quote),
-    ["> ```text", "> not valid rust", "Outside \\[link]."]
-  );
-
-  // List-contained fences (on marker line and on indented continuation line).
-  let bullet = "- ```rust\n  not valid rust\n  ```\n- [item]";
-  assert_eq!(
-    rustdoc(bullet),
-    ["- ```text", "  not valid rust", "  ```", "- \\[item]"]
-  );
-
-  let ordered = "100. Intro\n\n     ```rust\n     not valid rust\n     ```\n\nAfter [x].";
-  assert_eq!(
-    rustdoc(ordered),
-    [
-      "100. Intro",
-      "",
-      "     ```text",
-      "     not valid rust",
-      "     ```",
-      "",
-      "After \\[x].",
-    ]
-  );
-
-  // Indented code block inside a blockquote becomes a quoted text fence.
-  let quoted_indented = ">     fn not_valid(\n>     let [x] = 1;";
-  assert_eq!(
-    rustdoc(quoted_indented),
-    ["> ```text", "> fn not_valid(", "> let [x] = 1;", "> ```"]
-  );
-
-  // Blockquote nested inside a list item.
-  let quote_in_list = "- > ```rust\n  > not valid rust\n  > ```\n- [after]";
-  assert_eq!(
-    rustdoc(quote_in_list),
-    [
-      "- > ```text",
-      "  > not valid rust",
-      "  > ```",
-      "- \\[after]",
-    ]
-  );
-
-  // Indented code block inside a list item (continuation and directly on the marker line).
-  let list_indented = "- Intro\n\n      fn not_valid(\n      let [x] = 1;\n\n  [after]";
-  assert_eq!(
-    rustdoc(list_indented),
-    [
-      "- Intro",
-      "",
-      "  ```text",
-      "  fn not_valid(",
-      "  let [x] = 1;",
-      "  ```",
-      "",
-      "  \\[after]",
-    ]
-  );
-
-  let list_marker_indented = "-     fn not_valid(\n      let [x] = 1;";
-  assert_eq!(
-    rustdoc(list_marker_indented),
-    ["- ```text", "  fn not_valid(", "  let [x] = 1;", "  ```"]
-  );
-}
-
-#[test]
-fn deeply_nested_and_unmatched_brackets_rewrite_iteratively_in_linear_time() {
-  const N: usize = 10_000;
-  let mut nested = String::with_capacity(N * 7 + 1);
-  for _ in 0..N {
-    nested.push('[');
-  }
-  nested.push('a');
-  for _ in 0..N {
-    nested.push_str("](x.y)");
-  }
-
-  let out = std::thread::Builder::new()
-    .name(String::from("docs-nested-labels"))
-    .stack_size(256 * 1024)
-    .spawn(move || rustdoc(&nested))
-    .expect("spawn 256 KiB thread")
-    .join()
-    .expect("rewrote 10,000 nested brackets iteratively without stack overflow");
-
-  assert_eq!(out.len(), 1);
-  let line = &out[0];
-  let mut expected_prefix = String::with_capacity((N - 1) * 2 + 8);
-  for _ in 0..(N - 1) {
-    expected_prefix.push_str("\\[");
-  }
-  expected_prefix.push_str("[a](x.y)");
-  assert!(line.starts_with(&expected_prefix));
-
-  // Unmatched openers, backticks, angle brackets, and unclosed link destinations stay linear.
-  let unmatched_brackets = "[".repeat(N);
-  assert_eq!(rustdoc(&unmatched_brackets)[0], "\\[".repeat(N));
-
-  let unmatched_angles = "<a".repeat(N);
-  assert_eq!(rustdoc(&unmatched_angles)[0], "\\<a".repeat(N));
-
-  let unmatched_dest = format!("{}a{}", "[".repeat(1_000), "](".repeat(1_000));
-  let dest_out = rustdoc(&unmatched_dest);
-  assert_eq!(dest_out.len(), 1);
-  assert!(dest_out[0].starts_with("\\["));
-
-  let repeated_bad_dest = format!("{})", "[a](x ".repeat(5_000));
-  let bad_dest_out = rustdoc(&repeated_bad_dest);
-  assert_eq!(bad_dest_out.len(), 1);
-  assert!(bad_dest_out[0].starts_with("\\[a](x "));
-
-  let trailing_parens_url = format!("https://example.com/{}", ")".repeat(10_000));
-  let url_out = rustdoc(&trailing_parens_url);
-  assert_eq!(url_out.len(), 1);
-  assert!(url_out[0].starts_with("<https://example.com/>"));
-}
-
-#[test]
-fn heading_followed_by_indented_code_and_entity_decoded_fence_tags_are_retagged() {
-  // Indented code immediately after a heading is a code block, not a paragraph continuation.
-  assert_eq!(
-    rustdoc("# Heading\n    fn not_valid() {"),
-    ["# Heading", "```text", "fn not_valid() {", "```"]
-  );
-  // Thematic breaks and setext headings also end paragraphs.
-  assert_eq!(
-    rustdoc("---\n    let x = ;"),
-    ["---", "```text", "let x = ;", "```"]
-  );
-  // Entity-encoded and backslash-escaped fence tags decode to `rust` under CommonMark/rustdoc.
-  for tag in [
-    "r&#117;st",
-    "&#x72;ust",
-    "rust\\,no_run",
-    "\\{.rust\\}",
-    "{.rust}",
+  for non_plain in [
+    "```",
+    "a```b",
+    "~~~",
+    "a~~~b",
+    "\t",
+    "a\tb",
+    "   ",
+    "a   b",
+    "Intro\n\n   assert!(false);",
+    "\r",
+    "a\r\nb",
+    "a\u{00A0}b",
+    "a\u{2003}b",
+    "a\u{000B}b",
+    "a\u{000C}b",
+    "a\u{3000}b",
+    " ",
+    "trailing ",
+    "line \nnext",
+    "line\n ",
+    "[link]",
+    "a<b",
+    "a|b",
+    "http://example.org",
+    "xhttps://example.org",
+    "://",
+    ":://",
+    "safe\u{202e}unsafe",
+    "isolate \u{2066}x\u{2069}",
   ] {
-    let input = format!("```{tag}\nfn not_valid() {{\n```");
-    assert_eq!(
-      rustdoc(&input),
-      ["```text", "fn not_valid() {", "```"],
-      "encoded tag `{tag}` must be retagged `text`"
-    );
+    assert!(!is_plain(non_plain), "expected non-plain: {non_plain:?}");
   }
-}
-
-#[test]
-fn nested_brackets_inside_external_link_labels_escape_both_sides() {
-  assert_eq!(
-    rustdoc("[see [high risk]](https://example.org)"),
-    ["[see \\[high risk\\]](https://example.org)"]
-  );
-  assert_eq!(
-    rustdoc("[see [a] and [b]](https://example.org)"),
-    ["[see \\[a\\] and \\[b\\]](https://example.org)"]
-  );
-  // Already-escaped brackets stay single-escaped.
-  assert_eq!(
-    rustdoc("[see \\[ok\\]](https://example.org)"),
-    ["[see \\[ok\\]](https://example.org)"]
-  );
-}
-
-#[test]
-fn nested_lists_with_blank_lines_do_not_amplify_whitespace() {
-  const N: usize = 500;
-  let mut input = String::new();
-  for _ in 0..N {
-    input.push_str("- ");
-  }
-  input.push_str("    fn first(\n");
-  for _ in 0..N {
-    input.push('\n');
-  }
-  for _ in 0..(2 * N + 4) {
-    input.push(' ');
-  }
-  input.push_str("fn second(");
-
-  let out = rustdoc(&input);
-  let total_bytes: usize = out.iter().map(|line| line.len() + 1).sum();
-  assert!(
-    total_bytes <= input.len() * 4,
-    "expected linear output size, got {total_bytes} bytes for {} byte input",
-    input.len()
-  );
-  assert!(out[0].ends_with("```text"), "{}", out[0]);
-  assert!(out.last().is_some_and(|line| line.ends_with("```")));
 }
 
 #[test]
@@ -394,19 +177,9 @@ fn an_item_says_where_it_is_defined() {
       .iter()
       .find(|item| item.ident == name)
       .unwrap_or_else(|| panic!("no struct `{name}`"));
-    item
-      .attrs
-      .iter()
-      .filter_map(|attr| match &attr.meta {
-        syn::Meta::NameValue(pair) if pair.path.is_ident("doc") => match &pair.value {
-          syn::Expr::Lit(syn::ExprLit {
-            lit: syn::Lit::Str(text),
-            ..
-          }) => Some(text.value().trim().to_owned()),
-          _ => None,
-        },
-        _ => None,
-      })
+    plain_doc_literals(&item.attrs)
+      .into_iter()
+      .map(|s| s.trim().to_owned())
       .collect()
   };
   assert_eq!(
@@ -429,492 +202,493 @@ fn an_item_says_where_it_is_defined() {
 }
 
 #[test]
-fn additional_doctest_fence_tags_and_indented_fences_are_retagged_text() {
-  for tag in [
-    ",",
-    "{}",
-    "()",
-    "...",
-    ";",
-    "{ , }",
-    "class=demo",
-    "should_panic(expected = \"boom\")",
-    "compile_fail,E0308",
-    "no-run",
-    "norun",
-    "compile-fail",
-    "should-panic",
-    "test-harness",
-    "standalone-crate",
-    "allow-fail",
-    "edition=2024",
-    "{.no_run}",
-    "json,ignore",
-    "text,rust",
-    "E0308",
-    "e0308",
-    "rust2015",
-    "rust2018",
-    "rust2021",
-    "rust2024",
-    "rustfuture",
-    "shouldpanic",
-    "compilefail",
-    "testharness",
-    "standalonecrate",
-    "allowfail",
-    "custom",
-    "#",
-    "+",
-    "#a",
-    "+a",
-  ] {
-    let input = format!("```{tag}\ncompile_error!(\"boom\");\n```");
-    assert_eq!(
-      rustdoc(&input),
-      ["```text", "compile_error!(\"boom\");", "```"],
-      "tag `{tag}` must be retagged `text`"
-    );
+fn linear_time_on_adversarial_nested_inputs() {
+  const N: usize = 2_000;
+  // Nested quoted lists: previously quadratic under Markdown rewriting.
+  let mut quoted_lists = String::from("> ");
+  for _ in 0..N {
+    quoted_lists.push_str("- ");
   }
-
-  // Up to three leading spaces before a fence are valid CommonMark fences and must keep their
-  // opening delimiter intact when retagged.
-  assert_eq!(
-    rustdoc("   ```rust\n   compile_error!(\"boom\");\n   ```"),
-    ["   ```text", "   compile_error!(\"boom\");", "   ```"]
-  );
-  assert_eq!(
-    rustdoc("  ~~~edition2024\n  compile_error!(\"boom\");\n  ~~~"),
-    ["  ~~~text", "  compile_error!(\"boom\");", "  ~~~"]
-  );
-
-  // Non-Rust languages stay untouched.
-  for lang in ["json", "graphql", "sql", "yaml"] {
-    let input = format!("```{lang}\nkey: [1]\n```");
-    assert_eq!(
-      rustdoc(&input),
-      [format!("```{lang}"), "key: [1]".into(), "```".into()]
-    );
+  quoted_lists.push_str("    first\n");
+  for _ in 0..N {
+    quoted_lists.push_str(">\n");
   }
-}
+  quoted_lists.push_str("> ");
+  for _ in 0..(2 * N + 4) {
+    quoted_lists.push(' ');
+  }
+  quoted_lists.push_str("last");
 
-#[test]
-fn exotic_html_blocks_do_not_expose_untagged_or_rust_code_blocks() {
-  let cases = [
-    "<!--\n```rust\ncompile_error!(\"comment-fence\");\n```\n-->",
-    "<!--\n\n    compile_error!(\"comment-indented\");\n\n-->",
-    "<pre>\n```rust\ncompile_error!(\"pre-fence\");\n```\n</pre>",
-    "<script>\n\n    compile_error!(\"script-indented\");\n\n</script>",
-    "<style>\n```\ncompile_error!(\"style-untagged\");\n```\n</style>",
-    "<![CDATA[\n```rust\ncompile_error!(\"cdata-fence\");\n```\n]]>",
-    "<?xml version=\"1.0\"?>\n```rust\ncompile_error!(\"pi-fence\");\n```\n?>",
-    "<div>\n```rust\ncompile_error!(\"div-fence\");\n```\n</div>",
-    "> <div>\n> ```rust\n> compile_error!(\"quoted-div-fence\");\n> ```\n> </div>",
-  ];
+  // Repeated code spans inside external links.
+  let repeated_links = "[`x`](https://example.org) ".repeat(5_000);
 
-  for case in cases {
-    let out = rustdoc(case);
-    let joined = out.join("\n");
+  // Deeply nested brackets.
+  let nested_brackets = format!("{}a{}", "[".repeat(10_000), "](https://x.y)".repeat(10_000));
+
+  for input in [quoted_lists, repeated_links, nested_brackets] {
+    let expected = input.clone();
+    let printed = std::thread::Builder::new()
+      .name(String::from("docs-linear-scan"))
+      .stack_size(256 * 1024)
+      .spawn(move || {
+        assert!(!is_plain(&input));
+        let attrs: Vec<syn::Attribute> = lines(&input).iter().map(|l| attribute(l)).collect();
+        let item = syn::Item::Struct(syn::ItemStruct {
+          attrs,
+          vis: syn::Visibility::Public(Default::default()),
+          struct_token: Default::default(),
+          ident: syn::Ident::new("S", proc_macro2::Span::call_site()),
+          generics: Default::default(),
+          fields: syn::Fields::Unit,
+          semi_token: Some(Default::default()),
+        });
+        let tokens = item.to_token_stream();
+        crate::print::item(&item, &tokens, 0).expect("prints")
+      })
+      .expect("spawn 256 KiB thread")
+      .join()
+      .expect("completed in linear time without stack overflow");
+
     assert!(
-      joined.contains("```text"),
-      "HTML block case did not neutralize inner code block into a `text` fence:\ninput:\n{case}\noutput:\n{joined}"
+      printed.len() <= expected.len() * 2 + 256,
+      "expected linear output size, got {} bytes for {} byte input",
+      printed.len(),
+      expected.len()
     );
-    assert!(
-      !joined.contains("```rust"),
-      "HTML block case left a `rust` fence exposed:\ninput:\n{case}\noutput:\n{joined}"
+    let reparsed: syn::ItemStruct = syn::parse_str(&printed).expect("reparse");
+    assert_eq!(
+      cfg_attr_doc_literal(&reparsed.attrs).as_deref(),
+      Some(expected.as_str())
     );
-    // Re-running on sanitized output must be idempotent.
-    assert_eq!(rustdoc(&joined), out, "not idempotent on:\n{joined}");
+    assert_eq!(rustdoc_allow_count(&reparsed.attrs), 1);
   }
 }
 
-#[test]
-fn deeply_nested_mixed_containers_and_link_label_edge_cases() {
-  let nested_fence = "- > - > ```rust\n  >   > compile_error!(\"deep\");\n  >   > ```\n- [after]";
-  assert_eq!(
-    rustdoc(nested_fence),
-    [
-      "- > - > ```text",
-      "  >   > compile_error!(\"deep\");",
-      "  >   > ```",
-      "- \\[after]",
-    ]
-  );
+/// Minimal `vitrina` runtime stub so generated trees compile and pass `rustdoc` verbatim in a
+/// single self-contained file without external crate artifacts.
+const VITRINA_STUB: &str = r#"
+#[allow(missing_docs)]
+pub mod vitrina_stub {
+  pub trait Nullness<Scope> {
+    type NonNull;
+  }
+  impl<Scope> Nullness<Scope> for i32 { type NonNull = Self; }
+  impl<Scope> Nullness<Scope> for bool { type NonNull = Self; }
+  impl<Scope, T: Nullness<Scope>> Nullness<Scope> for Option<T> { type NonNull = T::NonNull; }
 
-  let nested_indented = "> - Intro\n>\n>       compile_error!(\"nested\");";
-  let nested_out = rustdoc(nested_indented);
-  assert!(
-    nested_out.iter().any(|line| line.ends_with("```text")),
-    "nested indented block was not fenced: {nested_out:?}"
-  );
+  pub trait Viewable {
+    type View<'a> where Self: 'a;
+    type Ref<'a> where Self: 'a;
+    fn view(&self) -> Self::View<'_>;
+    fn view_ref(&self) -> Self::Ref<'_>;
+  }
+  pub trait ViewableMut: Viewable {
+    type ViewMut<'a> where Self: 'a;
+    type RefMut<'a> where Self: 'a;
+    fn view_mut(&mut self) -> Self::ViewMut<'_>;
+    fn view_ref_mut(&mut self) -> Self::RefMut<'_>;
+  }
+  pub trait ConstViewable: Viewable {
+    type Viewer;
+    const VIEWER: Self::Viewer;
+  }
+  pub trait ConstViewableMut: ViewableMut {
+    type ViewerMut;
+    const VIEWER_MUT: Self::ViewerMut;
+  }
+  pub trait ConstOptionViewable: Viewable {
+    type OptionViewer;
+    const OPTION_VIEWER: Self::OptionViewer;
+  }
+  pub trait ConstOptionViewableMut: ViewableMut {
+    type OptionViewerMut;
+    const OPTION_VIEWER_MUT: Self::OptionViewerMut;
+  }
 
-  // Images nested inside external inline links.
-  assert_eq!(
-    rustdoc("[![alt [1]](https://example.org/a.png)](https://example.org)"),
-    ["[![alt \\[1\\]](https://example.org/a.png)](https://example.org)"]
-  );
-  assert_eq!(
-    rustdoc("[![alt](logo)](https://example.org)"),
-    ["[!\\[alt\\](logo)](https://example.org)"]
-  );
+  pub struct CopyViewer<T>(core::marker::PhantomData<T>);
+  impl<T> CopyViewer<T> { pub const fn new() -> Self { Self(core::marker::PhantomData) } }
+  pub struct RefViewer<T>(core::marker::PhantomData<T>);
+  impl<T> RefViewer<T> { pub const fn new() -> Self { Self(core::marker::PhantomData) } }
+  pub struct RefMutViewer<T>(core::marker::PhantomData<T>);
+  impl<T> RefMutViewer<T> { pub const fn new() -> Self { Self(core::marker::PhantomData) } }
+  pub struct OptionCopyViewer<T>(core::marker::PhantomData<T>);
+  impl<T> OptionCopyViewer<T> { pub const fn new() -> Self { Self(core::marker::PhantomData) } }
+  pub struct OptionRefViewer<T>(core::marker::PhantomData<T>);
+  impl<T> OptionRefViewer<T> { pub const fn new() -> Self { Self(core::marker::PhantomData) } }
+  pub struct OptionRefMutViewer<T>(core::marker::PhantomData<T>);
+  impl<T> OptionRefMutViewer<T> { pub const fn new() -> Self { Self(core::marker::PhantomData) } }
 
-  // Code span containing `](`, escaped closing bracket, trailing escaped backslash, empty label,
-  // bare URL in label, and title with brackets.
-  assert_eq!(
-    rustdoc("[`a](b`](https://example.org)"),
-    ["[`a](b`](https://example.org)"]
-  );
-  assert_eq!(
-    rustdoc("[see \\]](https://example.org)"),
-    ["[see \\]](https://example.org)"]
-  );
-  assert_eq!(
-    rustdoc("[path\\\\](https://example.org)"),
-    ["[path\\\\](https://example.org)"]
-  );
-  assert_eq!(
-    rustdoc("[](https://example.org)"),
-    ["[](https://example.org)"]
-  );
-  assert_eq!(
-    rustdoc("[https://example.org](https://example.org)"),
-    ["[https://example.org](https://example.org)"]
-  );
-  assert_eq!(
-    rustdoc("[docs](https://example.org \"see [a]\")"),
-    ["[docs](https://example.org \"see [a]\")"]
-  );
-
-  // Collapsed reference links, unreferenced definitions, and footnotes.
-  assert_eq!(
-    rustdoc("See [ref][].\n\n[ref]: https://example.org"),
-    ["See \\[ref]\\[].", "", "\\[ref]: <https://example.org>"]
-  );
-  assert_eq!(
-    rustdoc("[unused]: https://example.org \"see <b> and [x]\""),
-    ["\\[unused]: <https://example.org> \"see \\<b> and \\[x]\""]
-  );
-  assert_eq!(
-    rustdoc("See[^note].\n\n[^note]: Details [here]."),
-    ["See\\[^note].", "", "\\[^note]: Details \\[here]."]
-  );
-}
-
-#[test]
-fn end_to_end_generated_docs_pass_rustdoc_deny_warnings_and_run_zero_doctests() {
-  use std::{fmt::Write as _, process::Command};
-
-  let schema_text = r#"
-"""
-Tricky root description.
-
-```
-compile_error!("untagged");
-```
-
-```rust
-compile_error!("rust");
-```
-
-```,
-compile_error!("punct-comma");
-```
-
-```{}
-compile_error!("punct-braces");
-```
-
-```class=demo
-compile_error!("class-attr");
-```
-
-```no-run
-compile_error!("hyphen-attr");
-```
-
-```edition=2024
-compile_error!("edition-eq");
-```
-
-   ```rust
-   compile_error!("indented-fence");
-   ```
-
-    compile_error!("top-indented");
-"""
-type Query {
-  """
-  HTML blocks with code inside:
-
-  <!--
-  ```rust
-  compile_error!("html-comment-fence");
-  ```
-  -->
-
-  <!--
-
-      compile_error!("html-comment-indented");
-
-  -->
-
-  <pre>
-  ```rust
-  compile_error!("pre-fence");
-  ```
-  </pre>
-
-  <script>
-
-      compile_error!("script-indented");
-
-  </script>
-
-  <![CDATA[
-  ```rust
-  compile_error!("cdata-fence");
-  ```
-  ]]>
-
-  <?xml version="1.0"?>
-  ```rust
-  compile_error!("pi-fence");
-  ```
-  ?>
-
-  <div>
-  ```rust
-  compile_error!("div-fence");
-  ```
-  </div>
-  """
-  ok(
-    """
-    Link labels and inline edge cases:
-    [high], [see [high risk]](https://example.org),
-    [![alt [1]](https://example.org/a.png)](https://example.org),
-    [![alt](logo)](https://example.org),
-    [`a](b`](https://example.org),
-    [see \]](https://example.org),
-    [path\\](https://example.org),
-    [https://example.org](https://example.org),
-    [bare](NoSuchType),
-    https://example.org/a_(b).,
-    <span>[x]</span>, <Vec<T>>, See[^note].
-
-    [^note]: Details [here].
-    """
-    arg: Status = ACTIVE
-  ): Status
-}
-
-"""
-Nested containers:
-
-- > - > ```rust
-  >   > compile_error!("nested-fence");
-  >   > ```
-- >     compile_error!("nested-indented");
-"""
-enum Status {
-  """
-  Entity tag:
-
-  ```r&#117;st
-  compile_error!("entity-rust");
-  ```
-  """
-  ACTIVE
-
-  """
-  <!--
-  ~~~text
-  -->
-  ~~~~text
-  ~~~
-  <!--
-  ~~~text
-  -->
-  ~~~~text
-  ~~~
-  <!--
-  ~~~rust
-  assert!(false);
-  ~~~
-  -->
-  """
-  NESTED_COMMENTS
-
-  """
-  ~~~{.example}
-  assert!(false);
-  ~~~
-
-  ~~~{.example}
-  ~~~
-
-  ~~~E0308
-  assert!(false);
-  ~~~
-
-  ~~~rust2021
-  assert!(false);
-  ~~~
-
-  ~~~shouldpanic
-  assert!(false);
-  ~~~
-
-  ~~~#a
-  assert!(false);
-  ~~~
-
-  ~~~+a
-  assert!(false);
-  ~~~
-  """
-  CSS_CLASS_FENCE
-
-  """
-  <pre>
-  ~~~text
-  [x]
-  ~~~
-  </pre>
-  """
-  PRE_FENCE
-
-  """
-  <!--a@b.c-->
-
-  Inline <!--a@b.c--> and <[Missing]@a.b>.
-  """
-  ANGLE_EDGE_CASES
+  pub mod __private {
+    pub struct Cow<'a, T: ?Sized>(&'a T);
+    pub fn cow_as_str<'a>(c: &Cow<'a, str>) -> &'a str { c.0 }
+    pub fn into_owned_str(_: Cow<'_, str>) -> Cow<'static, str> { Cow("") }
+    pub fn take_default<T: Default>(slot: &mut T) -> T {
+      core::mem::replace(slot, T::default())
+    }
+    pub const fn __assert_optional<T>() {}
+  }
 }
 "#;
 
+/// Encodes `s` as a GraphQL single-line string literal so every control/whitespace character
+/// reaches the schema parser verbatim.
+fn gql_str(s: &str) -> String {
+  let mut out = String::with_capacity(s.len() + 2);
+  out.push('"');
+  for ch in s.chars() {
+    match ch {
+      '"' => out.push_str("\\\""),
+      '\\' => out.push_str("\\\\"),
+      '\n' => out.push_str("\\n"),
+      '\r' => out.push_str("\\r"),
+      '\t' => out.push_str("\\t"),
+      c if c.is_control() || (c as u32) >= 0x80 => {
+        let code = c as u32;
+        if code <= 0xFFFF {
+          let _ = write!(out, "\\u{code:04X}");
+        } else {
+          let _ = write!(out, "\\u{{{code:X}}}");
+        }
+      }
+      c => out.push(c),
+    }
+  }
+  out.push('"');
+  out
+}
+
+struct TempDir(std::path::PathBuf);
+
+impl TempDir {
+  fn new(prefix: &str) -> Self {
+    let unique = format!(
+      "{prefix}-{}-{}",
+      std::process::id(),
+      std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos())
+    );
+    let path = std::env::temp_dir().join(unique);
+    std::fs::create_dir_all(&path).expect("create temp dir");
+    Self(path)
+  }
+}
+
+impl Drop for TempDir {
+  fn drop(&mut self) {
+    let _ = std::fs::remove_dir_all(&self.0);
+  }
+}
+
+/// Custom generator adding hook-supplied `r#doc` field attributes and a generic function with
+/// inner `#![doc = ...]` attributes beside the base items.
+struct HookedBase {
+  base: Base,
+}
+
+impl Generator for HookedBase {
+  type Options = CodegenOptions;
+
+  fn options(&self) -> &CodegenOptions {
+    self.base.options()
+  }
+
+  fn field(
+    &self,
+    cx: &mut GenCx<'_, '_>,
+    owner: Def<'_>,
+    field: morandi_compiler::graphqlx::Member<'_>,
+  ) -> Option<FieldModel> {
+    let mut model = self.base.field(cx, owner, field)?;
+    if field.name() == "rawDocPlain" {
+      model.push_attr(parse_quote!(#[r#doc = " Extra"]));
+    } else if field.name() == "rawDocNonPlain" {
+      model.push_attr(parse_quote!(#[r#doc = " [broken]"]));
+    }
+    Some(model)
+  }
+
+  fn extra_items(&self, cx: &mut GenCx<'_, '_>, def: Def<'_>) -> Items {
+    let mut items = self.base.extra_items(cx, def);
+    if def.name() == "Query" {
+      let at = def.location();
+      items.push(Item::syn(
+        at,
+        parse_quote! {
+          #[doc = " Intro"]
+          pub fn hook_plain_inner<A, B>() {
+            #![doc = " Extra"]
+          }
+        },
+      ));
+      items.push(Item::syn(
+        at,
+        parse_quote! {
+          #[doc = " Intro"]
+          pub fn hook_nonplain_inner<A, B>() {
+            #![doc = " See [broken]\n\n```rust\nassert!(false);\n```"]
+          }
+        },
+      ));
+      items.push(Item::syn(
+        at,
+        parse_quote! {
+          #[warn(rustdoc::broken_intra_doc_links)]
+          #[doc = " See [broken_warn]"]
+          pub struct HookWarned;
+        },
+      ));
+      items.push(Item::syn(
+        at,
+        parse_quote! {
+          #[doc = " first"]
+          #[doc = " [Missing]"]
+          #[doc = "tail"]
+          pub struct HookTail;
+        },
+      ));
+    }
+    items
+  }
+}
+
+#[test]
+fn end_to_end_verbatim_docs_pass_rustdoc_deny_warnings_and_run_zero_doctests() {
+  // Adversarial CommonMark, whitespace, link, HTML, table, and attribute-mixing descriptions
+  // placed on items, fields (including vitrina accessors and TypeFacts/hook attrs), variants,
+  // and modules in one generated file so rustdoc runs twice total (-D warnings and --test).
+  let nested_quoted_lists = {
+    let n = 40;
+    let mut s = String::from("> ");
+    for _ in 0..n {
+      s.push_str("- ");
+    }
+    s.push_str("    first\n");
+    for _ in 0..n {
+      s.push_str(">\n");
+    }
+    s.push_str("> ");
+    for _ in 0..(2 * n + 4) {
+      s.push(' ');
+    }
+    s.push_str("last");
+    s
+  };
+  let repeated_links = "[`x`](https://example.org) ".repeat(100);
+
+  let cases: Vec<(&str, String)> = vec![
+    // Whitespace, tables, URLs, indented code, links, raw/inner docs, and language fences:
+    ("c01_nbsp_indent", "Intro\n\n   \u{00A0}\n    assert!(false);".into()),
+    ("c02_nbsp_tilde", "~~~text\n~~~\u{00A0}\n~~~rust\nassert!(false);\n~~~".into()),
+    ("c03_typefacts_shift", "Intro\n\n   assert!(false);".into()),
+    ("c04_table_url", "| URL |\n| --- |\n|https://example.org|".into()),
+    ("c05_table_excess", "| Value |\n| --- |\n| first | second |".into()),
+    ("c06_bare_url_prefix", "xhttps://example.org".into()),
+    ("c07_nested_quoted_lists", nested_quoted_lists),
+    ("c08_indented_code", "    # example\n    *literal*".into()),
+    (
+      "c09_links",
+      "[guide](./guide.html) [site](HTTPS://example.org) <ftp://example.org/file>\n\n[guide][g]\n\n[g]: https://example.org".into(),
+    ),
+    ("c10_raw_doc_plain", "Intro".into()),
+    ("c11_raw_doc_nonplain", "Intro\n\n   assert!(false);".into()),
+    ("c12_repeated_links", repeated_links),
+    ("c13_tilde_json", "~~~json\n{\"a\":1}\n~~~".into()),
+    // Fences, HTML blocks, nested containers, bidi controls, and mailto/fragment links:
+    (
+      "e01_fences",
+      "```\ncompile_error!(\"untagged\");\n```\n\n```rust\ncompile_error!(\"rust\");\n```\n\n```,\ncompile_error!(\"comma\");\n```\n\n```{}\ncompile_error!(\"braces\");\n```\n\n```class=demo\ncompile_error!(\"class\");\n```\n\n```no-run\ncompile_error!(\"hyphen\");\n```\n\n```edition=2024\ncompile_error!(\"edition\");\n```\n\n   ```rust\n   compile_error!(\"indented-fence\");\n   ```\n\n    compile_error!(\"top-indented\");".into(),
+    ),
+    (
+      "e02_html_blocks",
+      "<!--\n```rust\ncompile_error!(\"comment-fence\");\n```\n-->\n\n<!--\n\n    compile_error!(\"comment-indented\");\n\n-->\n\n<pre>\n```rust\ncompile_error!(\"pre-fence\");\n```\n</pre>\n\n<script>\n\n    compile_error!(\"script-indented\");\n\n</script>\n\n<![CDATA[\n```rust\ncompile_error!(\"cdata-fence\");\n```\n]]>\n\n<?xml version=\"1.0\"?>\n```rust\ncompile_error!(\"pi-fence\");\n```\n?>\n\n<div>\n```rust\ncompile_error!(\"div-fence\");\n```\n</div>".into(),
+    ),
+    (
+      "e03_inline_links",
+      "[high], [see [high risk]](https://example.org), [![alt [1]](https://example.org/a.png)](https://example.org), [![alt](logo)](https://example.org), [`a](b`](https://example.org), [see \\]](https://example.org), [path\\\\](https://example.org), [https://example.org](https://example.org), [bare](NoSuchType), https://example.org/a_(b)., <span>[x]</span>, <Vec<T>>, See[^note].\n\n[^note]: Details [here].".into(),
+    ),
+    ("e04_right_shift_apos", "Intro\n\n   assert!(false); // it's indented!".into()),
+    ("e05_right_shift_bidi", "Intro\n\n   assert!(false); // \u{202e}bidi".into()),
+    ("e06_left_shift_apos", "It's fine\n    ~~~rust\n    assert!(false);\n    ~~~".into()),
+    ("e07_left_shift_bidi", "\u{202e}Intro\n    ~~~rust\n    assert!(false);\n    ~~~".into()),
+    (
+      "e08_nested_containers",
+      "- > - > ```rust\n  >   > compile_error!(\"nested-fence\");\n  >   > ```\n- >     compile_error!(\"nested-indented\");".into(),
+    ),
+    ("e09_entity_tag", "```r&#117;st\ncompile_error!(\"entity-rust\");\n```".into()),
+    (
+      "e10_nested_comments",
+      "<!--\n~~~text\n-->\n~~~~text\n~~~\n<!--\n~~~text\n-->\n~~~~text\n~~~\n<!--\n~~~rust\nassert!(false);\n~~~\n-->".into(),
+    ),
+    (
+      "e11_css_and_exotic_fences",
+      "~~~{.example}\nassert!(false);\n~~~\n\n~~~E0308\nassert!(false);\n~~~\n\n~~~rust2021\nassert!(false);\n~~~\n\n~~~shouldpanic\nassert!(false);\n~~~\n\n~~~#a\nassert!(false);\n~~~\n\n~~~+a\nassert!(false);\n~~~\n\n~~~E+123\nassert!(false);\n~~~\n\n~~~standalone\nx\n~~~".into(),
+    ),
+    ("e12_pre_fence", "<pre>\n~~~text\n[x]\n~~~\n</pre>".into()),
+    ("e13_angle_edges", "<!--a@b.c-->\n\nInline <!--a@b.c--> and <[Missing]@a.b>.".into()),
+    ("e14_indented_fence", " Intro\n    ~~~rust\n    assert!(false);\n    ~~~".into()),
+    ("e15_fragment_link", "[see](Missing#section.one)".into()),
+    (
+      "e16_mailto",
+      "[c](mailto:) [c](mailto:x) [c](mailto:a@b) [c](mailto:a:b) [c](mailto:a@b.c) [c](mailto:a@b.c?x=1)".into(),
+    ),
+    ("e17_crlf_and_trailing_space", "First line.\r\nSecond line ".into()),
+  ];
+
+  let mut schema_text = String::from(
+    "use ^::codegen::rust\n\
+     scalar Noted @extern(lang: \"rust\", type: \"i32\") @rust(copy: true)\n\n",
+  );
+
+  // Item docs (struct, alias, const, interface), field + accessor docs, argument docs:
+  let _ = writeln!(schema_text, "{}", gql_str(&cases[0].1));
+  schema_text.push_str("type Query {\n");
+  schema_text.push_str("  \"Plain field description.\"\n  plainField: Int!\n");
+  // Case 3: TypeFacts::with_field_attr("#[doc = \"Note\"]") on Noted scalar field
+  let _ = writeln!(schema_text, "  {}", gql_str(&cases[2].1));
+  schema_text.push_str("  notedField: Noted!\n");
+  // Case 10: r#doc neighboring plain and non-plain
+  schema_text.push_str("  \"Intro\"\n  rawDocPlain: Int!\n");
+  let _ = writeln!(schema_text, "  {}", gql_str(&cases[10].1));
+  schema_text.push_str("  rawDocNonPlain: Int!\n");
+  // Field with arguments carrying a non-plain argument description
+  let _ = writeln!(schema_text, "  {}", gql_str(&cases[14].1));
+  let _ = writeln!(
+    schema_text,
+    "  withArg({} arg: Status = V_0): Status!",
+    gql_str(&cases[15].1)
+  );
+  for (idx, (_, desc)) in cases.iter().enumerate() {
+    let _ = writeln!(schema_text, "  {}", gql_str(desc));
+    let _ = writeln!(schema_text, "  f_{idx}: Int!");
+  }
+  schema_text.push_str("}\n\n");
+
+  // Enum + variants (every case on a variant, plus a plain variant)
+  let _ = writeln!(schema_text, "{}", gql_str(&cases[1].1));
+  schema_text.push_str("enum Status {\n");
+  schema_text.push_str("  \"Plain variant.\"\n  PLAIN\n");
+  for (idx, (_, desc)) in cases.iter().enumerate() {
+    let _ = writeln!(schema_text, "  {}", gql_str(desc));
+    let _ = writeln!(schema_text, "  V_{idx}");
+  }
+  schema_text.push_str("}\n\n");
+
+  // @oneOf input object (value enum variants)
+  let _ = writeln!(schema_text, "{}", gql_str(&cases[3].1));
+  schema_text.push_str("input Pick @oneOf {\n");
+  let _ = writeln!(schema_text, "  {}", gql_str(&cases[4].1));
+  schema_text.push_str("  a: Int\n");
+  let _ = writeln!(schema_text, "  {}", gql_str(&cases[8].1));
+  schema_text.push_str("  b: Boolean\n");
+  schema_text.push_str("}\n\n");
+
+  // Interface + trait method doc
+  let _ = writeln!(schema_text, "{}", gql_str(&cases[5].1));
+  schema_text.push_str("interface Node {\n");
+  let _ = writeln!(schema_text, "  {}", gql_str(&cases[6].1));
+  schema_text.push_str("  id: Int!\n");
+  schema_text.push_str("}\n\n");
+
+  // Type alias and constant
+  let _ = writeln!(schema_text, "{}", gql_str(&cases[7].1));
+  schema_text.push_str("type AliasInt = Int!\n\n");
+  let _ = writeln!(schema_text, "{}", gql_str(&cases[12].1));
+  schema_text.push_str("const LIMIT: Int! = 7\n\n");
+
+  // Modules: one plain module plus one module per case (items + modules!)
+  schema_text.push_str(
+    "\"Plain module.\"\nmod m_plain {\n  \"Plain item.\"\n  type PlainItem { x: Int! }\n}\n\n",
+  );
+  for (idx, (_, desc)) in cases.iter().enumerate() {
+    let _ = writeln!(schema_text, "{}", gql_str(desc));
+    let _ = writeln!(schema_text, "mod m_{idx} {{");
+    let _ = writeln!(schema_text, "  {}", gql_str(desc));
+    let _ = writeln!(schema_text, "  type Item_{idx} {{ x: Int! }}");
+    schema_text.push_str("}\n");
+  }
+
   let root: Package<&str> = Package::new("app", Layout::Flat, Tier::Std)
-    .with_files([SourceFile::new("schema.graphqlx", schema_text)]);
-  let generator =
-    Base::new(CodegenOptions::new().with_arguments(Some(crate::ArgumentOptions::new())));
+    .with_files([SourceFile::new("schema.graphqlx", schema_text.as_str())]);
+  let options = CodegenOptions::new()
+    .with_vitrina(parse_quote!(crate::vitrina_stub))
+    .with_arguments(Some(ArgumentOptions::new()))
+    .with_accessors([Accessor::Set, Accessor::With])
+    .with_type_facts([TypeFacts::of("i32").with_field_attr("#[doc = \"Note\"]")]);
+  let generator = HookedBase {
+    base: Base::new(options),
+  };
   let schema = Schema::new(&generator, &root, &[]);
   let output = schema.generate(&schema.analyze(&Limits::new(), &Options::new()));
-  let file = output
+  let generated = output
     .file()
     .unwrap_or_else(|| panic!("no generated file: {:#?}", output.diagnostics()));
 
-  let parsed = syn::parse_file(file).expect("generated file parses");
-
-  fn doc_literals(attrs: &[syn::Attribute]) -> Vec<String> {
-    attrs
-      .iter()
-      .filter_map(|attr| match &attr.meta {
-        syn::Meta::NameValue(pair) if pair.path.is_ident("doc") => match &pair.value {
-          syn::Expr::Lit(syn::ExprLit {
-            lit: syn::Lit::Str(text),
-            ..
-          }) => Some(text.value()),
-          _ => None,
-        },
-        _ => None,
-      })
-      .collect()
-  }
-
-  fn collect_docs(items: &[syn::Item], out: &mut Vec<Vec<String>>) {
-    for item in items {
-      match item {
-        syn::Item::Mod(m) => {
-          let docs = doc_literals(&m.attrs);
-          if !docs.is_empty() {
-            out.push(docs);
-          }
-          if let Some((_, inner)) = &m.content {
-            collect_docs(inner, out);
-          }
-        }
-        syn::Item::Struct(s) => {
-          let docs = doc_literals(&s.attrs);
-          if !docs.is_empty() {
-            out.push(docs);
-          }
-          for field in &s.fields {
-            let fdocs = doc_literals(&field.attrs);
-            if !fdocs.is_empty() {
-              out.push(fdocs);
-            }
-          }
-        }
-        syn::Item::Enum(e) => {
-          let docs = doc_literals(&e.attrs);
-          if !docs.is_empty() {
-            out.push(docs);
-          }
-          for variant in &e.variants {
-            let vdocs = doc_literals(&variant.attrs);
-            if !vdocs.is_empty() {
-              out.push(vdocs);
-            }
-          }
-        }
-        syn::Item::Impl(imp) => {
-          for member in &imp.items {
-            if let syn::ImplItem::Fn(method) = member {
-              let mdocs = doc_literals(&method.attrs);
-              if !mdocs.is_empty() {
-                out.push(mdocs);
-              }
-            }
-          }
-        }
-        _ => {}
-      }
-    }
-  }
-
-  let mut groups = Vec::new();
-  collect_docs(&parsed.items, &mut groups);
+  // Plain items/fields/variants/modules stay `///`, while non-plain modules use outer
+  // `#[cfg_attr(not(doctest), doc = ...)]` followed by `#[allow(rustdoc::all)]` before `pub mod`.
   assert!(
-    groups.len() >= 5,
-    "expected generated doc blocks across query, fields, args, and enum, got {}",
-    groups.len()
+    generated.contains("/// Plain field description."),
+    "{generated}"
   );
-
-  let mut crate_src = String::from("#![deny(warnings)]\n");
-  for (idx, group) in groups.iter().enumerate() {
-    for line in group {
-      let _ = writeln!(crate_src, "#[doc = {line:?}]");
-    }
-    let _ = writeln!(crate_src, "pub struct DocItem{idx};\n");
-  }
-
-  struct TempDir(std::path::PathBuf);
-  impl Drop for TempDir {
-    fn drop(&mut self) {
-      let _ = std::fs::remove_dir_all(&self.0);
-    }
-  }
-
-  let unique = format!(
-    "morandi-codegen-rustdoc-{}-{}",
-    std::process::id(),
-    std::time::SystemTime::now()
-      .duration_since(std::time::UNIX_EPOCH)
-      .map_or(0, |d| d.as_nanos())
+  assert!(generated.contains("/// Plain variant."), "{generated}");
+  assert!(
+    generated.contains("    /// Plain module.\n    pub mod m_plain {"),
+    "{generated}"
   );
-  let dir = TempDir(std::env::temp_dir().join(unique));
-  std::fs::create_dir_all(&dir.0).expect("create temp dir for rustdoc verification");
+  assert!(
+    generated.contains("#[allow(rustdoc::all)]\n    pub mod m_0 {"),
+    "{generated}"
+  );
+  assert!(!crate::print::holds_controls(generated));
+  assert!(crate::print::lexer::lex(generated).is_some());
+
+  // Verify the printed file compiles and passes rustdoc -D warnings and rustdoc --test in ONE file.
+  let dir = TempDir::new("morandi-codegen-verbatim-rustdoc");
+  let gen_rs = dir.0.join("generated.rs");
   let lib_rs = dir.0.join("lib.rs");
+  let rlib = dir.0.join("libverbatim_check.rlib");
   let doc_out = dir.0.join("doc");
-  std::fs::write(&lib_rs, &crate_src).expect("write generated rustdoc fixture");
+  std::fs::write(&gen_rs, generated).expect("write generated.rs");
 
+  let crate_src = format!(
+    "#![deny(warnings)]\n\
+     //! Verbatim rustdoc verification crate.\n\
+     {VITRINA_STUB}\n\
+     #[allow(dead_code, unused_qualifications, clippy::all)]\n\
+     pub mod generated {{\n\
+       include!(\"generated.rs\");\n\
+     }}\n"
+  );
+  std::fs::write(&lib_rs, &crate_src).expect("write lib.rs");
+
+  let rustc_bin = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
   let rustdoc_bin = std::env::var_os("RUSTDOC").unwrap_or_else(|| "rustdoc".into());
+
+  let compile = Command::new(&rustc_bin)
+    .args([
+      "--edition=2024",
+      "--crate-name",
+      "verbatim_check",
+      "--crate-type",
+      "lib",
+      "-o",
+    ])
+    .arg(&rlib)
+    .arg(&lib_rs)
+    .output()
+    .expect("invoke rustc");
+  assert!(
+    compile.status.success(),
+    "rustc failed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&compile.stdout),
+    String::from_utf8_lossy(&compile.stderr)
+  );
 
   let doc_status = Command::new(&rustdoc_bin)
     .args([
       "--edition=2024",
       "--crate-name",
-      "docs_sanitization_check",
+      "verbatim_check",
       "--crate-type",
       "lib",
       "-D",
@@ -924,10 +698,10 @@ enum Status {
     .arg(&doc_out)
     .arg(&lib_rs)
     .output()
-    .expect("invoke rustdoc for -D warnings check");
+    .expect("invoke rustdoc -D warnings");
   assert!(
     doc_status.status.success(),
-    "rustdoc -D warnings failed:\nstdout:\n{}\nstderr:\n{}\nsource:\n{crate_src}",
+    "rustdoc -D warnings failed:\nstdout:\n{}\nstderr:\n{}",
     String::from_utf8_lossy(&doc_status.stdout),
     String::from_utf8_lossy(&doc_status.stderr)
   );
@@ -937,16 +711,20 @@ enum Status {
       "--test",
       "--edition=2024",
       "--crate-name",
-      "docs_sanitization_check",
+      "verbatim_check",
+      "-D",
+      "warnings",
+      "--extern",
     ])
+    .arg(format!("verbatim_check={}", rlib.display()))
     .arg(&lib_rs)
     .output()
-    .expect("invoke rustdoc --test for doctest execution check");
+    .expect("invoke rustdoc --test");
   let test_stdout = String::from_utf8_lossy(&test_status.stdout);
   let test_stderr = String::from_utf8_lossy(&test_status.stderr);
   assert!(
     test_status.status.success(),
-    "rustdoc --test failed:\nstdout:\n{test_stdout}\nstderr:\n{test_stderr}\nsource:\n{crate_src}"
+    "rustdoc --test failed:\nstdout:\n{test_stdout}\nstderr:\n{test_stderr}"
   );
   assert!(
     test_stdout.contains("running 0 tests"),
@@ -955,65 +733,350 @@ enum Status {
 }
 
 #[test]
-fn check_and_fallback_handle_nested_comments_css_fences_pre_and_angle_edges() {
-  // 1. Multi-layer HTML comments hiding a `~~~rust` fence fall back to one verbatim tilde fence
-  // longer than any tilde run in the input.
-  let nested = "<!--\n~~~text\n-->\n~~~~text\n~~~\n<!--\n~~~text\n-->\n~~~~text\n~~~\n<!--\n~~~rust\nassert!(false);\n~~~\n-->";
-  let nested_out = rustdoc(nested);
-  let nested_joined = nested_out.join("\n");
-  assert!(is_safe_rustdoc(&nested_joined), "{nested_joined}");
-  assert_eq!(nested_out.first().map(String::as_str), Some("~~~~~text"));
-  assert_eq!(nested_out.last().map(String::as_str), Some("~~~~~"));
-  assert_eq!(nested_out[1..nested_out.len() - 1].join("\n"), nested);
-  assert_eq!(rustdoc(&nested_joined), nested_out);
-
-  // 2. Non-allowlisted fence info strings (such as CSS class `{.example}`, empty or non-empty)
-  // are retagged `text`.
-  let css_nonempty = "~~~{.example}\nassert!(false);\n~~~";
-  assert_eq!(rustdoc(css_nonempty), ["~~~text", "assert!(false);", "~~~"]);
-  let css_empty = "~~~{.example}\n~~~";
-  assert_eq!(rustdoc(css_empty), ["~~~text", "~~~"]);
-  assert!(is_safe_rustdoc(&rustdoc(css_nonempty).join("\n")));
-  assert!(is_safe_rustdoc(&rustdoc(css_empty).join("\n")));
-
-  // 3. `<pre>` wrapping a `text` fence escapes only the HTML tags and keeps `[x]` inside the
-  // code block verbatim rather than `\[x]`.
-  let pre_fence = "<pre>\n~~~text\n[x]\n~~~\n</pre>";
-  let pre_out = rustdoc(pre_fence);
-  assert_eq!(pre_out, ["\\<pre>", "~~~text", "[x]", "~~~", "\\</pre>"]);
-  assert!(is_safe_rustdoc(&pre_out.join("\n")));
-  assert_eq!(rustdoc(&pre_out.join("\n")), pre_out);
-
-  // 4. `<!--a@b.c-->` is not an email autolink and is escaped as HTML.
-  for comment in ["<!--a@b.c-->", "hi <!--a@b.c-->"] {
-    let out = rustdoc(comment).join("\n");
-    assert!(out.contains("\\<!--a@b.c-->"), "{out}");
-    assert!(is_safe_rustdoc(&out), "{out}");
-  }
-
-  // 5. `<[Missing]@a.b>` is not an email autolink and escapes `[Missing]` so no intra-doc link
-  // survives.
-  let bracket_angle = rustdoc("<[Missing]@a.b>").join("\n");
-  assert_eq!(bracket_angle, "<\\[Missing]@a.b>");
-  assert!(is_safe_rustdoc(&bracket_angle), "{bracket_angle}");
-
-  // Safe email autolinks and single-token language info strings still pass through unchanged.
-  assert_eq!(rustdoc("Contact <a@b.c>."), ["Contact <a@b.c>."]);
-  assert_eq!(
-    rustdoc("```c++\nint x = 1;\n```"),
-    ["```c++", "int x = 1;", "```"]
+fn deny_missing_docs_crate_passes_rustc_rustdoc_and_rustdoc_test() {
+  let schema_text = concat!(
+    "\"Plain query.\"\n",
+    "type Query {\n",
+    "  \"Plain field.\"\n",
+    "  ok: Int!\n",
+    "  \"Non-plain [link]\\n\\n```rust\\nassert!(false);\\n```\"\n",
+    "  tricky: Status!\n",
+    "}\n",
+    "\"Non-plain enum <tag>\"\n",
+    "enum Status {\n",
+    "  \"Plain variant.\"\n",
+    "  GOOD\n",
+    "  \"Non-plain variant | pipe https://example.org\"\n",
+    "  OTHER\n",
+    "}\n",
+    "\"Non-plain module [broken]\\n\\n```rust\\nassert!(false);\\n```\"\n",
+    "mod sub {\n",
+    "  \"Non-plain item <x>\"\n",
+    "  type Child { \"Field [y]\" n: Int! }\n",
+    "}\n",
+    "\"Plain module.\"\n",
+    "mod plain_mod {\n",
+    "  \"Plain item.\"\n",
+    "  type Leaf { \"Plain field.\" n: Int! }\n",
+    "}\n",
   );
-  assert_eq!(
-    rustdoc("```c#\nvar x = 1;\n```"),
-    ["```c#", "var x = 1;", "```"]
+  let root: Package<&str> = Package::new("app", Layout::Flat, Tier::Std)
+    .with_files([SourceFile::new("schema.graphqlx", schema_text)]);
+  let options = CodegenOptions::new()
+    .with_vitrina(parse_quote!(crate::vitrina_stub))
+    .with_accessors([Accessor::Set, Accessor::With]);
+  let generator = Base::new(options);
+  let schema = Schema::new(&generator, &root, &[]);
+  let output = schema.generate(&schema.analyze(&Limits::new(), &Options::new()));
+  let generated = output
+    .file()
+    .unwrap_or_else(|| panic!("no generated file: {:#?}", output.diagnostics()));
+
+  let dir = TempDir::new("morandi-codegen-missing-docs");
+  let gen_rs = dir.0.join("generated.rs");
+  let lib_rs = dir.0.join("lib.rs");
+  let rlib = dir.0.join("libmissing_docs_check.rlib");
+  let doc_out = dir.0.join("doc");
+  std::fs::write(&gen_rs, generated).expect("write generated.rs");
+
+  // Re-export every generated public item under `#![deny(missing_docs)]` (wrapping the package
+  // module `app`, which has no GraphQL description, privately).
+  let crate_src = format!(
+    "#![deny(missing_docs)]\n\
+     #![deny(warnings)]\n\
+     //! Crate verifying `#![deny(missing_docs)]` with verbatim non-plain docs.\n\
+     {VITRINA_STUB}\n\
+     #[allow(dead_code, unused_qualifications, clippy::all)]\n\
+     mod schema_tree {{\n\
+       include!(\"generated.rs\");\n\
+     }}\n\
+     pub use schema_tree::Scope;\n\
+     pub use schema_tree::app::{{Query, Status, plain_mod, sub}};\n"
+  );
+  std::fs::write(&lib_rs, &crate_src).expect("write lib.rs");
+
+  let rustc_bin = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+  let rustdoc_bin = std::env::var_os("RUSTDOC").unwrap_or_else(|| "rustdoc".into());
+
+  let compile = Command::new(&rustc_bin)
+    .args([
+      "--edition=2024",
+      "--crate-name",
+      "missing_docs_check",
+      "--crate-type",
+      "lib",
+      "-o",
+    ])
+    .arg(&rlib)
+    .arg(&lib_rs)
+    .output()
+    .expect("invoke rustc");
+  assert!(
+    compile.status.success(),
+    "rustc failed under #![deny(missing_docs)]:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&compile.stdout),
+    String::from_utf8_lossy(&compile.stderr)
+  );
+
+  let doc_status = Command::new(&rustdoc_bin)
+    .args([
+      "--edition=2024",
+      "--crate-name",
+      "missing_docs_check",
+      "--crate-type",
+      "lib",
+      "-D",
+      "warnings",
+      "-o",
+    ])
+    .arg(&doc_out)
+    .arg(&lib_rs)
+    .output()
+    .expect("invoke rustdoc");
+  assert!(
+    doc_status.status.success(),
+    "rustdoc -D warnings failed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&doc_status.stdout),
+    String::from_utf8_lossy(&doc_status.stderr)
+  );
+
+  let test_status = Command::new(&rustdoc_bin)
+    .args([
+      "--test",
+      "--edition=2024",
+      "--crate-name",
+      "missing_docs_check",
+      "-D",
+      "warnings",
+      "--extern",
+    ])
+    .arg(format!("missing_docs_check={}", rlib.display()))
+    .arg(&lib_rs)
+    .output()
+    .expect("invoke rustdoc --test");
+  let test_stdout = String::from_utf8_lossy(&test_status.stdout);
+  let test_stderr = String::from_utf8_lossy(&test_status.stderr);
+  assert!(
+    test_status.status.success(),
+    "rustdoc --test failed under #![deny(missing_docs)]:\nstdout:\n{test_stdout}\nstderr:\n{test_stderr}"
+  );
+  assert!(
+    test_stdout.contains("running 0 tests"),
+    "expected zero doctests, got:\nstdout:\n{test_stdout}\nstderr:\n{test_stderr}"
   );
 }
 
 #[test]
-fn seeded_adversarial_descriptions_always_pass_rustdoc_safety_check() {
+fn derive_form_runs_zero_doctests_under_rustdoc_test() {
+  // Verifies that `cfg_attr(not(doctest), doc = ...)` is resolved before a derive macro sees
+  // the field, so under `rustdoc --test` the derive receives no doc attribute and runs no test.
+  let dir = TempDir::new("morandi-codegen-derive-doctest");
+  let pm_rs = dir.0.join("pm.rs");
+  let pm_ext = if cfg!(target_os = "macos") {
+    "dylib"
+  } else if cfg!(target_os = "windows") {
+    "dll"
+  } else {
+    "so"
+  };
+  let pm_lib = dir.0.join(format!("libpm.{pm_ext}"));
+  let pm_src = r#"extern crate proc_macro;
+use proc_macro::{Delimiter, Group, TokenStream, TokenTree};
+
+#[proc_macro_derive(CopyDoc)]
+pub fn copy_doc(input: TokenStream) -> TokenStream {
+  let mut iter = input.into_iter().peekable();
+  let mut name = None;
+  let mut doc_attrs: Vec<TokenTree> = Vec::new();
+  while let Some(tt) = iter.next() {
+    match tt {
+      TokenTree::Ident(id) if id.to_string() == "struct" => {
+        name = iter.next();
+      }
+      TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => {
+        let mut inner = g.stream().into_iter().peekable();
+        while let Some(t) = inner.next() {
+          if let TokenTree::Punct(ref p) = t
+            && p.as_char() == '#'
+            && let Some(next) = inner.next()
+            && let TokenTree::Group(ref ag) = next
+            && ag.stream().to_string().starts_with("doc")
+          {
+            doc_attrs.push(t);
+            doc_attrs.push(next);
+          }
+        }
+      }
+      _ => {}
+    }
+  }
+  let name = name.expect("struct ident");
+  let mut body = TokenStream::new();
+  body.extend(doc_attrs);
+  body.extend("pub fn f(&self) -> i32 { self.f }".parse::<TokenStream>().unwrap());
+  let mut out: TokenStream = "impl ".parse().unwrap();
+  out.extend([name, TokenTree::Group(Group::new(Delimiter::Brace, body))]);
+  out
+}
+"#;
+  std::fs::write(&pm_rs, pm_src).expect("write proc-macro");
+
+  let rustc_bin = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+  let rustdoc_bin = std::env::var_os("RUSTDOC").unwrap_or_else(|| "rustdoc".into());
+
+  let pm_build = Command::new(&rustc_bin)
+    .args([
+      "--edition=2024",
+      "--crate-type=proc-macro",
+      "--crate-name=pm",
+      "-o",
+    ])
+    .arg(&pm_lib)
+    .arg(&pm_rs)
+    .output()
+    .expect("compile proc-macro");
+  assert!(
+    pm_build.status.success(),
+    "proc-macro build failed:\n{}",
+    String::from_utf8_lossy(&pm_build.stderr)
+  );
+
+  // Print the struct through morandi-codegen's own item printer.
+  let doc_attrs: Vec<syn::Attribute> =
+    lines("```rust\nassert!(false);\n```\n\n    assert!(false);")
+      .iter()
+      .map(|l| attribute(l))
+      .collect();
+  let item: syn::Item = parse_quote! {
+    #[derive(pm::CopyDoc)]
+    pub struct Derived {
+      #(#doc_attrs)*
+      pub f: i32,
+    }
+  };
+  let tokens = item.to_token_stream();
+  let printed = crate::print::item(&item, &tokens, 0).expect("printed struct");
+  assert!(printed.contains("#[allow(rustdoc::all)]"), "{printed}");
+  assert!(printed.contains("cfg_attr("), "{printed}");
+
+  let lib_rs = dir.0.join("lib.rs");
+  let rlib = dir.0.join("libderive_check.rlib");
+  std::fs::write(&lib_rs, format!("extern crate pm;\n{printed}")).expect("write lib.rs");
+
+  let compile = Command::new(&rustc_bin)
+    .args([
+      "--edition=2024",
+      "--crate-type=lib",
+      "--crate-name=derive_check",
+      "--extern",
+    ])
+    .arg(format!("pm={}", pm_lib.display()))
+    .arg("-L")
+    .arg(format!("dependency={}", dir.0.display()))
+    .arg("-o")
+    .arg(&rlib)
+    .arg(&lib_rs)
+    .output()
+    .expect("compile derive_check");
+  assert!(
+    compile.status.success(),
+    "compile derive_check failed:\n{}",
+    String::from_utf8_lossy(&compile.stderr)
+  );
+
+  let test_status = Command::new(&rustdoc_bin)
+    .args([
+      "--test",
+      "--edition=2024",
+      "--crate-name=derive_check",
+      "--extern",
+    ])
+    .arg(format!("derive_check={}", rlib.display()))
+    .arg("--extern")
+    .arg(format!("pm={}", pm_lib.display()))
+    .arg("-L")
+    .arg(format!("dependency={}", dir.0.display()))
+    .arg(&lib_rs)
+    .output()
+    .expect("invoke rustdoc --test on derive_check");
+  let test_stdout = String::from_utf8_lossy(&test_status.stdout);
+  let test_stderr = String::from_utf8_lossy(&test_status.stderr);
+  assert!(
+    test_status.status.success(),
+    "rustdoc --test failed on derive_check:\nstdout:\n{test_stdout}\nstderr:\n{test_stderr}"
+  );
+  assert!(
+    test_stdout.contains("running 0 tests"),
+    "expected zero doctests under derive form, got:\nstdout:\n{test_stdout}\nstderr:\n{test_stderr}"
+  );
+}
+
+#[test]
+fn seeded_adversarial_descriptions_preserve_exact_description_verbatim() {
+  fn struct_with_docs(attrs: Vec<syn::Attribute>) -> syn::Item {
+    syn::Item::Struct(syn::ItemStruct {
+      attrs,
+      vis: syn::Visibility::Public(Default::default()),
+      struct_token: Default::default(),
+      ident: syn::Ident::new("S", proc_macro2::Span::call_site()),
+      generics: Default::default(),
+      fields: syn::Fields::Unit,
+      semi_token: Some(Default::default()),
+    })
+  }
+
+  fn reconstruct_plain(attrs: &[syn::Attribute]) -> String {
+    let raw = plain_doc_literals(attrs);
+    let strip = !raw.is_empty()
+      && raw
+        .iter()
+        .all(|l| !l.contains('\n') && (l.is_empty() || l.starts_with(' ')));
+    raw
+      .iter()
+      .map(|l| {
+        if strip {
+          l.strip_prefix(' ').unwrap_or(l)
+        } else {
+          l.as_str()
+        }
+      })
+      .collect::<Vec<_>>()
+      .join("\n")
+  }
+
   const PIECES: &[&str] = &[
-    "<!--", "-->", "~~~", "~~~~", "```", "`", "[x]", "<a@b.c>", "{.x}", "rust", "    ", "<pre>",
-    "</pre>", "> ", "- ", "\n", " ",
+    "<!--",
+    "-->",
+    "~~~",
+    "~~~~",
+    "```",
+    "`",
+    "[x]",
+    "(Missing#a.b)",
+    "<a@b.c>",
+    "{.x}",
+    "rust",
+    "E+123",
+    "standalone",
+    "'",
+    "\u{202e}",
+    "\u{00a0}",
+    "\r",
+    "|",
+    "://",
+    "https://example.org",
+    " ",
+    "  ",
+    "   ",
+    "    ",
+    "\t",
+    "<pre>",
+    "</pre>",
+    "> ",
+    "- ",
+    "\n",
+    "plain",
+    "word.",
   ];
 
   let mut state: u64 = 0x5EED_D0C5_CAFE_BABE;
@@ -1024,6 +1087,9 @@ fn seeded_adversarial_descriptions_always_pass_rustdoc_safety_check() {
     state as usize
   };
 
+  let mut saw_plain = 0usize;
+  let mut saw_non_plain = 0usize;
+
   for case in 0..20_000 {
     let len = (next() % 12) + 1;
     let mut input = String::new();
@@ -1033,11 +1099,143 @@ fn seeded_adversarial_descriptions_always_pass_rustdoc_safety_check() {
       }
       input.push_str(PIECES[next() % PIECES.len()]);
     }
-    let out = rustdoc(&input);
-    let joined = out.join("\n");
+
+    let plain = is_plain(&input);
+    if plain {
+      saw_plain += 1;
+    } else {
+      saw_non_plain += 1;
+    }
+
+    let doc_lines = lines(&input);
+
+    // Exercise both direct `docs::attribute` items and `vitrina_codegen::StructModel::emit_item`.
+    let item = if case % 4 == 0 {
+      let mut model = StructModel::new(
+        syn::Ident::new("S", proc_macro2::Span::call_site()),
+        StructShape::Named,
+      )
+      .with_vis(parse_quote!(pub));
+      model.set_docs(doc_lines.clone());
+      model.push_field(
+        FieldModel::new(
+          FieldIdent::Named(syn::Ident::new("x", proc_macro2::Span::call_site())),
+          parse_quote!(i32),
+        )
+        .with_docs(doc_lines.clone()),
+      );
+      let tokens = model.emit_item().expect("vitrina emits struct");
+      let file: syn::File = syn::parse2(tokens).expect("parse vitrina items");
+      file.items.into_iter().next().expect("struct item")
+    } else {
+      let attrs: Vec<syn::Attribute> = doc_lines.iter().map(|line| attribute(line)).collect();
+      struct_with_docs(attrs)
+    };
+
+    let tokens = item.to_token_stream();
+    let printed = crate::print::item(&item, &tokens, 0)
+      .unwrap_or_else(|| panic!("case {case} failed to print\ninput:\n{input:?}"));
     assert!(
-      is_safe_rustdoc(&joined),
-      "case {case} failed safety check\ninput:\n{input:?}\noutput:\n{joined:?}"
+      !crate::print::holds_controls(&printed),
+      "case {case}: {printed}"
     );
+    assert!(
+      crate::print::lexer::lex(&printed).is_some(),
+      "case {case} failed lexer:\n{printed}"
+    );
+
+    let reparsed: syn::ItemStruct =
+      syn::parse_str(&printed).unwrap_or_else(|e| panic!("case {case} parse: {e}\n{printed}"));
+    if plain {
+      assert_eq!(
+        rustdoc_allow_count(&reparsed.attrs),
+        0,
+        "case {case}: {printed}"
+      );
+      assert!(
+        cfg_attr_doc_literal(&reparsed.attrs).is_none(),
+        "case {case}: {printed}"
+      );
+      assert_eq!(reconstruct_plain(&reparsed.attrs), input, "case {case}");
+    } else {
+      assert_eq!(
+        rustdoc_allow_count(&reparsed.attrs),
+        1,
+        "case {case}: {printed}"
+      );
+      assert!(
+        plain_doc_literals(&reparsed.attrs).is_empty(),
+        "case {case}: {printed}"
+      );
+      assert!(!printed.contains("///"), "case {case}: {printed}");
+      let literal = cfg_attr_doc_literal(&reparsed.attrs)
+        .unwrap_or_else(|| panic!("case {case} missing cfg_attr doc:\n{printed}"));
+      assert_eq!(
+        literal, input,
+        "case {case} literal did not unescape to exact description"
+      );
+      if let syn::Fields::Named(fields) = &reparsed.fields {
+        let field = fields.named.first().expect("field x");
+        assert_eq!(
+          cfg_attr_doc_literal(&field.attrs).as_deref(),
+          Some(input.as_str()),
+          "case {case} vitrina field literal mismatch"
+        );
+      }
+    }
+
+    // Exercise outer module docs too (plain `///` or non-plain `#[cfg_attr(...)]` + `#[allow(...)]`
+    // before `pub mod`).
+    let module_docs = crate::print::write_module_docs("", &input);
+    let wrapped_mod = format!("{module_docs}pub mod m {{}}\n");
+    assert!(
+      !crate::print::holds_controls(&wrapped_mod),
+      "case {case}: {wrapped_mod}"
+    );
+    assert!(
+      crate::print::lexer::lex(&wrapped_mod).is_some(),
+      "case {case} module failed lexer:\n{wrapped_mod}"
+    );
+    let parsed_mod: syn::ItemMod =
+      syn::parse_str(&wrapped_mod).unwrap_or_else(|e| panic!("case {case} mod parse: {e}"));
+    if plain {
+      assert_eq!(
+        rustdoc_allow_count(&parsed_mod.attrs),
+        0,
+        "case {case}: {wrapped_mod}"
+      );
+      assert!(
+        cfg_attr_doc_literal(&parsed_mod.attrs).is_none(),
+        "case {case}: {wrapped_mod}"
+      );
+      assert!(!module_docs.contains("//!"), "case {case}: {wrapped_mod}");
+      assert_eq!(
+        reconstruct_plain(&parsed_mod.attrs),
+        input,
+        "case {case} mod"
+      );
+    } else {
+      assert_eq!(
+        rustdoc_allow_count(&parsed_mod.attrs),
+        1,
+        "case {case}: {wrapped_mod}"
+      );
+      assert!(
+        plain_doc_literals(&parsed_mod.attrs).is_empty(),
+        "case {case}: {wrapped_mod}"
+      );
+      assert!(!module_docs.contains("///"), "case {case}: {wrapped_mod}");
+      let literal = cfg_attr_doc_literal(&parsed_mod.attrs)
+        .unwrap_or_else(|| panic!("case {case} mod missing cfg_attr doc:\n{wrapped_mod}"));
+      assert_eq!(
+        literal, input,
+        "case {case} module literal did not unescape to exact description"
+      );
+    }
   }
+
+  assert!(
+    saw_plain > 0 && saw_non_plain > 0,
+    "plain={saw_plain}, non_plain={saw_non_plain}"
+  );
 }

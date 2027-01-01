@@ -226,6 +226,15 @@ fn a_doc_comment_is_the_attribute_rustc_hands_a_macro() {
     flatten(&quote::quote!(#[doc = #literal])),
     flat("/// it's\n").unwrap()
   );
+
+  // `is_doc_text` accepts both escaped and unescaped apostrophes, keeping backslashes distinct.
+  assert!(super::is_doc_text(" It's fine.", "\" It\\'s fine.\""));
+  assert!(super::is_doc_text(" It's fine.", "\" It's fine.\""));
+  assert!(super::is_doc_text(" \\'", "\" \\\\\\'\""));
+  assert!(super::is_doc_text(" \\'", "\" \\\\'\""));
+  assert!(!super::is_doc_text(" \\'", "\" \\'\""));
+  assert!(!super::is_doc_text(" It's fine.", "\" It\\u{27}s fine.\""));
+  assert!(!super::is_doc_text(" raw", "r\" raw\""));
 }
 
 #[test]

@@ -463,22 +463,33 @@ fn bare_t_multiline_fence_default_is_encoded_safely_in_new_doc() {
   let docs: Vec<String> = new
     .attrs
     .iter()
-    .filter_map(|attr| {
-      if !attr.path().is_ident("doc") {
-        return None;
+    .filter_map(|attr| match &attr.meta {
+      Meta::NameValue(nv) if nv.path.is_ident("doc") => match &nv.value {
+        syn::Expr::Lit(syn::ExprLit {
+          lit: syn::Lit::Str(lit),
+          ..
+        }) => Some(lit.value()),
+        _ => None,
+      },
+      Meta::List(list) if list.path.is_ident("cfg_attr") => {
+        let args = list
+          .parse_args_with(syn::punctuated::Punctuated::<Meta, syn::Token![,]>::parse_terminated)
+          .ok()?;
+        let Meta::NameValue(nv) = args.iter().nth(1)? else {
+          return None;
+        };
+        if !nv.path.is_ident("doc") {
+          return None;
+        }
+        match &nv.value {
+          syn::Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Str(lit),
+            ..
+          }) => Some(lit.value()),
+          _ => None,
+        }
       }
-      let Meta::NameValue(nv) = &attr.meta else {
-        return None;
-      };
-      if let syn::Expr::Lit(syn::ExprLit {
-        lit: syn::Lit::Str(lit),
-        ..
-      }) = &nv.value
-      {
-        Some(lit.value())
-      } else {
-        None
-      }
+      _ => None,
     })
     .collect();
   let joined = docs.join("\n");
@@ -487,7 +498,9 @@ fn bare_t_multiline_fence_default_is_encoded_safely_in_new_doc() {
     "multiline backtick fence default must use a safe multi-backtick single-line span: {joined}"
   );
   assert!(
-    !docs.iter().any(|line| line.trim_start().starts_with("```")),
+    !joined
+      .lines()
+      .any(|line| line.trim_start().starts_with("```")),
     "constructor doc must never emit a standalone fence line: {docs:#?}"
   );
 }
