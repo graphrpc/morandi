@@ -751,7 +751,6 @@ mod lossless {
       [
         "morandi::syntax::unterminated-string",
         "morandi::syntax::unexpected-token",
-        "morandi::syntax::unexpected-token"
       ]
     );
   }
@@ -1781,8 +1780,9 @@ mod lossless {
   ///   block's mode: the `>>` is two closers, and the first closes the list. The block is never
   ///   entered, so its `>>` is never read as one shift: eight reports, no block and no shift.
   /// - **An object's `}` inside a block clears the count of open `<` its field left,** so the `>>`
-  ///   after it is one shift. Two reports, both at that `}`: the type arguments' missing `>`, which
-  ///   a `}` closing a block around them ends, and the typed form's missing body after them.
+  ///   after it is one shift. One report, at that `}`: the type arguments' missing `>`, which a `}`
+  ///   closing a block around them ends; the typed form builds with no body without reporting the
+  ///   same `}` a second time.
   /// - **A `>>` that a `<` is open across is two closers,** and the next block starts its count at
   ///   zero, so its `>>` is one shift. Three reports in the first block, not one: the `8`, which
   ///   begins no type argument; the second `>`, at which the typed form finds no body, and which
@@ -1826,12 +1826,8 @@ mod lossless {
       &first_of(&answer.tree, K::ConstBlock),
       K::Expression,
     ));
-    held &= answer.reports == 2
-      && errors
-        == [
-          (UNEXPECTED.to_string(), 37..38),
-          (UNEXPECTED.to_string(), 37..38),
-        ]
+    held &= answer.reports == 1
+      && errors == [(UNEXPECTED.to_string(), 37..38)]
       && expression == [K::ObjectValue, K::Shr, K::IntValue];
     seen.push(format!(
       "{text:?}: {} reports {errors:?}, the block's expression {expression:?}",
@@ -3727,7 +3723,7 @@ mod lossless {
         K::ArgumentsDefinition,
         K::InputValueDefinition,
         &["a: Int", "b: Int"][..],
-        5,
+        4,
       ),
     ] {
       let answer = read(text);
@@ -7305,18 +7301,14 @@ mod lossless {
     assert_eq!(syntactic_first(text).map(|(_, span)| span), Some(20..21));
   }
 
-  /// A constant's type parameters cut short at the end of input are two reports at the one `<`: the
-  /// refusal of the parameters, then the `<` left open. The constant adds nothing behind them. It
-  /// is a truncation of a refused part.
+  /// A constant's type parameters cut short at the end of input report the first error at `<`
+  /// alone; the second report at the same `<` span is suppressed.
   #[test]
-  fn a_constants_truncated_type_parameters_are_two_reports_at_the_angle() {
+  fn a_constants_truncated_type_parameters_are_one_report_at_the_angle() {
     let text = "const MAX<T";
     assert_eq!(
       lent(&Lossless::new(), text),
-      [
-        (String::from("morandi::syntax::unexpected-token"), 9..10),
-        (String::from("morandi::syntax::unclosed-delimiter"), 9..10),
-      ],
+      [(String::from("morandi::syntax::unexpected-token"), 9..10)],
       "{text}"
     );
     assert_eq!(
@@ -7386,6 +7378,152 @@ mod lossless {
       );
       assert_eq!(syntactic_first(text), errors.first().cloned(), "{text}");
     }
+  }
+
+  /// Suppressing repeated same-span reports leaves mixed-document recovery intact: surrounding
+  /// structures, definitions, and operations behind each fault survive while every reported error
+  /// span is distinct.
+  #[test]
+  fn same_span_dedup_preserves_surrounding_definitions_and_operations() {
+    let parse_mixed = |text: &str| {
+      let parsed = parse_document(text);
+      let spans: Vec<Range<usize>> = parsed
+        .diagnostics()
+        .iter()
+        .filter(|diagnostic| diagnostic.severity() == Severity::Error)
+        .map(|diagnostic| diagnostic.span())
+        .collect();
+      let tree: SyntaxNode = parsed.syntax();
+      assert_eq!(tree.text().to_string(), text, "{text:?}: round-trip");
+      assert!(parsed.has_errors(), "{text:?}: must report an error");
+      let mut sorted = spans.clone();
+      sorted.sort_by_key(|r| (r.start, r.end));
+      assert!(
+        !sorted.windows(2).any(|pair| pair[0] == pair[1]),
+        "{text:?}: duplicate error span in {spans:?}"
+      );
+      (tree, spans)
+    };
+    let doc_root = |tree: &SyntaxNode| {
+      tree
+        .children()
+        .find(|n: &SyntaxNode| n.kind() == K::Document)
+        .expect("Document root")
+    };
+    let top_of = |tree: &SyntaxNode, kind: K| -> Vec<String> {
+      doc_root(tree)
+        .children()
+        .filter(|n: &SyntaxNode| n.kind() == kind)
+        .map(|n| n.text().to_string().trim().to_string())
+        .collect()
+    };
+
+    // Typed map key with missing `>` keeps the typed key, map, operation, and trailing scalar.
+    let (tree, _) = parse_mixed("scalar S = map!{F<T {x:1} => 2} { q } scalar Next");
+    assert_eq!(
+      top_of(&tree, K::ScalarTypeDefinition),
+      ["scalar S = map!{F<T {x:1} => 2}", "scalar Next"]
+    );
+    assert_eq!(top_of(&tree, K::OperationDefinition), ["{ q }"]);
+    let map_val = tree
+      .descendants()
+      .find(|n: &SyntaxNode| n.kind() == K::MapValue)
+      .expect("MapValue survives");
+    assert!(
+      map_val
+        .descendants()
+        .any(|n| n.kind() == K::TypedObjectValue),
+      "typed map key survives: {}",
+      map_val.text()
+    );
+    assert!(
+      map_val.descendants().any(|n| n.kind() == K::MapEntry),
+      "map entry survives: {}",
+      map_val.text()
+    );
+
+    // Stray `>` in a field default keeps the object type, operation, and trailing scalar,
+    // reporting `>` once.
+    let (tree, spans) = parse_mixed("type T { f: Int = > X } { q } scalar S");
+    assert_eq!(
+      top_of(&tree, K::ObjectTypeDefinition),
+      ["type T { f: Int = > X }"]
+    );
+    assert_eq!(top_of(&tree, K::OperationDefinition), ["{ q }"]);
+    assert_eq!(top_of(&tree, K::ScalarTypeDefinition), ["scalar S"]);
+    assert_eq!(
+      spans.iter().filter(|r| **r == (18..19)).count(),
+      1,
+      "stray `>` reported once: {spans:?}"
+    );
+
+    // Unmatched `{` inside type arguments leaves the following shorthand operation separate.
+    let (tree, _) = parse_mixed("scalar S = F<{> { q: f }");
+    assert_eq!(top_of(&tree, K::ScalarTypeDefinition), ["scalar S = F<{>"]);
+    assert_eq!(top_of(&tree, K::OperationDefinition), ["{ q: f }"]);
+
+    // Nested empty generic list consumes its own `>` so outer typed value keeps `(1)`.
+    let (tree, _) = parse_mixed("const X: T = const { Box<Foo<>>(1) }");
+    assert_eq!(
+      top_of(&tree, K::ConstDefinition),
+      ["const X: T = const { Box<Foo<>>(1) }"]
+    );
+    let typed = tree
+      .descendants()
+      .find(|n: &SyntaxNode| n.kind() == K::TypedValue)
+      .expect("outer TypedValue survives");
+    assert_eq!(typed.text().to_string().trim(), "Box<Foo<>>(1)");
+
+    // Empty list type inside a const value list consumes its own `]` so `, 2` survives.
+    let (tree, _) = parse_mixed("const X: T = const { [Box<[]>(1), 2] }");
+    assert_eq!(
+      top_of(&tree, K::ConstDefinition),
+      ["const X: T = const { [Box<[]>(1), 2] }"]
+    );
+    let list = tree
+      .descendants()
+      .find(|n: &SyntaxNode| n.kind() == K::ListValue)
+      .expect("ListValue survives");
+    assert!(
+      list.descendants().any(|n| n.kind() == K::TypedValue),
+      "first element TypedValue survives: {}",
+      list.text()
+    );
+    let ints: Vec<String> = list
+      .descendants()
+      .filter(|n: &SyntaxNode| n.kind() == K::IntValue)
+      .map(|n| n.text().to_string().trim().to_string())
+      .collect();
+    assert_eq!(ints, ["1", "2"]);
+
+    // `mod ) scalar S` reports `)` once and keeps the trailing scalar.
+    let (tree, spans) = parse_mixed("mod ) scalar S");
+    assert_eq!(top_of(&tree, K::ModDefinition).len(), 1);
+    assert_eq!(top_of(&tree, K::ScalarTypeDefinition), ["scalar S"]);
+    assert_eq!(
+      spans.iter().filter(|r| **r == (4..5)).count(),
+      1,
+      "`)` reported once: {spans:?}"
+    );
+
+    // Field argument default cut by `}` reports `}` once and keeps the trailing `scalar S`.
+    let (tree, spans) = parse_mixed("type T { f(x: Int = } scalar S");
+    assert_eq!(top_of(&tree, K::ScalarTypeDefinition), ["scalar S"]);
+    assert_eq!(
+      spans.iter().filter(|r| **r == (20..21)).count(),
+      1,
+      "`}}` reported once: {spans:?}"
+    );
+
+    // Generic list inside list type cut by `}` reports `}` once and keeps `type T` & `scalar S`.
+    let (tree, spans) = parse_mixed("type T { f: [Box<} scalar S");
+    assert_eq!(top_of(&tree, K::ObjectTypeDefinition).len(), 1);
+    assert_eq!(top_of(&tree, K::ScalarTypeDefinition), ["scalar S"]);
+    assert_eq!(
+      spans.iter().filter(|r| **r == (17..18)).count(),
+      1,
+      "`}}` reported once: {spans:?}"
+    );
   }
 
   // ── Through the analyzer ───────────────────────────────────────────────────────────────────
