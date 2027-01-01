@@ -246,3 +246,45 @@ fn argument_collections_commit_malformed_members_and_report_unclosed_parens() {
     ErrorData::Unclosed(Unclosed::Parentheses)
   ));
 }
+
+#[test]
+fn single_argument_reserves_exact_capacity() {
+  let empty = drive_str(ast::Arguments::graphqlx, "()").unwrap();
+  assert_eq!(empty.into_arguments().capacity(), 0);
+
+  let one = drive_str(ast::Arguments::graphqlx, "(x: $v)")
+    .unwrap()
+    .into_arguments();
+  assert_eq!(one.len(), 1);
+  assert_eq!(one.capacity(), 1);
+
+  let two = drive_str(ast::Arguments::graphqlx, "(a: 1, b: 2)")
+    .unwrap()
+    .into_arguments();
+  assert_eq!(two.len(), 2);
+
+  let empty_const = drive_str(ast::ConstArguments::graphqlx, "()").unwrap();
+  assert_eq!(empty_const.into_arguments().capacity(), 0);
+
+  let one_const = drive_str(ast::ConstArguments::graphqlx, "(x: 1)")
+    .unwrap()
+    .into_arguments();
+  assert_eq!(one_const.len(), 1);
+  assert_eq!(one_const.capacity(), 1);
+
+  let two_const = drive_str(ast::ConstArguments::graphqlx, "(a: 1, b: 2)")
+    .unwrap()
+    .into_arguments();
+  assert_eq!(two_const.len(), 2);
+
+  let one_schema = drive_str(ast::ConstArguments::graphqlx_schema, "(x: 1)")
+    .unwrap()
+    .into_arguments();
+  assert_eq!(one_schema.len(), 1);
+  assert_eq!(one_schema.capacity(), 1);
+
+  let two_schema = drive_str(ast::ConstArguments::graphqlx_schema, "(a: 1, b: 2)")
+    .unwrap()
+    .into_arguments();
+  assert_eq!(two_schema.len(), 2);
+}

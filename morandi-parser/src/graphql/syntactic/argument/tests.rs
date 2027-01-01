@@ -350,3 +350,40 @@ fn arguments_matches_frozen_verdicts() {
   // A missing `(` yields an empty collection rather than erroring.
   assert!(drive_str(|inp| Arguments::<_>::graphql(inp).map(|_| ()), "x").is_ok());
 }
+
+#[test]
+fn single_argument_reserves_exact_capacity() {
+  let absent = drive_str(Arguments::<_>::graphql, "").unwrap();
+  assert_eq!(absent.into_arguments().capacity(), 0);
+
+  let empty = drive_str(Arguments::<_>::graphql, "()").unwrap();
+  assert_eq!(empty.into_arguments().capacity(), 0);
+
+  let one = drive_str(Arguments::<_>::graphql, "(x: $v)")
+    .unwrap()
+    .into_arguments();
+  assert_eq!(one.len(), 1);
+  assert_eq!(one.capacity(), 1);
+
+  let two = drive_str(Arguments::<_>::graphql, "(a: 1, b: 2)")
+    .unwrap()
+    .into_arguments();
+  assert_eq!(two.len(), 2);
+
+  let absent_const = drive_str(ConstArguments::<_>::graphql, "").unwrap();
+  assert_eq!(absent_const.into_arguments().capacity(), 0);
+
+  let empty_const = drive_str(ConstArguments::<_>::graphql, "()").unwrap();
+  assert_eq!(empty_const.into_arguments().capacity(), 0);
+
+  let one_const = drive_str(ConstArguments::<_>::graphql, "(x: 1)")
+    .unwrap()
+    .into_arguments();
+  assert_eq!(one_const.len(), 1);
+  assert_eq!(one_const.capacity(), 1);
+
+  let two_const = drive_str(ConstArguments::<_>::graphql, "(a: 1, b: 2)")
+    .unwrap()
+    .into_arguments();
+  assert_eq!(two_const.len(), 2);
+}
