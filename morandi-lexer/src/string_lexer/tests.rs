@@ -1001,11 +1001,17 @@ fn a_bare_unicode_escape_reads_alike_from_text_and_bytes() {
 /// `Unterminated` after the count, where no cap reaches it.
 #[test]
 fn an_inline_literal_keeps_sixteen_errors_and_counts_the_rest() {
+  const TOTAL: usize = if cfg!(miri) { 40 } else { 1000 };
+  const OMITTED: usize = TOTAL - 16;
   for (literal, omitted, unterminated) in [
-    (format!("\"{}\"", "\\q".repeat(1000)), 984, false),
-    (format!("\"{}\"", "\\q".repeat(1001)), 985, false),
-    (format!("\"{}", "\\q".repeat(1000)), 984, true),
-    (format!("\"{}\nx", "\\q".repeat(1000)), 984, true),
+    (format!("\"{}\"", "\\q".repeat(TOTAL)), OMITTED, false),
+    (
+      format!("\"{}\"", "\\q".repeat(TOTAL + 1)),
+      OMITTED + 1,
+      false,
+    ),
+    (format!("\"{}", "\\q".repeat(TOTAL)), OMITTED, true),
+    (format!("\"{}\nx", "\\q".repeat(TOTAL)), OMITTED, true),
   ] {
     let len = if unterminated { 18 } else { 17 };
 
@@ -1043,8 +1049,9 @@ fn an_inline_literal_keeps_sixteen_errors_and_counts_the_rest() {
 /// keeps the first sixteen, each at its own byte, and counts the other 984.
 #[test]
 fn a_block_literal_keeps_sixteen_errors_and_counts_the_rest() {
+  const TOTAL: usize = if cfg!(miri) { 40 } else { 1000 };
   let mut literal = b"\"\"\"".to_vec();
-  literal.resize(3 + 1000, 0xFF);
+  literal.resize(3 + TOTAL, 0xFF);
   literal.extend_from_slice(b"\"\"\"");
   let errors = LitStr::try_from(literal.as_slice()).expect_err("not UTF-8");
   assert_eq!(errors.len(), 17);
@@ -1054,5 +1061,5 @@ fn a_block_literal_keeps_sixteen_errors_and_counts_the_rest() {
       StringError::UnsupportedCharacter(Lexeme::Range(SimpleSpan::new(3 + at, 4 + at)))
     );
   }
-  assert_eq!(errors[16], StringError::Omitted(984));
+  assert_eq!(errors[16], StringError::Omitted(TOTAL - 16));
 }

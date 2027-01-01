@@ -852,11 +852,12 @@ fn capped<State: core::fmt::Debug>(
 /// from the first of them to the last; and the next line lexes.
 #[test]
 fn a_comment_keeps_sixteen_errors_and_counts_the_rest() {
+  const TOTAL: usize = if cfg!(miri) { 40 } else { 1000 };
   let mut doc = b"#".to_vec();
-  doc.resize(1 + 1000, 0xFF);
+  doc.resize(1 + TOTAL, 0xFF);
   doc.extend_from_slice(b"\nx");
   let kept: Vec<Unknown> = (1..17).map(|at| (at..at + 1, 0xFF, at)).collect();
-  let counted = vec![(17..1001, 984)];
+  let counted = vec![(17..1 + TOTAL, TOTAL - 16)];
 
   let mut lexer = Steps::<SyntacticLexer<'_, [u8]>>::new(doc.as_slice());
   let Some(Err(errors)) = lexer.lex() else {
