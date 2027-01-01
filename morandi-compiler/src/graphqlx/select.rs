@@ -26,12 +26,21 @@
 //!   union of what is given, input objects, and on none that its type arguments make one of what is
 //!   given and what is answered, since no field can have either. A list, a set or a map of objects
 //!   can be a union's member, and no fragment asks for one yet: that is said as it is.
+//! - **A spread and an inline fragment** stand where some object is both of the type there and of
+//!   the type that they are on, or they are `fragment-spread-is-possible`: [`possible`] says which
+//!   objects a type's values are of, and when nobody knows. Where the `!` of a type argument alone
+//!   keeps the two apart, that is what is said: [`spelling`].
+//! - **No fragment spreads itself,** at whatever depth and by way of whichever others, over every
+//!   package: the fragments that all come back to one another are
+//!   `fragment-spreads-must-not-form-cycles` once, at the first one's spread on the shortest way
+//!   round.
 //!
 //! An extension that the orphan rule refuses gives a type nothing here: no field, and no interface.
 //!
 //! What was refused is not judged: below a field that is not there, and in the braces of what is on
-//! no type, nothing is looked at, so that one mistake is one report. Neither is what is of a type
-//! that somebody else refuses, nor an operation that he does, such as one that a dependency writes:
+//! no type, or on one that no value there is of, nothing is looked at, so that one mistake is one
+//! report. Neither is what is of a type that somebody else refuses, nor an operation that he does,
+//! such as one that a dependency writes:
 //!
 //! - **At a field and at an operation's root** a type that did not resolve, or from which nothing
 //!   can be chosen though no scalar and no enum is meant, is always the schema's mistake. It is said
@@ -39,6 +48,8 @@
 //! - **At a condition** the document writes the type itself. Nothing is said where an error stands in
 //!   what is written there, or in a definition that it names, by way of however many aliases;
 //!   otherwise the condition is refused, once the rules have spoken: [`HeldBack`] has it until then.
+//! - **Where two types may share an object** by what somebody has refused, an entry or a member that
+//!   names nothing, nothing is said, and neither is it of a spread that names no fragment.
 //! - **Nothing is lost:** where the whole analysis would end without any error, the first thing that
 //!   was passed over is refused.
 //!
@@ -47,16 +58,18 @@
 //! `Limits::max_selection_steps` pays a step for each thing that is looked at, before it is, and
 //! whatever is found in it: a selection; an argument that is given, and one that is taken; a
 //! definition and an extension of a type, and each field and each interface in them; a list, a set,
-//! a map and a `NonZero` around a type, and that type; a member of a union, and any other definition
-//! that a help could name; the names on the path by which a module can write it, and the globs that
-//! may bring it there; and what `Types`' rebuild counts of a type that is read under another's
-//! arguments; and where a type is judged or built, each of its arguments, those among them that no
-//! text writes, since a default fills them. [`Budget`] hands each of them out. A type's fields by
-//! their names, what a type holds, which objects are of which interface, and what a module calls a
-//! type are looked at once, and kept. Past the bound the definition is `resource-limit`, at its
-//! name, and nothing more is held against types in it, nor in any after it. What [`HeldBack`] asks
-//! at the end no step pays for: it goes once through what each condition that it has writes, and
-//! once through each alias that one of them names.
+//! a map and a `NonZero` around a type, and that type; a member of a union, an instantiation that
+//! is written and any other definition that two types could share, or that a help could name; the
+//! names on the path by which a module can write it, and the globs that may bring it there; and
+//! what `Types`' rebuild counts of a type that is read under another's arguments; and where a type
+//! is judged or built, each of its arguments, those among them that no text writes, since a default
+//! fills them. [`Budget`] hands each of them out. A type's fields by their names, what a type
+//! holds, which objects are of which interface or union, and what a module calls a type are looked
+//! at once, and kept. Past the bound the definition is `resource-limit`, at its name, and nothing
+//! more is held against types in it, nor in any after it; and no circle is looked for. The circles
+//! take one pass over the selections, whose number `Limits::max_selections` bounds. What
+//! [`HeldBack`] asks at the end no step pays for: it goes once through what each condition that it
+//! has writes, and once through each alias that one of them names.
 
 use core::cell::Cell;
 use std::{
@@ -68,6 +81,8 @@ use std::{
 
 use tokora::diagnostic::Location;
 
+use crate::kernel::scc;
+
 use super::{
   builtin::{ALLOC, CORE, TYPE},
   declare::Declarations,
@@ -75,8 +90,8 @@ use super::{
   id::{DefId, MemberId, ModuleId, SelectionId, Sym, TyId, TypeExprId, dense},
   instantiate::binding,
   model::{
-    Collection, Contribution, DefKind, Executable, ModelBuilder, Primitive, Root, RootOperation,
-    Selected, SelectedField, SelectionKind, Shape,
+    Collection, Contribution, DefKind, Executable, Keys, ModelBuilder, Primitive, Root,
+    RootOperation, Selected, SelectedField, SelectionKind, Shape,
   },
   package::Tier,
   positions::{Class, Fits},
@@ -85,10 +100,15 @@ use super::{
   rules::{Accepted, accepted},
   set::ROOT,
   source::SourceMap,
-  types::{Counter, Stop, Types, unions::OwnMember},
+  types::{Counter, Stop, Types},
 };
 
+mod possible;
 mod say;
+mod spelling;
+
+use possible::{Meeting, Objects};
+use spelling::Classes;
 
 /// Holds what each operation and each fragment of `builder` selects against the types it is
 /// selected from, reporting into `reporter`. `sources` says which package wrote what, and `values`
@@ -116,8 +136,12 @@ pub(crate) fn select(
     scopes,
     sources,
     values,
-    string: binding(declarations, builder, ALLOC, TYPE, b"string"),
-    non_zero: binding(declarations, builder, CORE, TYPE, b"NonZero"),
+    keys: Keys {
+      map_key: binding(declarations, builder, CORE, TYPE, b"MapKey"),
+      non_zero: binding(declarations, builder, CORE, TYPE, b"NonZero"),
+      string: binding(declarations, builder, ALLOC, TYPE, b"string"),
+      id: binding(declarations, builder, ALLOC, TYPE, b"id"),
+    },
     types,
     builder,
     reporter,
@@ -126,7 +150,8 @@ pub(crate) fn select(
     fields: BTreeMap::new(),
     held: BTreeMap::new(),
     fits: Fits::default(),
-    objects: None,
+    objects: Objects::default(),
+    classes: Classes::default(),
     called: BTreeMap::new(),
     places: BTreeMap::new(),
     held_back,
@@ -144,6 +169,7 @@ pub(crate) fn select(
       }
     }
   }
+  select.circles();
 }
 
 /// What is left of `Limits::max_selection_steps`. Whatever the phase looks at it takes from here,
@@ -195,7 +221,7 @@ struct Braces {
   next: SelectionId,
   /// One past its last.
   end: SelectionId,
-  /// The type it chooses from: a named one, an object, an interface or a union.
+  /// The type it chooses from: an object, an interface or a union, written nullable.
   on: TyId,
   /// Whether it chooses the field of a subscription's root, which events answer.
   events: bool,
@@ -302,10 +328,9 @@ struct Select<'s, 'd, 'x, 'p> {
   scopes: &'s Scopes<'x>,
   sources: &'s SourceMap,
   values: &'s RawValues<'p>,
-  /// `alloc`'s `string`, the type of `__typename`.
-  string: Option<DefId>,
-  /// `core`'s `NonZero`.
-  non_zero: Option<DefId>,
+  /// The definitions that the language gives a meaning of their own: `string` among them, the type
+  /// of `__typename`, and `NonZero`.
+  keys: Keys,
   types: &'s mut Types,
   builder: &'s mut ModelBuilder,
   reporter: &'s mut Reporter,
@@ -318,9 +343,10 @@ struct Select<'s, 'd, 'x, 'p> {
   held: BTreeMap<TyId, Held>,
   /// Which types stand where.
   fits: Fits,
-  /// The objects without type parameters that write each interface, by the interface as a closed
-  /// type, written nullable, for a help: `None` until one asks.
-  objects: Option<BTreeMap<TyId, Vec<DefId>>>,
+  /// The objects that the types asked for are of.
+  objects: Objects,
+  /// Which types are one but for the `!` of a type argument.
+  classes: Classes,
   /// What each module that asked calls a type: `None` where no path there means it.
   called: BTreeMap<(ModuleId, DefId), Option<Spelled>>,
   /// Where each type stands that a message had to name so.
@@ -331,6 +357,17 @@ struct Select<'s, 'd, 'x, 'p> {
   generic_roots: BTreeSet<DefId>,
   /// Whether the root package has a schema to extend: `None` until a missing root asks.
   extends: Option<bool>,
+}
+
+/// One spread of a fragment in another, or in itself.
+#[derive(Clone, Copy)]
+struct Edge {
+  /// The fragment that writes it, by its place among the operations and fragments.
+  from: u32,
+  /// The fragment that it names, by its.
+  to: u32,
+  /// The spread.
+  at: SelectionId,
 }
 
 impl Select<'_, '_, '_, '_> {
@@ -359,7 +396,7 @@ impl Select<'_, '_, '_, '_> {
     let first = Braces {
       next: SelectionId::new(executable.selections.start()),
       end: SelectionId::new(executable.selections.end()),
-      on,
+      on: self.nullable(on)?,
       events: executable.operation == Some(RootOperation::Subscription),
     };
     self.braces(first)
@@ -432,6 +469,58 @@ impl Select<'_, '_, '_, '_> {
     Ok(None)
   }
 
+  /// Holds the spread of `fragment`, `selection`, against the type that `braces`, which it stands in,
+  /// choose from.
+  fn spread(
+    &mut self,
+    selection: &Selected,
+    fragment: Option<DefId>,
+    braces: Braces,
+  ) -> Result<(), Stop> {
+    let Some(fragment) = fragment else {
+      // A name that names none is refused where it is resolved.
+      self.held_back.pass_over(selection.location);
+      return Ok(());
+    };
+    if let Some(ty) = self.fragment_on(fragment)? {
+      self.stands(selection, braces.on, ty, Some(fragment))?;
+    }
+    Ok(())
+  }
+
+  /// The type that the fragment `def` is on: `None` when nothing can be chosen from it, or it is
+  /// somebody else's to refuse it, which comes out at the fragment.
+  fn fragment_on(&mut self, def: DefId) -> Result<Option<TyId>, Stop> {
+    let condition = self.builder.def_condition(def);
+    let written = condition.and_then(|condition| self.builder.occurrence(condition)?.ty);
+    let Some(ty) = written else {
+      return Ok(None);
+    };
+    Ok((self.chosen(ty)? == Chosen::Something).then_some(ty))
+  }
+
+  /// Whether some value of `on`, which `selection` stands on, can be of `ty`, the type that it is
+  /// on, an inline fragment or the spread of `fragment`: reported where none can.
+  fn stands(
+    &mut self,
+    selection: &Selected,
+    on: TyId,
+    ty: TyId,
+    fragment: Option<DefId>,
+  ) -> Result<bool, Stop> {
+    let ty = self.nullable(ty)?;
+    let meeting = self.meet(on, ty)?;
+    match meeting {
+      Meeting::Shared => {}
+      Meeting::Never => {
+        let spelling = self.apart_by_spelling(on, ty)?;
+        self.never(selection, on, ty, fragment, spelling)?;
+      }
+      Meeting::Refused => self.held_back.pass_over(selection.location),
+    }
+    Ok(meeting != Meeting::Never)
+  }
+
   /// Whether `ty` is a list, a set or a map, and something can be chosen from what it holds.
   fn holds_objects(&mut self, ty: TyId) -> Result<bool, Stop> {
     let held = self.held(ty)?;
@@ -473,7 +562,8 @@ impl Select<'_, '_, '_, '_> {
     Ok(unfit.is_none())
   }
 
-  /// Walks the selections in `first`, the braces of one definition, and in all below them.
+  /// Walks the selections in `first`, the braces of one definition, and in all below them: what each
+  /// chooses from is written nullable.
   fn braces(&mut self, first: Braces) -> Result<(), Stop> {
     let mut open: Vec<Braces> = vec![first];
     while let Some(braces) = open.last_mut() {
@@ -493,20 +583,26 @@ impl Select<'_, '_, '_, '_> {
         ..here
       };
       let below = match selection.kind {
-        SelectionKind::Field(field) => {
-          self
-            .field(id, &selection, field, here)?
-            .map(|on: TyId| Braces {
-              on,
-              events: false,
-              ..inner
-            })
+        SelectionKind::Field(field) => match self.field(id, &selection, field, here)? {
+          Some(on) => Some(Braces {
+            on: self.nullable(on)?,
+            events: false,
+            ..inner
+          }),
+          None => None,
+        },
+        SelectionKind::Spread(fragment) => {
+          self.spread(&selection, fragment, here)?;
+          None
         }
-        SelectionKind::Spread => None,
         SelectionKind::Inline(None) => Some(inner),
-        SelectionKind::Inline(Some(condition)) => self
-          .condition(condition)?
-          .map(|on: TyId| Braces { on, ..inner }),
+        SelectionKind::Inline(Some(condition)) => match self.condition(condition)? {
+          Some(ty) if self.stands(&selection, here.on, ty, None)? => Some(Braces {
+            on: self.nullable(ty)?,
+            ..inner
+          }),
+          _ => None,
+        },
       };
       open.extend(below);
     }
@@ -557,7 +653,7 @@ impl Select<'_, '_, '_, '_> {
 
   /// `__typename`: a `string`, which takes nothing and which nothing can be chosen from.
   fn typename(&mut self, id: SelectionId, selection: &Selected) -> Result<(), Stop> {
-    if let Some(string) = self.string {
+    if let Some(string) = self.keys.string {
       let ty = self.builder.intern_named(string, &[], true);
       self.builder.set_selected(id, None, ty);
     }
@@ -787,7 +883,7 @@ impl Select<'_, '_, '_, '_> {
         match self.builder.def_collection(def) {
           Some(Collection::Map) => (*args.get(1)?, Around::Map),
           Some(Collection::Set) => (*args.first()?, Around::Several),
-          _ if self.non_zero == Some(def) => {
+          _ if self.keys.non_zero == Some(def) => {
             let argument = *args.first()?;
             refused = refused || !self.is_integer(argument);
             (argument, held.around)
@@ -820,15 +916,20 @@ impl Select<'_, '_, '_, '_> {
     }
   }
 
-  /// How the definition at hand names the first objects of `on`, a type of the interface or the
-  /// union `def`, that have a field named `name`, at most `most` of them: only those that it can
-  /// name, and that have no type parameters.
-  fn having(&mut self, on: TyId, def: DefId, name: Sym, most: usize) -> Result<Vec<Named>, Stop> {
-    let objects = if self.builder.def_kind(def) == Some(DefKind::Union) {
-      self.members(on, def)?
-    } else {
-      self.objects_of(on)?
-    };
+  /// How the definition at hand names the first objects of `on`, an interface or a union, that have
+  /// a field named `name`, at most `most` of them: only those that it can name, and that have no
+  /// type parameters.
+  fn having(&mut self, on: TyId, name: Sym, most: usize) -> Result<Vec<Named>, Stop> {
+    self.learn(on)?;
+    let mut objects: Vec<DefId> = Vec::new();
+    for object in self.budget.each(self.objects.of(on)) {
+      if let Some(Shape::Named(def)) = self.builder.ty_shape(*object?)
+        && self.builder.type_param_count(def) == 0
+      {
+        objects.push(def);
+      }
+    }
+    objects.sort_unstable();
     let mut named = Vec::new();
     for object in objects {
       if named.len() == most {
@@ -855,9 +956,15 @@ impl Select<'_, '_, '_, '_> {
   }
 
   /// What the module of the definition at hand calls the type `def`: `None` where no path there
-  /// means it. It is found once for each module that asks, and paid for then.
+  /// means it.
   fn call(&mut self, def: DefId) -> Result<Option<Named>, Stop> {
-    let Some(from) = self.builder.def_module(self.within) else {
+    self.call_within(self.within, def)
+  }
+
+  /// What the module of the definition `within` calls the type `def`: `None` where no path there
+  /// means it. It is found once for each module that asks, and paid for then.
+  fn call_within(&mut self, within: DefId, def: DefId) -> Result<Option<Named>, Stop> {
+    let Some(from) = self.builder.def_module(within) else {
       return Ok(None);
     };
     if !self.called.contains_key(&(from, def)) {
@@ -876,37 +983,6 @@ impl Select<'_, '_, '_, '_> {
     }))
   }
 
-  /// The objects without type parameters that `on`, a type of the union `def`, has for members of its
-  /// own, each member paid for.
-  fn members(&mut self, on: TyId, def: DefId) -> Result<Vec<DefId>, Stop> {
-    let members: Vec<TypeExprId> = self
-      .budget
-      .each(self.builder.so_far().unions().members(def))
-      .map(|member: Result<&OwnMember, Stop>| member.map(|member: &OwnMember| member.occurrence))
-      .collect::<Result<_, Stop>>()?;
-    let mut objects = Vec::new();
-    for member in members {
-      let written = self.builder.occurrence(member).and_then(|member| member.ty);
-      let Some(written) = written else {
-        continue;
-      };
-      if let Some(ty) = self.under(written, on, def)?
-        && let Some(Shape::Named(object)) = self.builder.ty_shape(ty)
-        && self.is_plain_object(object)
-      {
-        objects.push(object);
-      }
-    }
-    objects.sort_unstable();
-    objects.dedup();
-    Ok(objects)
-  }
-
-  /// Whether `def` is an object without type parameters.
-  fn is_plain_object(&self, def: DefId) -> bool {
-    self.builder.def_kind(def) == Some(DefKind::Object) && self.builder.type_param_count(def) == 0
-  }
-
   /// `ty`, written nullable, each of its arguments paid for where that has to be made.
   fn nullable(&mut self, ty: TyId) -> Result<TyId, Stop> {
     if !self.builder.ty_non_null(ty) {
@@ -918,41 +994,87 @@ impl Select<'_, '_, '_, '_> {
     Ok(self.builder.intern_nullness(ty, false))
   }
 
-  /// The objects without type parameters that write the interface `on`, a closed type, among what
-  /// they implement, each paid for.
-  fn objects_of(&mut self, on: TyId) -> Result<Vec<DefId>, Stop> {
-    let on = self.nullable(on)?;
-    if self.objects.is_none() {
-      let mut entries: Vec<(TypeExprId, DefId)> = Vec::new();
-      for object in self.budget.each(self.builder.so_far().defs()) {
-        let object = object?;
-        if !self.is_plain_object(object) {
-          continue;
+  /// Reports the fragments that all come back to one another, once for all of them, by whichever
+  /// spreads: also by one that can bring nothing where it stands, as GraphQL has it.
+  fn circles(&mut self) {
+    let count = self.builder.executable_count();
+    let mut edges: Vec<Edge> = Vec::new();
+    for from in 0..count {
+      let Some(executable) = self.builder.executable(from) else {
+        break;
+      };
+      if executable.operation.is_some() {
+        continue;
+      }
+      for at in executable.selections {
+        if let Some(selection) = self.builder.selected_at(at)
+          && let SelectionKind::Spread(Some(fragment)) = selection.kind
+          && let Some(to) = self.builder.executable_index(fragment)
+        {
+          edges.push(Edge {
+            from: dense(from),
+            to: dense(to),
+            at,
+          });
         }
-        for part in self.parts(object) {
-          for entry in self.budget.each(part?.implements()) {
-            entries.push((*entry?, object));
+      }
+    }
+    if edges.is_empty() {
+      return;
+    }
+    let row = |node: u32| -> &[Edge] {
+      let first = edges.partition_point(|edge: &Edge| edge.from < node);
+      let rest = edges.get(first..).unwrap_or_default();
+      let len = rest.partition_point(|edge: &Edge| edge.from == node);
+      rest.get(..len).unwrap_or_default()
+    };
+    let group = scc::components(count, |node: usize, successors: &mut Vec<u32>| {
+      successors.extend(row(dense(node)).iter().map(|edge: &Edge| edge.to));
+    });
+    let of = |node: u32| group.get(node as usize).copied();
+    // From the least fragment of each circle, breadth first within it, until a spread leads back:
+    // how each fragment was reached.
+    let mut reached: Vec<Option<Edge>> = vec![None; count];
+    let mut said: Vec<Vec<Edge>> = Vec::new();
+    for least in 0..dense(count) {
+      if of(least) != Some(least) {
+        continue;
+      }
+      let mut next = vec![least];
+      let mut back = None;
+      while back.is_none() && !next.is_empty() {
+        let mut after = Vec::new();
+        for node in next {
+          for &edge in row(node) {
+            if edge.to == least {
+              back = back.or(Some(edge));
+            } else if of(edge.to) == Some(least)
+              && let Some(slot) = reached.get_mut(edge.to as usize)
+              && slot.is_none()
+            {
+              *slot = Some(edge);
+              after.push(edge.to);
+            }
           }
         }
+        next = after;
       }
-      let mut objects: BTreeMap<TyId, Vec<DefId>> = BTreeMap::new();
-      for (entry, object) in entries {
-        let Some(written) = self.builder.occurrence(entry).and_then(|entry| entry.ty) else {
-          continue;
-        };
-        let interface = self.nullable(written)?;
-        let of = objects.entry(interface).or_default();
-        if of.last() != Some(&object) {
-          of.push(object);
-        }
+      let Some(mut edge) = back else {
+        continue;
+      };
+      let mut way = vec![edge];
+      while edge.from != least
+        && let Some(before) = reached.get(edge.from as usize).copied().flatten()
+      {
+        edge = before;
+        way.push(edge);
       }
-      self.objects = Some(objects);
+      way.reverse();
+      said.push(way);
     }
-    let objects = self.objects.as_ref().and_then(|objects| objects.get(&on));
-    self
-      .budget
-      .each(objects.into_iter().flatten().copied())
-      .collect()
+    for way in said {
+      self.spreads_itself(&way);
+    }
   }
 }
 

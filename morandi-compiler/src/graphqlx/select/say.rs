@@ -26,13 +26,18 @@ use crate::graphqlx::{
   types::{Limit, Spent, Stop, shown, shown_by, unions::Flattened},
 };
 
-use super::{Around, Braces, Condition, Held, HeldBack, Named, Select, Supplied};
+use super::{
+  Around, Braces, Condition, Edge, Held, HeldBack, Named, Select, Supplied, spelling::Spelling,
+};
 
 /// How many fields of a type a help lists.
 pub(super) const FIELDS_SHOWN: usize = 6;
 
 /// How many types a help names, when more than that would do.
 const TYPES_SHOWN: usize = 2;
+
+/// How many fragments between a message names.
+const FRAGMENTS_SHOWN: usize = 4;
 
 /// Which objects have a field that the type at hand has not.
 struct Having {
@@ -204,7 +209,7 @@ impl Select<'_, '_, '_, '_> {
     let kind = self.builder.def_kind(def);
     let mut on = shown(self.builder, braces.on, false);
     let help = match kind {
-      Some(DefKind::Interface | DefKind::Union) => self.chosen_below(braces.on, def, field)?,
+      Some(DefKind::Interface | DefKind::Union) => self.chosen_below(braces.on, field)?,
       _ => None,
     };
     let help = match help {
@@ -234,15 +239,10 @@ impl Select<'_, '_, '_, '_> {
     Ok(())
   }
 
-  /// Which objects of `on`, a type of the interface or the union `def`, have the field `field`, as
-  /// a help says it: `None` where the definition at hand can name none that has one.
-  fn chosen_below(
-    &mut self,
-    on: TyId,
-    def: DefId,
-    field: SelectedField,
-  ) -> Result<Option<Having>, Stop> {
-    let having = self.having(on, def, field.name(), TYPES_SHOWN.saturating_add(1))?;
+  /// Which objects of `on`, an interface or a union, have the field `field`, as a help says it:
+  /// `None` where the definition at hand can name none that has one.
+  fn chosen_below(&mut self, on: TyId, field: SelectedField) -> Result<Option<Having>, Stop> {
+    let having = self.having(on, field.name(), TYPES_SHOWN.saturating_add(1))?;
     let builder = &*self.builder;
     let name = |named: &Named| match &named.path {
       Some(path) => path.clone(),
@@ -270,6 +270,7 @@ impl Select<'_, '_, '_, '_> {
     // What a subscription's root answers is one event, and `__typename` is none; and it is a
     // `string`, which a package of the lowest tier has not.
     let typename = self
+      .keys
       .string
       .is_some_and(|string: DefId| self.may_name(string));
     let typename = (typename && !braces.events).then_some(&b"__typename"[..]);
@@ -323,23 +324,37 @@ impl Select<'_, '_, '_, '_> {
   /// `ty` as a message names it beside another type of the same name: each definition in it by the
   /// path that means it where the definition at hand stands, or else by where it stands itself.
   fn by_path(&mut self, ty: TyId) -> Result<String, Stop> {
+    self
+      .by_path_within(self.within, ty)
+      .map(|(path, _): (String, bool)| path)
+  }
+
+  /// `ty` with each definition in it by the path that means it where the definition `within` stands,
+  /// or else by where it stands itself; and whether it can be written so there: each has such a path,
+  /// and nothing of the type is cut off.
+  fn by_path_within(&mut self, within: DefId, ty: TyId) -> Result<(String, bool), Stop> {
     let mut defs: BTreeSet<DefId> = BTreeSet::new();
     shown_by(self.builder, ty, false, |def: DefId| {
       defs.insert(def);
       String::new()
     });
     let mut paths: BTreeMap<DefId, String> = BTreeMap::new();
+    let mut all = true;
     for def in defs {
-      let path = self.call(def)?.and_then(|named: Named| named.path);
-      let path = match path {
+      let called = self.call_within(within, def)?;
+      let path = match called.and_then(|named: Named| named.path) {
         Some(path) => path,
-        None => self.place(def)?,
+        None => {
+          all = false;
+          self.place(def)?
+        }
       };
       paths.insert(def, path);
     }
-    Ok(shown_by(self.builder, ty, false, |def: DefId| {
+    let (path, whole) = shown_by(self.builder, ty, false, |def: DefId| {
       paths.get(&def).cloned().unwrap_or_default()
-    }))
+    });
+    Ok((path, all && whole))
   }
 
   /// Where `def` stands, as a message names it that can write no path of it: found once, and paid for
@@ -354,6 +369,125 @@ impl Select<'_, '_, '_, '_> {
     let place = self.scopes.place(self.builder, def);
     self.places.insert(def, place.clone());
     Ok(place)
+  }
+
+  /// No object is both of `on`, the type that `selection`, an inline fragment or the spread of
+  /// `fragment`, stands on, and of `ty`, the type that it is on. Where `spelling` says so the two are
+  /// told apart by how they are written, and may be one in a schema: that is said as it is.
+  pub(super) fn never(
+    &mut self,
+    selection: &Selected,
+    on: TyId,
+    ty: TyId,
+    fragment: Option<DefId>,
+    spelling: Option<Spelling>,
+  ) -> Result<(), Stop> {
+    let (mut here, mut there) = (
+      shown(self.builder, on, false),
+      shown(self.builder, ty, false),
+    );
+    if here == there {
+      (here, there) = (self.by_path(on)?, self.by_path(ty)?);
+    }
+    let instead = match spelling.and_then(|spelling: Spelling| spelling.instead) {
+      // It is written where the type is: in the braces at hand, or where the fragment stands.
+      Some(instead) => {
+        let (path, written) = self.by_path_within(fragment.unwrap_or(self.within), instead)?;
+        written.then_some(path)
+      }
+      None => None,
+    };
+    let builder = &*self.builder;
+    let name = fragment.map(|fragment: DefId| Excerpt(builder.def_name(fragment)));
+    let never = if self.object(on).is_some() {
+      format!("a `{here}` is never a `{there}`")
+    } else {
+      format!("no type is both a `{here}` and a `{there}`")
+    };
+    let (why, label, help) = match (spelling, instead) {
+      (None, _) => (
+        if fragment.is_some() {
+          ""
+        } else {
+          ", so this chooses nothing"
+        },
+        "no value here is of this type",
+        format!("choose from `{here}` here, or stand it where a `{there}` can be"),
+      ),
+      (Some(_), instead) => (
+        " as they are written: the `!` of a type argument alone tells them apart",
+        "another `!` in a type argument",
+        match (instead, &name) {
+          (Some(instead), Some(name)) => format!("write `{instead}` as the type of `{name}`"),
+          (Some(instead), None) => format!("write `{instead}`"),
+          (None, _) => {
+            String::from("write the type argument with its `!` in both types, or in neither")
+          }
+        },
+      ),
+    };
+    let mut report =
+      Diagnostic::builder(validation::FRAGMENT_SPREAD_IS_POSSIBLE, selection.location)
+        .primary_label(label)
+        .help(help);
+    report = match name {
+      Some(name) => report.message(format!("`{name}` is on `{there}`, and {never}{why}")),
+      None => report.message(format!("{never}{why}")),
+    };
+    let condition = fragment
+      .and_then(|fragment: DefId| builder.def_condition(fragment))
+      .and_then(|condition| builder.occurrence(condition));
+    if let Some(condition) = condition {
+      report = report.label(condition.location, "the fragment is on this type");
+    }
+    self.reporter.report(report.build());
+    Ok(())
+  }
+
+  /// The fragment that writes the first spread of `way` spreads itself: each spread names the
+  /// fragment that writes the next, and the last the first.
+  pub(super) fn spreads_itself(&mut self, way: &[Edge]) {
+    let builder = &*self.builder;
+    let at = |edge: &Edge| {
+      builder
+        .selected_at(edge.at)
+        .map(|selection: Selected| selection.location)
+    };
+    let name = |index: u32| {
+      let of = builder.executable(index as usize);
+      Excerpt(of.map_or(&b""[..], |of| builder.def_name(of.def)))
+    };
+    let [first, rest @ ..] = way else {
+      return;
+    };
+    let Some(place) = at(first) else {
+      return;
+    };
+    let mut message = format!("the fragment `{}` spreads itself", name(first.from));
+    let mut between = rest.iter().map(|edge: &Edge| name(edge.from));
+    if let Some(one) = between.next() {
+      message.push_str(&format!(", by way of `{one}`"));
+      for one in between.by_ref().take(FRAGMENTS_SHOWN - 1) {
+        message.push_str(&format!(", `{one}`"));
+      }
+      let more = between.count();
+      if more > 0 {
+        message.push_str(&format!(" and {more} more"));
+      }
+    }
+    let mut report = Diagnostic::builder(validation::FRAGMENT_SPREADS_MUST_NOT_FORM_CYCLES, place)
+      .message(message)
+      .primary_label("this comes back to the fragment");
+    if let Some(last) = rest.last()
+      && let Some(at) = at(last)
+    {
+      report = report.label(at, "by this spread");
+    }
+    self.reporter.report(
+      report
+        .help("an answer has an end: write the fields out as deep as they are wanted")
+        .build(),
+    );
   }
 
   /// `member`, a field of `def` that takes the arguments `taken`, does not take `one`. The selection
