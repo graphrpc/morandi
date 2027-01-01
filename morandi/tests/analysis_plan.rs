@@ -13,7 +13,7 @@ use morandi::analysis::graphqlx::{
 /// query Q($all: bool!, $few: bool!) {
 ///   node {
 ///     id
-///     ... on Product { ...Card stock @include(if: $all) stock @skip(if: $few) }
+///     ... on Product { ...Card stock @include(if: $all) { count } stock @skip(if: $few) { count } }
 ///   }
 /// }
 /// ```
@@ -24,7 +24,12 @@ type Product implements Node { id: id!  name: string!  stock: [Stock!] }\n\
 type Shop implements Node { id: id! }\n\
 type Stock { count: i32! }\n\
 fragment Card on Product { name }\n\
-query Q($all: bool!, $few: bool!) { __typename }\n\
+query Q($all: bool!, $few: bool!) {\n\
+  node {\n\
+    id\n\
+    ... on Product { ...Card stock @include(if: $all) { count } stock @skip(if: $few) { count } }\n\
+  }\n\
+}\n\
 query Other { __typename }\n";
 
 fn named<'a>(model: &'a Model, name: &str) -> Def<'a> {

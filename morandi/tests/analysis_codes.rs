@@ -504,47 +504,57 @@ const SHARED_VALIDATION: &[(Code, Rule, &str)] = &[
   (
     validation::VALUES_OF_CORRECT_TYPE,
     Rule::ValuesOfCorrectType,
-    "query Q($a: Int = true) { a }",
+    "extend type Query { b(c: Int): Int } query Q { b(c: true) }",
   ),
   (
     validation::INPUT_OBJECT_FIELD_NAMES,
     Rule::InputObjectFieldNames,
-    "input I { a: Int } query Q($a: I = {b: 1}) { a }",
+    "input I { a: Int } extend type Query { b(c: I): Int } query Q { b(c: { d: 1 }) }",
   ),
   (
     validation::INPUT_OBJECT_FIELD_UNIQUENESS,
     Rule::InputObjectFieldUniqueness,
-    "input I { a: Int } query Q($a: I = {a: 1, a: 2}) { a }",
+    "input I { a: Int } extend type Query { b(c: I): Int } query Q { b(c: {a: 1, a: 2}) }",
   ),
   (
     validation::INPUT_OBJECT_REQUIRED_FIELDS,
     Rule::InputObjectRequiredFields,
-    "input I { a: Int! } query Q($a: I = {}) { a }",
+    "input I { a: Int! } extend type Query { b(c: I): Int } query Q { b(c: {}) }",
   ),
   (
     validation::DIRECTIVES_ARE_DEFINED,
     Rule::DirectivesAreDefined,
-    "query Q($a: Int @b) { a }",
+    "query Q { a @b }",
   ),
   (
     validation::DIRECTIVES_ARE_IN_VALID_LOCATIONS,
     Rule::DirectivesAreInValidLocations,
-    "query Q($a: Int @skip(if: true)) { a }",
+    "query Q @skip(if: true) { a }",
   ),
   (
     validation::DIRECTIVES_ARE_UNIQUE_PER_LOCATION,
     Rule::DirectivesAreUniquePerLocation,
-    "directive @d on VARIABLE_DEFINITION query Q($a: Int @d @d) { a }",
+    "query Q { a @skip(if: true) @skip(if: false) }",
   ),
   (
     validation::VARIABLE_UNIQUENESS,
     Rule::VariableUniqueness,
-    "query Q($a: Int, $a: Int) { a }",
+    "extend type Query { b(c: Int): Int } query Q($a: Int, $a: Int) { b(c: $a) }",
   ),
   (
     validation::VARIABLES_ARE_INPUT_TYPES,
     Rule::VariablesAreInputTypes,
-    "query Q($a: Query) { a }",
+    "extend type Query { b(c: Int): Int } query Q($a: Query) { b(c: $a) }",
+  ),
+  (
+    validation::ALL_VARIABLES_USED,
+    Rule::AllVariablesUsed,
+    "query Q($a: Int) { a }",
+  ),
+  (
+    validation::ALL_VARIABLE_USAGES_ARE_ALLOWED,
+    Rule::AllVariableUsagesAreAllowed,
+    "extend type Query { b(c: Int!): Int } query Q($a: Int) { b(c: $a) }",
   ),
   (
     validation::NO_SCHEMA_INTROSPECTION,

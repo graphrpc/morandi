@@ -451,10 +451,17 @@ fn a_refused_name_leaves_a_definition_without_selections() {
     format!("of({long}: 1) {{ ok }}"),
     format!("... on Wrap<{long}> {{ ...F }} ...F ok"),
     format!("... on Wrap<Wrap<{long}>> {{ ok }}"),
+    // What an argument is given, and what is applied to a selection.
+    format!("of(a: ${long}) {{ ok }}"),
+    format!("of(a: [{long}]) {{ ok }}"),
+    format!("ok @{long}"),
+    format!("... @tag(a: ${long}) {{ ok }}"),
+    format!("...F @tag<Wrap<{long}>>(a: 1)"),
   ] {
     let source = format!(
       "type Query {{ child: Child }} type Child {{ ok: Int child: Child of(a: Int): Child }} \
        type Wrap<T> {{ ok: T }} fragment F on Child {{ ok of(a: 1) {{ ok }} }} \
+       directive @tag(a: Int) on FIELD | INLINE_FRAGMENT | FRAGMENT_SPREAD \
        query Q {{ child {{ ok child {{ of(a: 1) {{ ok }} {selected} ok }} ok }} child {{ ok }} }} \
        query R {{ child {{ ok }} }} fragment G on Child {{ ok }}"
     );

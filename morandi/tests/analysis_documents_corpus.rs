@@ -15,8 +15,7 @@ use std::collections::BTreeSet;
 
 use morandi::{
   analysis::graphqlx::{
-    Analysis, Diagnostic, Layout, Limits, Options, Package, SourceFile, Tier, analyze, schema,
-    validation,
+    Analysis, Diagnostic, Layout, Limits, Options, Package, SourceFile, Tier, analyze, validation,
   },
   diagnostic::{Code, Diagnose},
   validator::Rule,
@@ -68,10 +67,43 @@ const HELD: &[(Rule, Code)] = &[
     Rule::FragmentSpreadIsPossible,
     validation::FRAGMENT_SPREAD_IS_POSSIBLE,
   ),
+  (
+    Rule::ValuesOfCorrectType,
+    validation::VALUES_OF_CORRECT_TYPE,
+  ),
+  (
+    Rule::InputObjectFieldNames,
+    validation::INPUT_OBJECT_FIELD_NAMES,
+  ),
+  (
+    Rule::InputObjectRequiredFields,
+    validation::INPUT_OBJECT_REQUIRED_FIELDS,
+  ),
+  (
+    Rule::InputObjectFieldUniqueness,
+    validation::INPUT_OBJECT_FIELD_UNIQUENESS,
+  ),
+  (
+    Rule::DirectivesAreDefined,
+    validation::DIRECTIVES_ARE_DEFINED,
+  ),
+  (
+    Rule::DirectivesAreInValidLocations,
+    validation::DIRECTIVES_ARE_IN_VALID_LOCATIONS,
+  ),
+  (
+    Rule::DirectivesAreUniquePerLocation,
+    validation::DIRECTIVES_ARE_UNIQUE_PER_LOCATION,
+  ),
   (Rule::VariableUniqueness, validation::VARIABLE_UNIQUENESS),
   (
     Rule::VariablesAreInputTypes,
     validation::VARIABLES_ARE_INPUT_TYPES,
+  ),
+  (Rule::AllVariablesUsed, validation::ALL_VARIABLES_USED),
+  (
+    Rule::AllVariableUsagesAreAllowed,
+    validation::ALL_VARIABLE_USAGES_ARE_ALLOWED,
   ),
   (
     Rule::NoSchemaIntrospection,
@@ -98,16 +130,7 @@ const FALLS_AWAY: &[(Rule, &str)] = &[
 const TO_COME: &[Rule] = &[
   Rule::SingleRootField,
   Rule::FieldSelectionMerging,
-  Rule::ValuesOfCorrectType,
-  Rule::InputObjectFieldNames,
-  Rule::InputObjectFieldUniqueness,
-  Rule::InputObjectRequiredFields,
-  Rule::DirectivesAreDefined,
-  Rule::DirectivesAreInValidLocations,
-  Rule::DirectivesAreUniquePerLocation,
   Rule::AllVariableUsesDefined,
-  Rule::AllVariablesUsed,
-  Rule::AllVariableUsagesAreAllowed,
 ];
 
 /// `document`, whose first operation has a name.
@@ -149,10 +172,7 @@ fn each_rule_is_accounted_for() {
   }
   assert_eq!(listed.len(), Rule::ALL.len());
   for (_, code) in HELD {
-    assert!(
-      validation::ALL.contains(code) || schema::ALL.contains(code),
-      "{code}"
-    );
+    assert!(validation::ALL.contains(code), "{code}");
   }
 }
 

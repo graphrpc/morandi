@@ -1067,7 +1067,8 @@ fn a_types_own_default_asks_for_nothing() {
 /// file leaves one out in silence.
 #[test]
 fn a_document_is_told_to_have_no_item() {
-  let text = "type Query { a: Int }\nquery Search($a: Int) { a }\nfragment Card on Query { a }\n";
+  let text = "type Query { a(b: Int): Int }\nquery Search($b: Int) { a(b: $b) }\n\
+              fragment Card on Query { a }\n";
   let analysis = analyze(&[("schema.graphqlx", text)]);
   assert!(analysis.is_ok(), "{:#?}", analysis.diagnostics());
   let output = generate(&analysis, &CodegenOptions::new());

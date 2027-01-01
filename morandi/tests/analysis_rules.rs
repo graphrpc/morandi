@@ -81,6 +81,9 @@ const VARIABLE_UNIQUENESS: &str = "morandi::validation::variable-uniqueness";
 const VARIABLES_ARE_INPUT_TYPES: &str = "morandi::validation::variables-are-input-types";
 const OPERATION_OUTSIDE: &str = "morandi::graphqlx::operation-outside-root";
 
+/// The validator's code for a variable that its operation declares and nothing uses.
+const ALL_VARIABLES_USED: &str = "morandi::validation::all-variables-used";
+
 /// GraphQL's codes for a definition that holds members and holds none, by its kind.
 const EMPTY_FIELDS_DEFINITION: &str = "morandi::schema::empty-fields-definition";
 const EMPTY_UNION_MEMBERS: &str = "morandi::schema::empty-union-members";
@@ -3013,6 +3016,7 @@ const FIXTURES: &[(Code, Fixture)] = &[
     a_variable_typed_by_an_object,
   ),
   (Code::new(OPERATION_OUTSIDE), a_dependencys_operation),
+  (Code::new(ALL_VARIABLES_USED), a_variable_that_nothing_uses),
   (Code::new(EMPTY_FIELDS_DEFINITION), an_empty_type),
   (Code::new(EMPTY_UNION_MEMBERS), an_empty_union),
   (Code::new(EMPTY_ENUM_VALUES), an_empty_enum),
@@ -3172,6 +3176,11 @@ fn an_extension_of_a_dependencys_type() -> Analysis {
 /// A root package that adds a field to `__Type`: the schema builder's fixture for the kind.
 fn a_field_added_to_a_meta_type() -> Analysis {
   analyze_one("type Query { ok: Int } extend type __Type { extra: Int }")
+}
+
+/// A root package with an operation that declares a variable and gives it to nothing.
+fn a_variable_that_nothing_uses() -> Analysis {
+  analyze_one("type Query { a: Int } query Q($n: Int) { a }")
 }
 
 /// A root package that declares an enum with a type parameter.
