@@ -1,0 +1,744 @@
+//! Which objects the values of a type are of, and whether two types share one.
+//!
+//! An object is itself, and of the interfaces that it writes among what it implements, read under
+//! its type arguments: `Page<Product>` can be a `Listing<Product>` and no `Listing<Stock>`. An
+//! interface's objects are those that write it, a generic one's once for each instantiation that
+//! the program writes. A union's are its flattened members that are objects, and the objects of
+//! those that are interfaces. What an extension writes that the orphan rule refuses is none of it.
+//!
+//! **An instantiation that nobody writes** can be reached all the same, through the type arguments
+//! of another. So two interfaces share an object too where a generic one is of both under some type
+//! arguments, whether the program writes those or not: `Page<T>`, which implements `Listing<T>` and
+//! `Node`, stands for some object that is a `Listing<Product>` and a `Node`, and for none that is a
+//! `Listing<Product>` and a `Listing<Stock>`. Arguments that the bounds of its parameters rule out
+//! are none: where `T` is a key, no `Page<[Product]>` is of anything. All bounds are held against one
+//! set of arguments, so what one of them says of a parameter holds for the others. A parameter that
+//! the two interfaces and the bounds leave open is given whatever fits it. **Possible means that the
+//! bounds hold:** whether such an instantiation would be legal in each of its members is not asked.
+//!
+//! **What was refused is not judged:** an object with an entry that names no interface may be of
+//! any, and a union with a member that names nothing, with none, or on a circle, may have any
+//! object. What is wrong is said there, and nothing here. An entry says something of its own object
+//! alone: two types of which that object is neither share none for it.
+//!
+//! What is found is kept: an object's interfaces, the objects of every interface, all at once when
+//! one is asked for first, and those of each union. Whatever is looked at is paid for before, as
+//! everywhere in the phase.
+
+use std::{
+  collections::{BTreeMap, BTreeSet},
+  vec,
+  vec::Vec,
+};
+
+use crate::graphqlx::{
+  id::{DefId, TyId, TypeExprId},
+  model::{DefKind, Shape, Steps, TypeBound},
+  types::{
+    Stop,
+    unions::{FlatMember, Flattened},
+  },
+};
+
+use super::Select;
+
+/// Whether some object is of two types.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Meeting {
+  /// One is, or could be.
+  Shared,
+  /// None is.
+  Never,
+  /// Nobody asks, since something that the answer turns on was refused already, where it is
+  /// written: an entry of an object that names no interface, a member of a union that names
+  /// nothing, or a union that has none, or itself among them.
+  Refused,
+}
+
+/// What an object writes that it implements.
+struct Implemented {
+  /// The interfaces, sorted.
+  interfaces: Vec<TyId>,
+  /// Whether each entry names one.
+  whole: bool,
+}
+
+/// What is known of which object is of which type. Each type here is written nullable, and each
+/// list is sorted.
+#[derive(Default)]
+pub(super) struct Objects {
+  /// The interfaces of each object asked for.
+  implemented: BTreeMap<TyId, Implemented>,
+  /// The objects of every interface that has one, once `found`, and of each union asked for.
+  of: BTreeMap<TyId, Vec<TyId>>,
+  /// Whether something keeps the members of each union asked for from being known.
+  unknown: BTreeMap<TyId, bool>,
+  /// The generic objects that write each interface, by its definition, once `found`.
+  generic: BTreeMap<DefId, Vec<DefId>>,
+  /// Whether the objects of every interface are here.
+  found: bool,
+  /// The objects that have an entry that names no interface, once `found`.
+  loose: Vec<Loose>,
+}
+
+/// An object with an entry that names no interface.
+#[derive(Clone, Copy)]
+enum Loose {
+  /// A closed type, written nullable.
+  Ty(TyId),
+  /// A generic definition, whose arguments nobody may have written.
+  Generic(DefId),
+}
+
+impl Objects {
+  /// The objects of `ty`, an interface or a union that was asked for.
+  pub(super) fn of(&self, ty: TyId) -> &[TyId] {
+    self.of.get(&ty).map_or(&[], |objects| objects.as_slice())
+  }
+
+  /// The interfaces that have an object, once found, and the unions that were asked for.
+  pub(super) fn asked(&self) -> Vec<TyId> {
+    self.of.keys().copied().collect()
+  }
+
+  /// The interfaces of `object`, one that was asked for, or any other type that was.
+  pub(super) fn interfaces(&self, object: TyId) -> &[TyId] {
+    self
+      .implemented
+      .get(&object)
+      .map_or(&[], |written| written.interfaces.as_slice())
+  }
+}
+
+/// What is known of the arguments of a generic definition, by the place of the parameter.
+type Arguments = BTreeMap<u32, Argument>;
+
+/// What is known of the argument for a type parameter.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Argument {
+  /// It, written nullable.
+  ty: TyId,
+  /// Whether it has a `!` of its own: `None` where the parameter is written `T!` alone, which is
+  /// non-null under either.
+  non_null: Option<bool>,
+}
+
+impl Select<'_, '_, '_, '_> {
+  /// Whether some object is both of `a` and of `b`, each an object, an interface or a union,
+  /// written nullable. A type is of itself, also when no object is of it.
+  pub(super) fn meet(&mut self, a: TyId, b: TyId) -> Result<Meeting, Stop> {
+    if a == b {
+      return Ok(Meeting::Shared);
+    }
+    for ty in [a, b] {
+      if self.members_unknown(ty)? {
+        return Ok(Meeting::Refused);
+      }
+    }
+    let (object, def, ty) = match (self.object(a), self.object(b)) {
+      (Some(_), Some(_)) => return Ok(Meeting::Never),
+      (Some(def), None) => (a, def, b),
+      (None, Some(def)) => (b, def, a),
+      (None, None) => return self.interfaces_meet(a, b),
+    };
+    if self.is_of(object, def, ty)? {
+      return Ok(Meeting::Shared);
+    }
+    let written = self.objects.implemented.get(&object);
+    let loose = written.is_some_and(|written: &Implemented| !written.whole);
+    if loose && self.has_interface(ty)? {
+      return Ok(Meeting::Refused);
+    }
+    Ok(Meeting::Never)
+  }
+
+  /// Whether `ty` is an interface, or a union that has one for a member.
+  fn has_interface(&mut self, ty: TyId) -> Result<bool, Stop> {
+    let members = self.members(ty)?;
+    Ok(
+      members
+        .iter()
+        .any(|&member: &TyId| self.is_interface(member)),
+    )
+  }
+
+  /// Whether an object that is of one of `a` and `b` has an entry that names no interface, and may
+  /// have meant one of the other: nobody asks whether the two share an object then. `open` and `others`
+  /// are their members that say something of an object that the program does not write.
+  fn may_have_meant(
+    &mut self,
+    (a, open): (TyId, &[TyId]),
+    (b, others): (TyId, &[TyId]),
+  ) -> Result<bool, Stop> {
+    if self.objects.loose.is_empty() {
+      return Ok(false);
+    }
+    let (one, other) = (self.has_interface(a)?, self.has_interface(b)?);
+    // What names nothing may have meant an interface, and no other type.
+    if !one && !other {
+      return Ok(false);
+    }
+    for at in 0..self.objects.loose.len() {
+      self.budget.pay()?;
+      let Some(&loose) = self.objects.loose.get(at) else {
+        break;
+      };
+      if (other && self.has_loose(a, open, loose)?) || (one && self.has_loose(b, others, loose)?) {
+        return Ok(true);
+      }
+    }
+    Ok(false)
+  }
+
+  /// Whether `loose` is of `ty`, an interface or a union whose objects are found, and whose members
+  /// that say something of an object that the program does not write are `open`.
+  fn has_loose(&self, ty: TyId, open: &[TyId], loose: Loose) -> Result<bool, Stop> {
+    let object = match loose {
+      Loose::Ty(object) => return Ok(self.objects.of(ty).binary_search(&object).is_ok()),
+      Loose::Generic(object) => object,
+    };
+    for member in self.budget.each(open) {
+      let Some(Shape::Named(def)) = self.builder.ty_shape(*member?) else {
+        continue;
+      };
+      let writes = self.objects.generic.get(&def);
+      if def == object || writes.is_some_and(|by: &Vec<DefId>| by.binary_search(&object).is_ok()) {
+        return Ok(true);
+      }
+    }
+    Ok(false)
+  }
+
+  /// Whether `ty` is an interface.
+  pub(super) fn is_interface(&self, ty: TyId) -> bool {
+    matches!(
+      self.builder.ty_shape(ty),
+      Some(Shape::Named(def)) if self.builder.def_kind(def) == Some(DefKind::Interface)
+    )
+  }
+
+  /// Whether some object is both of `a` and of `b`, neither of which is one.
+  fn interfaces_meet(&mut self, a: TyId, b: TyId) -> Result<Meeting, Stop> {
+    self.learn(a)?;
+    self.learn(b)?;
+    let (one, other) = (self.objects.of(a), self.objects.of(b));
+    let (few, many) = if one.len() <= other.len() {
+      (one, other)
+    } else {
+      (other, one)
+    };
+    for object in self.budget.each(few) {
+      if many.binary_search(object?).is_ok() {
+        return Ok(Meeting::Shared);
+      }
+    }
+    let (members, others) = (self.open_members(a)?, self.open_members(b)?);
+    for &one in &members {
+      for &other in &others {
+        if self.can_meet(one, other)? {
+          return Ok(Meeting::Shared);
+        }
+      }
+    }
+    if self.may_have_meant((a, &members), (b, &others))? {
+      return Ok(Meeting::Refused);
+    }
+    Ok(Meeting::Never)
+  }
+
+  /// Whether something keeps the members of `ty`, where it is a union, or of one among them, from
+  /// being known: one that names no type, or that is a union on a circle or without any.
+  fn members_unknown(&mut self, ty: TyId) -> Result<bool, Stop> {
+    let Some(Shape::Named(def)) = self.builder.ty_shape(ty) else {
+      return Ok(false);
+    };
+    if self.builder.def_kind(def) != Some(DefKind::Union) {
+      return Ok(false);
+    }
+    if let Some(&unknown) = self.objects.unknown.get(&ty) {
+      return Ok(unknown);
+    }
+    let flat = self
+      .types
+      .flat(self.builder, self.budget.steps(), Flattened::Ty(ty))?;
+    let mut unknown = !self.types.flat_whole(flat);
+    if !unknown {
+      let mut unions: Vec<DefId> = vec![def];
+      for member in self.budget.each(self.types.flat_unions(flat)) {
+        if let Some(Shape::Named(def)) = self.builder.ty_shape(member?.ty) {
+          unions.push(def);
+        }
+      }
+      unions.sort_unstable();
+      unions.dedup();
+      for union in unions {
+        if !self.names_all(union)? {
+          unknown = true;
+          break;
+        }
+      }
+    }
+    self.objects.unknown.insert(ty, unknown);
+    Ok(unknown)
+  }
+
+  /// Whether each member that the union `def` writes names a type that is there.
+  fn names_all(&self, def: DefId) -> Result<bool, Stop> {
+    for part in self.parts(def) {
+      for member in self.budget.each(part?.union_members()) {
+        if !self.names(*member?) {
+          return Ok(false);
+        }
+      }
+    }
+    Ok(true)
+  }
+
+  /// Whether the occurrence `written` names a type that is there.
+  fn names(&self, written: TypeExprId) -> bool {
+    let occurrence = self.builder.occurrence(written);
+    occurrence
+      .and_then(|written| self.builder.ty_shape(written.ty?))
+      .is_some_and(|shape: Shape| !matches!(shape, Shape::Unresolved))
+  }
+
+  /// Whether some object that the program does not write is of both `a` and `b`, each an object
+  /// that a union has for a member, or an interface: one that is written is found before.
+  fn can_meet(&mut self, a: TyId, b: TyId) -> Result<bool, Stop> {
+    self.budget.pay()?;
+    match (self.object(a), self.object(b)) {
+      (Some(_), Some(_)) => return Ok(a == b),
+      (Some(def), None) => return self.is_of(a, def, b),
+      (None, Some(def)) => return self.is_of(b, def, a),
+      (None, None) => {}
+    }
+    let (Some(Shape::Named(one)), Some(Shape::Named(other))) =
+      (self.builder.ty_shape(a), self.builder.ty_shape(b))
+    else {
+      return Ok(false);
+    };
+    let of = |interface: DefId| self.objects.generic.get(&interface);
+    let (Some(objects), Some(others)) = (of(one), of(other)) else {
+      return Ok(false);
+    };
+    let mut both: Vec<DefId> = Vec::new();
+    for object in self.budget.each(objects) {
+      let object = object?;
+      if others.binary_search(object).is_ok() {
+        both.push(*object);
+      }
+    }
+    for object in both {
+      if self.is_of_both(object, (one, a), (other, b))? {
+        return Ok(true);
+      }
+    }
+    Ok(false)
+  }
+
+  /// Whether some type arguments make `object`, a generic one, of both interfaces, each with its
+  /// definition.
+  fn is_of_both(
+    &mut self,
+    object: DefId,
+    (one, a): (DefId, TyId),
+    (other, b): (DefId, TyId),
+  ) -> Result<bool, Stop> {
+    let mut entries: Vec<(DefId, TyId)> = Vec::new();
+    for entry in self.entries(object)? {
+      let written = self.builder.occurrence(entry).and_then(|entry| entry.ty);
+      if let Some(written) = written
+        && let Some(Shape::Named(interface)) = self.builder.ty_shape(written)
+      {
+        entries.push((interface, written));
+      }
+    }
+    for &(of, entry) in &entries {
+      let mut arguments = Arguments::new();
+      if of != one || !self.solves(entry, a, &mut arguments)? {
+        continue;
+      }
+      for &(of, entry) in &entries {
+        self.budget.pay()?;
+        if of != other {
+          continue;
+        }
+        // Each goes on from what the first says of the arguments, and not from one another.
+        self.budget.pay_for(arguments.len())?;
+        let mut arguments = arguments.clone();
+        if self.solves(entry, b, &mut arguments)? && self.fits_bounds(object, arguments)? {
+          return Ok(true);
+        }
+      }
+    }
+    Ok(false)
+  }
+
+  /// Whether some type arguments of `object`, a generic one, among them `arguments`, are what its
+  /// bounds ask for. What a parameter could be given that nothing says anything of is not looked for.
+  ///
+  /// A bound is asked once its parameter has an argument, and may say what others are. Where it can
+  /// say that in more ways than one each is followed by itself, with the bounds that are left, until
+  /// one holds for all of them. So the order of the bounds changes how many steps it takes, and never
+  /// the answer. Each way is paid for before it is followed.
+  fn fits_bounds(&mut self, object: DefId, arguments: Arguments) -> Result<bool, Stop> {
+    let bounds = self.builder.def_bounds(object).len();
+    self.budget.pay_for(bounds)?;
+    let mut open: Vec<(Arguments, Vec<usize>)> = vec![(arguments, (0..bounds).collect())];
+    while let Some((arguments, mut left)) = open.pop() {
+      let bounds = self.builder.def_bounds(object);
+      let mut next = None;
+      for one in self.budget.each(left.iter().enumerate()) {
+        let (place, &at) = one?;
+        if let Some(&bound) = bounds.get(at)
+          && let Some(argument) = arguments.get(&bound.parameter())
+        {
+          next = Some((place, bound, argument.ty));
+          break;
+        }
+      }
+      // No bound that is left is of a parameter that has an argument.
+      let Some((place, bound, argument)) = next else {
+        return Ok(true);
+      };
+      left.remove(place);
+      let ways = self.ways_to_fit(bound, argument, arguments)?;
+      for way in ways.into_iter().rev() {
+        self.budget.pay_for(left.len())?;
+        open.push((way, left.clone()));
+      }
+    }
+    Ok(false)
+  }
+
+  /// The ways in which `argument`, a closed type, is what `bound` asks for where the parameters of
+  /// its definition are given `arguments`: each is those, with what it says of the others. There is
+  /// none where it is not, and only `arguments` themselves where they are one, since any other says
+  /// more. A bound that names no interface is refused where it is written, and asks for nothing.
+  fn ways_to_fit(
+    &mut self,
+    bound: TypeBound,
+    argument: TyId,
+    arguments: Arguments,
+  ) -> Result<Vec<Arguments>, Stop> {
+    let written = self.builder.occurrence(bound.interface());
+    let Some(interface) = written.and_then(|written| written.ty) else {
+      return Ok(vec![arguments]);
+    };
+    let Some(Shape::Named(asked)) = self.builder.ty_shape(interface) else {
+      return Ok(vec![arguments]);
+    };
+    if !self.is_interface(interface) || self.builder.ty_non_null(interface) {
+      return Ok(vec![arguments]);
+    }
+    let def = match self.builder.ty_shape(argument) {
+      Some(Shape::Named(def)) => def,
+      Some(Shape::List(_)) => return Ok(Vec::new()),
+      _ => return Ok(vec![arguments]),
+    };
+    if self.builder.ty_closed(interface) {
+      // A `NonZero` that is no key is of what is no integer, and is refused for that.
+      if self.keys.map_key == Some(asked) && self.keys.non_zero == Some(def) {
+        return Ok(vec![arguments]);
+      }
+      let left = self.budget.steps().left();
+      let mut steps = Steps::counted(left);
+      let fits = self
+        .builder
+        .judge(&self.keys, argument, interface, &mut steps);
+      let taken = left.saturating_sub(steps.left());
+      self.budget.steps().take(taken);
+      return Ok(if fits.ok_or(Stop::Steps)? {
+        vec![arguments]
+      } else {
+        Vec::new()
+      });
+    }
+    self.learn_implemented(argument, def)?;
+    let mut candidates: Vec<TyId> = Vec::new();
+    if def == asked {
+      candidates.push(argument);
+    }
+    for declared in self.budget.each(self.objects.interfaces(argument)) {
+      let &declared = declared?;
+      if matches!(self.builder.ty_shape(declared), Some(Shape::Named(def)) if def == asked) {
+        candidates.push(declared);
+      }
+    }
+    let mut ways: Vec<Arguments> = Vec::new();
+    for declared in candidates {
+      self.budget.pay_for(arguments.len())?;
+      let mut way = arguments.clone();
+      if self.solves(interface, declared, &mut way)? {
+        if way == arguments {
+          return Ok(vec![arguments]);
+        }
+        ways.push(way);
+      }
+    }
+    Ok(ways)
+  }
+
+  /// Whether some type arguments make `pattern`, which a generic definition writes, the closed type
+  /// `ty`: `arguments` has what is known of them, by the place of the parameter, and gets what is
+  /// found.
+  fn solves(&mut self, pattern: TyId, ty: TyId, arguments: &mut Arguments) -> Result<bool, Stop> {
+    self.budget.pay()?;
+    // A type that names a parameter twice at each level is compared in its distinct nodes.
+    let mut seen: BTreeSet<(TyId, TyId)> = BTreeSet::new();
+    let mut open = vec![(self.nullable(pattern)?, ty)];
+    while let Some((pattern, ty)) = open.pop() {
+      if pattern == ty || !seen.insert((pattern, ty)) {
+        continue;
+      }
+      let non_null = (
+        self.builder.ty_non_null(pattern),
+        self.builder.ty_non_null(ty),
+      );
+      match (self.builder.ty_shape(pattern), self.builder.ty_shape(ty)) {
+        // `T!` is no nullable type, and `T` is whichever its argument is.
+        (Some(Shape::Param(parameter)), Some(_)) if non_null != (true, false) => {
+          let found = Argument {
+            ty: self.nullable(ty)?,
+            non_null: (!non_null.0).then_some(non_null.1),
+          };
+          let known = arguments.entry(parameter.index).or_insert(found);
+          let other = known
+            .non_null
+            .zip(found.non_null)
+            .is_some_and(|(one, other)| one != other);
+          if known.ty != found.ty || other {
+            return Ok(false);
+          }
+          known.non_null = known.non_null.or(found.non_null);
+        }
+        (Some(Shape::List(one)), Some(Shape::List(other))) if non_null.0 == non_null.1 => {
+          self.budget.pay()?;
+          open.push((one, other));
+        }
+        (Some(Shape::Named(one)), Some(Shape::Named(other)))
+          if one == other && non_null.0 == non_null.1 =>
+        {
+          let (one, other) = (self.builder.ty_args(pattern), self.builder.ty_args(ty));
+          for pair in self.budget.each(one.iter().zip(other)) {
+            let (&one, &other) = pair?;
+            open.push((one, other));
+          }
+        }
+        _ => return Ok(false),
+      }
+    }
+    Ok(true)
+  }
+
+  /// The definition of `ty`, when it is an object.
+  pub(super) fn object(&self, ty: TyId) -> Option<DefId> {
+    match self.builder.ty_shape(ty) {
+      Some(Shape::Named(def)) if self.builder.def_kind(def) == Some(DefKind::Object) => Some(def),
+      _ => None,
+    }
+  }
+
+  /// Whether `object`, an object type of `def`, is of `ty`, an interface or a union.
+  fn is_of(&mut self, object: TyId, def: DefId, ty: TyId) -> Result<bool, Stop> {
+    self.learn_implemented(object, def)?;
+    let Some(Shape::Named(of)) = self.builder.ty_shape(ty) else {
+      return Ok(false);
+    };
+    if self.builder.def_kind(of) != Some(DefKind::Union) {
+      return Ok(self.implements(object, ty));
+    }
+    let flat = self
+      .types
+      .flat(self.builder, self.budget.steps(), Flattened::Ty(ty))?;
+    if self.types.flat_place(flat, object).is_some() {
+      return Ok(true);
+    }
+    for member in self.budget.each(self.types.flat_interfaces(flat)) {
+      if self.implements(object, member?.ty) {
+        return Ok(true);
+      }
+    }
+    Ok(false)
+  }
+
+  /// Whether `object`, whose interfaces are found, writes `interface` among them.
+  fn implements(&self, object: TyId, interface: TyId) -> bool {
+    self
+      .objects
+      .implemented
+      .get(&object)
+      .is_some_and(|written| written.interfaces.binary_search(&interface).is_ok())
+  }
+
+  /// Finds the interfaces of `object`, an object type of `def`, when they are not found yet.
+  pub(super) fn learn_implemented(&mut self, object: TyId, def: DefId) -> Result<(), Stop> {
+    if self.objects.implemented.contains_key(&object) {
+      return Ok(());
+    }
+    let entries = self.entries(def)?;
+    let mut interfaces: Vec<TyId> = Vec::with_capacity(entries.len());
+    let mut whole = true;
+    for entry in entries {
+      let written = self.builder.occurrence(entry).and_then(|entry| entry.ty);
+      whole = whole && written.is_some_and(|ty: TyId| self.is_interface(ty));
+      if let Some(written) = written
+        && let Some(interface) = self.under(written, object, def)?
+      {
+        interfaces.push(self.nullable(interface)?);
+      }
+    }
+    interfaces.sort_unstable();
+    interfaces.dedup();
+    let written = Implemented { interfaces, whole };
+    self.objects.implemented.insert(object, written);
+    Ok(())
+  }
+
+  /// What the object `def` writes that it implements, in order, each entry paid for.
+  fn entries(&self, def: DefId) -> Result<Vec<TypeExprId>, Stop> {
+    let mut entries = Vec::new();
+    for part in self.parts(def) {
+      for entry in self.budget.each(part?.implements()) {
+        entries.push(*entry?);
+      }
+    }
+    Ok(entries)
+  }
+
+  /// Finds the objects of `ty`, an interface or a union, when they are not found yet.
+  pub(super) fn learn(&mut self, ty: TyId) -> Result<(), Stop> {
+    let Some(Shape::Named(def)) = self.builder.ty_shape(ty) else {
+      return Ok(());
+    };
+    match self.builder.def_kind(def) {
+      Some(DefKind::Interface) => self.learn_interfaces(),
+      Some(DefKind::Union) if !self.objects.of.contains_key(&ty) => self.learn_union(ty),
+      _ => Ok(()),
+    }
+  }
+
+  /// Finds the objects of every interface.
+  pub(super) fn learn_interfaces(&mut self) -> Result<(), Stop> {
+    if self.objects.found {
+      return Ok(());
+    }
+    // Every object as a closed type.
+    let mut objects: Vec<(DefId, TyId)> = Vec::new();
+    for index in 0..self.builder.instantiation_count() {
+      self.budget.pay()?;
+      if let Some((def, ty)) = self.builder.instantiation(index)
+        && self.builder.def_kind(def) == Some(DefKind::Object)
+      {
+        objects.push((def, self.nullable(ty)?));
+      }
+    }
+    let mut generic: BTreeMap<DefId, Vec<DefId>> = BTreeMap::new();
+    let mut loose: Vec<Loose> = Vec::new();
+    for def in (0..self.builder.def_count()).map(DefId::new) {
+      self.budget.pay()?;
+      if self.builder.def_kind(def) != Some(DefKind::Object) {
+        continue;
+      }
+      if self.builder.type_param_count(def) == 0 {
+        objects.push((def, self.builder.intern_named(def, &[], false)));
+        continue;
+      }
+      let mut whole = true;
+      for entry in self.entries(def)? {
+        let written = self.builder.occurrence(entry).and_then(|entry| entry.ty);
+        whole = whole && written.is_some_and(|ty: TyId| self.is_interface(ty));
+        if let Some(Shape::Named(interface)) = written.and_then(|ty| self.builder.ty_shape(ty)) {
+          let objects = generic.entry(interface).or_default();
+          if objects.last() != Some(&def) {
+            objects.push(def);
+          }
+        }
+      }
+      if !whole {
+        loose.push(Loose::Generic(def));
+      }
+    }
+    objects.sort_unstable();
+    objects.dedup();
+    let mut pairs: Vec<(TyId, TyId)> = Vec::new();
+    for (def, object) in objects {
+      self.learn_implemented(object, def)?;
+      if let Some(written) = self.objects.implemented.get(&object) {
+        if !written.whole {
+          loose.push(Loose::Ty(object));
+        }
+        let interfaces = written.interfaces.iter();
+        pairs.extend(interfaces.map(|&interface: &TyId| (interface, object)));
+      }
+    }
+    pairs.sort_unstable();
+    for (interface, object) in pairs {
+      self.objects.of.entry(interface).or_default().push(object);
+    }
+    self.objects.generic = generic;
+    self.objects.loose = loose;
+    self.objects.found = true;
+    Ok(())
+  }
+
+  /// Finds the objects of the union `ty`.
+  fn learn_union(&mut self, ty: TyId) -> Result<(), Stop> {
+    let mut objects: Vec<TyId> = Vec::new();
+    for member in self.members(ty)? {
+      let Some(Shape::Named(def)) = self.builder.ty_shape(member) else {
+        continue;
+      };
+      match self.builder.def_kind(def) {
+        Some(DefKind::Object) => objects.push(member),
+        Some(DefKind::Interface) => {
+          self.learn_interfaces()?;
+          for object in self.budget.each(self.objects.of(member)) {
+            objects.push(*object?);
+          }
+        }
+        _ => {}
+      }
+    }
+    objects.sort_unstable();
+    objects.dedup();
+    self.objects.of.insert(ty, objects);
+    Ok(())
+  }
+
+  /// The members of `ty` that say something of an object that the program does not write: each
+  /// object of a generic definition, and each interface that a generic object writes. An object of
+  /// any other is among the objects of `ty` already.
+  fn open_members(&mut self, ty: TyId) -> Result<Vec<TyId>, Stop> {
+    let mut members = self.members(ty)?;
+    members.retain(|&member: &TyId| {
+      let Some(Shape::Named(def)) = self.builder.ty_shape(member) else {
+        return false;
+      };
+      match self.builder.def_kind(def) {
+        Some(DefKind::Object) => self.builder.type_param_count(def) > 0,
+        Some(DefKind::Interface) => self.objects.generic.contains_key(&def),
+        _ => false,
+      }
+    });
+    Ok(members)
+  }
+
+  /// The flattened members of `ty`, a union, each nullable; an interface is its own.
+  pub(super) fn members(&mut self, ty: TyId) -> Result<Vec<TyId>, Stop> {
+    let Some(Shape::Named(def)) = self.builder.ty_shape(ty) else {
+      return Ok(Vec::new());
+    };
+    if self.builder.def_kind(def) != Some(DefKind::Union) {
+      return Ok(vec![ty]);
+    }
+    let flat = self
+      .types
+      .flat(self.builder, self.budget.steps(), Flattened::Ty(ty))?;
+    self
+      .budget
+      .each(self.types.flat_members(flat))
+      .map(|member: Result<&FlatMember, Stop>| member.map(|member: &FlatMember| member.ty))
+      .collect()
+  }
+}
