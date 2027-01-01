@@ -27,6 +27,7 @@ use super::{
   reach::Reach,
   resolve,
   rules::{Meanings, Rules},
+  select::{self, HeldBack},
   set::{self, PackageView, ROOT},
   source::SourceMap,
   text::SourceText,
@@ -93,7 +94,15 @@ impl Analysis {
   ) -> Self {
     let sources = SourceMap::of_model(&model);
     let reporter = Reporter::new(limits.max_diagnostics() as usize);
-    conclude(model, sources, reporter, limits, &Options::new(), rules)
+    conclude(
+      model,
+      sources,
+      reporter,
+      HeldBack::default(),
+      limits,
+      &Options::new(),
+      rules,
+    )
   }
 
   /// The diagnostic ceiling the analysis was made with: how many diagnostics a list it answers,
@@ -296,8 +305,11 @@ impl Analysis {
 ///   parameter's: any other left side of a `where` predicate, and any `where` clause on an
 ///   extension, an operation or a fragment, is `invalid-bound`; and so is a right side that names
 ///   no interface, the bound still recorded as written. An operation or a fragment that writes type
-///   parameters is `generic-executable`, at the first list, and nothing it holds is lowered; of any
-///   other, the directives on it and what stands in its braces are not lowered yet.
+///   parameters is `generic-executable`, at the first list, and nothing it holds is lowered. What
+///   any other writes in its braces is a row for each field, spread and inline fragment, in written
+///   order, one whose selections are more than [`Limits::max_selections`] has left being
+///   `resource-limit` once, at its name, with none of them; the directives on it and in its braces,
+///   which fragment a spread names, and what an argument is given are not lowered yet.
 ///   An application whose directive resolves keeps its type
 ///   arguments and the arguments its directive declares, in the directive's order, an argument
 ///   written twice twice; one it does not declare is `undefined-directive-argument`, with the
@@ -374,6 +386,41 @@ impl Analysis {
 ///   whether it contains itself, through its flattened members, which of its type parameters stand
 ///   as members of it, and which positions its members refuse. It reports nothing either: the
 ///   checks and the rules after it read it.
+/// - Holds what each operation and each fragment selects against the types it is selected from, in
+///   written order: the braces of an operation choose from the schema's root for it, or it is
+///   `operation-type-existence`, at its name; one that a dependency writes is left to the rule that
+///   refuses it, and so is a query of a schema with no query root; and a root by its name alone
+///   that has type parameters is `generic-arity`, once, at its own name. Those of a fragment, or of
+///   an inline fragment, choose from the type it is on, an object, an interface or a union, or it
+///   is `fragments-on-composite-types`, at that type, as it is on a union that no field can have,
+///   whether its own members or its type arguments make it one, and as it is on a list, a set or a
+///   map of objects, which a union can have for a member and no fragment can ask for yet, but not
+///   where an error stands in what is written there, or in a definition that it names, by way of
+///   whichever aliases; a name there
+///   that is no type is `fragment-spread-type-existence`, at the name; and those of a field from
+///   what its type holds under its lists, its sets, its maps, whose values count, and `NonZero`. A
+///   field is the first of its name on that type, in its definition and in the extensions that are
+///   not refused, its type and its arguments' read under that type's arguments: a name that is none is
+///   `field-selections`, with the nearest that is, or the objects of an interface or a union that
+///   have one and that the document can name, in its help, and below it nothing is said.
+///   `__typename` stands on each type; `__schema` and `__type` are `no-schema-introspection`. A
+///   field that something can be chosen from and that has no braces, and one that comes whole and
+///   has some, are `leaf-field-selections`. An argument that the field does not take is
+///   `argument-names`, with the nearest one in its help; a name that is given again is
+///   `argument-uniqueness` alone, whether the field takes it or not; and an argument that is
+///   non-null, has no default and is not given is `required-arguments`, at the field. What an
+///   argument is given is not judged yet, and neither is a spread. Nor is it said yet that two
+///   fields under one key ask for different things, that a subscription asks for more than one
+///   field of its root or for `__typename`, or that a field is `@deprecated`. **Two things differ
+///   from the rules that GraphQL's validator holds a document to unless it is told otherwise:**
+///   `__schema` and `__type` are refused, since a document becomes types of the program and theirs
+///   are not in it; and a fragment that nobody spreads is not, since it is a type of its own, which
+///   a library can offer. What GraphQL has a rule for in a schema and in a document, a directive
+///   and its arguments, a default and an object literal's fields, is reported in an operation and
+///   in a fragment under the code of the rule for documents,
+///   [`validation`](super::validation)'s. All of it is within [`Limits::max_selection_steps`]: the
+///   definition in which they run out is `resource-limit`, at its name, and nothing after it is held against
+///   types.
 /// - Makes every value, in the model's walk, each by the type expected where it stands, a
 ///   member's type for its default and an argument's for its value, with its `!`: `null` where it
 ///   is nullable; a list's elements each against its element, and any other value where a list is
@@ -384,15 +431,18 @@ impl Analysis {
 ///   integer matching that exact width and signedness alone), a decimal one of more than 38
 ///   significant digits converted within the step budget; a float of no other suffix, or an
 ///   unsuffixed integer, rounded once to `f32` or `f64` and finite there; a string, cooked; for
-///   `id` a string or an unsuffixed integer in `i32`'s range; for `bytes` a string's UTF-8
+///   `id` a string or an unsuffixed integer of any size; for `bytes` a string's UTF-8
 ///   encoding or a list of unsuffixed or `u8`-suffixed integers from 0 to 255; for `NonZero` an
 ///   integer of that width that is not zero; for an enum one of its
 ///   values, a bare name looked up under that enum alone, and a qualified one whose prefix names
 ///   that enum where the value is written, through any path or alias, the nearest value in its
 ///   help when it names none; for an
 ///   input object an object literal, whose fields are found by name and kept in the input object's
-///   order, one written twice twice, each coerced against its field's type: a field it does not
-///   declare is `undefined-input-object-field`, with the nearest field in its help, and is not
+///   order, one written twice twice, each coerced against its field's type: whatever is expected
+///   there, a custom scalar too, one written twice is `input-object-field-uniqueness`, at the later
+///   name, labelled at the first; a field it does not
+///   declare is `undefined-input-object-field`, with the nearest field in its help that the literal
+///   does not give, and is not
 ///   kept, and a required field given `null` or left out is `missing-required-input-object-field`,
 ///   each left out a step of [`Limits::max_value_steps`]; an input object its own package applies
 ///   `@oneOf` to takes exactly one field, and not `null`; and a field left out that has a default
@@ -757,9 +807,11 @@ impl Analysis {
 ///   contributes less than it writes.
 ///   So a root package with no query root is not ok, as in GraphQL, and a consumer that analyzes a
 ///   library as the root package filters that code. A rule says nothing about a contribution a
-///   phase already refused something in, and the two rules on the roots' types,
-///   `root-operation-type-not-object` and `shared-root-operation-type`, say nothing while any of
-///   the schema's contributions holds a phase's error.
+///   phase already refused something in, but in an operation and in a fragment, which hold many
+///   things that have nothing to do with each other, only about what a phase refused itself; and
+///   the two rules on the roots' types, `root-operation-type-not-object` and
+///   `shared-root-operation-type`, say nothing while any of the schema's contributions holds a
+///   phase's error.
 ///
 /// Every supplied package is checked, parsed and walked, whether anything reaches it or not.
 ///
@@ -1013,6 +1065,17 @@ fn finish_with<'a>(
   let meanings = Meanings::declared(&declarations, &builder);
   types::grow(&mut builder, &sources, meanings, &raw);
   types::relate(&mut builder, &sources);
+  let mut held_back = HeldBack::default();
+  select::select(
+    &declarations,
+    &scopes,
+    &sources,
+    &raw,
+    &mut types,
+    &mut builder,
+    &mut reporter,
+    &mut held_back,
+  );
   let heads_from = raw.heads_from;
   coerce::coerce(
     raw,
@@ -1046,6 +1109,7 @@ fn finish_with<'a>(
       builder.finish(),
       sources,
       reporter,
+      held_back,
       limits,
       options,
       &mut Rules::of(options),
@@ -1087,6 +1151,7 @@ fn refuse_name_arena(
   let mut model = builder.finish();
   let (diagnostics, marks) = reporter.finish();
   model.mark(&marks);
+  model.forget_refusals();
   Analysis {
     model,
     diagnostics,
@@ -1317,11 +1382,13 @@ impl<T> FusedIterator for TreesIntoIter<T> {}
 /// What every analysis ends with, once its phases have written `model` and reported into
 /// `reporter`, made with the diagnostic ceiling of `limits`: the phases' marks applied, `rules`
 /// walked over every supplied package and reporting into the same list, and the marks of the rules'
-/// errors applied once the walk has ended. The analysis records `limits` and `options`.
+/// errors applied once the walk has ended. What is `held_back` is then reported where nobody has
+/// refused it. The analysis records `limits` and `options`.
 fn conclude<V: Visitor + ?Sized>(
   mut model: Model,
   sources: SourceMap,
   mut reporter: Reporter,
+  held_back: HeldBack,
   limits: &Limits,
   options: &Options,
   rules: &mut V,
@@ -1329,9 +1396,12 @@ fn conclude<V: Visitor + ?Sized>(
   // The rules read the phases' marks.
   model.mark(&reporter.take_marks());
   // Theirs are kept aside until every rule has walked, so no rule sees another's.
-  let reporter = drive(&model, &sources, Packages::Supplied, reporter, rules);
+  let mut reporter = drive(&model, &sources, Packages::Supplied, reporter, rules);
+  model.mark(&reporter.take_marks());
+  held_back.tell(&model, &mut reporter);
   let (diagnostics, marks) = reporter.finish();
   model.mark(&marks);
+  model.forget_refusals();
   Analysis {
     model,
     diagnostics,

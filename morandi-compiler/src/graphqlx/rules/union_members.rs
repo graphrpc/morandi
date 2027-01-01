@@ -43,7 +43,7 @@ use crate::graphqlx::{
   types::unions::{Closing, Sides},
 };
 
-use super::{Silence, supplied};
+use super::{Silence, silent_here, supplied};
 
 /// What the rule tells the author of a non-null member.
 const NON_NULL_HELP: &str = "a union's member is never null: write `!` where the union is used \
@@ -144,7 +144,11 @@ impl Visitor for UnionMembers {
   }
 
   fn type_expr(&mut self, cx: &mut Cx<'_>, ty: TypeExprId) {
-    if !self.generic || self.silence.silenced(cx) {
+    if !self.generic
+      || self
+        .silence
+        .silenced(cx, cx.model().type_expr(ty).location())
+    {
       return;
     }
     let model = cx.model();
@@ -201,11 +205,7 @@ impl Visitor for UnionMembers {
   }
 
   fn application(&mut self, cx: &mut Cx<'_>, application: ApplicationId) {
-    if !self.generic
-      || cx
-        .contribution()
-        .is_some_and(|part: Contribution<'_>| part.has_errors())
-    {
+    if !self.generic || silent_here(cx, cx.model().application(application).path_location()) {
       return;
     }
     let model = cx.model();

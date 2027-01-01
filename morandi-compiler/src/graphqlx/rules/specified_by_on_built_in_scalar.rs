@@ -20,9 +20,11 @@
 use std::format;
 
 use crate::graphqlx::{
-  ApplicationId, Contribution, Cx, DefKind, Diagnostic, Origin, Primitive, Resolution, Visitor,
-  code::schema, diagnostic::Excerpt,
+  ApplicationId, Cx, DefKind, Diagnostic, Origin, Primitive, Resolution, Visitor, code::schema,
+  diagnostic::Excerpt,
 };
+
+use super::silent_here;
 
 /// Reports each application of `core`'s `@specifiedBy` on a scalar of the built-in library.
 ///
@@ -45,10 +47,7 @@ impl Visitor for SpecifiedByOnBuiltInScalar {
     let Some(def) = cx.def() else {
       return;
     };
-    if cx
-      .contribution()
-      .is_some_and(|part: Contribution<'_>| part.has_errors())
-    {
+    if silent_here(cx, cx.model().application(application).path_location()) {
       return;
     }
     let model = cx.model();

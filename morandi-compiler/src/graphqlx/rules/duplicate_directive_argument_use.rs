@@ -17,9 +17,10 @@ use std::format;
 use tokora::diagnostic::Location;
 
 use crate::graphqlx::{
-  ApplicationId, Contribution, Cx, Diagnostic, MemberId, Resolution, Visitor, code::schema,
-  diagnostic::Excerpt,
+  ApplicationId, Cx, Diagnostic, MemberId, Resolution, Visitor, code::schema, diagnostic::Excerpt,
 };
+
+use super::silent_here;
 
 /// Reports each argument an application writes again.
 ///
@@ -35,10 +36,7 @@ pub(super) struct DuplicateDirectiveArgumentUse;
 
 impl Visitor for DuplicateDirectiveArgumentUse {
   fn application(&mut self, cx: &mut Cx<'_>, application: ApplicationId) {
-    if cx
-      .contribution()
-      .is_some_and(|part: Contribution<'_>| part.has_errors())
-    {
+    if silent_here(cx, cx.model().application(application).path_location()) {
       return;
     }
     let model = cx.model();

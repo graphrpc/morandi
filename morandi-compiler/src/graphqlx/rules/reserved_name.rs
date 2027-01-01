@@ -17,11 +17,10 @@
 use std::{format, string::String};
 
 use crate::graphqlx::{
-  Contribution, Cx, DefId, Diagnostic, MemberId, MemberKind, Visitor, code::schema,
-  diagnostic::Excerpt,
+  Cx, DefId, Diagnostic, MemberId, MemberKind, Visitor, code::schema, diagnostic::Excerpt,
 };
 
-use super::supplied;
+use super::{silent_here, supplied};
 
 /// Reports each member whose name begins with `__`, of a definition a supplied package wrote.
 ///
@@ -58,10 +57,7 @@ impl Visitor for ReservedName {
     if !written.name().as_bytes().starts_with(b"__") {
       return;
     }
-    if cx
-      .contribution()
-      .is_some_and(|part: Contribution<'_>| part.has_errors())
-    {
+    if silent_here(cx, cx.model().member(member).location()) {
       return;
     }
     let name = Excerpt(written.name().as_bytes());

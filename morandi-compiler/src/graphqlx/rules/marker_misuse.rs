@@ -104,7 +104,10 @@ impl Visitor for MarkerMisuse {
   fn type_expr(&mut self, cx: &mut Cx<'_>, ty: TypeExprId) {
     let model = cx.model();
     let root = self.nesting.reach(model, ty).root;
-    if self.silence.silenced(cx) {
+    if self
+      .silence
+      .silenced(cx, cx.model().type_expr(ty).location())
+    {
       return;
     }
     let occurrence = model.type_expr(ty);

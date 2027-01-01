@@ -4,7 +4,8 @@
 use core::cmp::Ordering;
 use std::{
   borrow::Cow,
-  collections::{BTreeSet, BinaryHeap},
+  collections::{BTreeMap, BTreeSet, BinaryHeap},
+  format,
   string::String,
   vec::Vec,
 };
@@ -12,6 +13,7 @@ use std::{
 use tokora::diagnostic::{Code, Diagnose, Label, Location, PathSegment, Severity};
 
 use super::{
+  code::validation,
   id::DefId,
   model::{DefKind, ModelBuilder},
 };
@@ -153,10 +155,17 @@ const EXCERPT_END: usize = 64;
 /// most 396 bytes and a whole one at most 393: an excerpt writes at most 396 bytes.
 pub(crate) struct Excerpt<'a>(pub(crate) &'a [u8]);
 
+impl Excerpt<'_> {
+  /// Whether the whole spelling is surely written, for a message that gives it to be copied.
+  pub(crate) const fn is_whole(&self) -> bool {
+    self.0.len() <= 2 * EXCERPT_END
+  }
+}
+
 impl core::fmt::Display for Excerpt<'_> {
   fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
     let bytes = self.0;
-    if bytes.len() <= 2 * EXCERPT_END {
+    if self.is_whole() {
       return write_lossy(f, bytes);
     }
     let head = boundary(bytes, EXCERPT_END);
@@ -214,6 +223,21 @@ pub(crate) struct Message {
   /// What the reader can do about it: a literal where it is the same for every input, composed
   /// where it quotes one.
   pub(crate) help: Cow<'static, str>,
+}
+
+/// What is said of the type `name`, which the schema presumes to be a root by its name, and which has
+/// type parameters: nothing writes their arguments.
+pub(crate) fn generic_root(name: &[u8]) -> Message {
+  Message {
+    text: format!(
+      "`{}` is a root operation type by its name, which gives its type parameters nothing",
+      Excerpt(name)
+    ),
+    help: Cow::Borrowed(
+      "write the instantiation that is the root in a `schema` definition, or take the type \
+       parameters away",
+    ),
+  }
 }
 
 /// The offset `at` into `bytes`, moved back to the first byte of the character it falls inside:
@@ -498,8 +522,15 @@ impl Collector {
 /// those through `report_syntax`. One made with `without_marks`, for a consumer's walk, which
 /// marks nothing, notes nothing beside the list, so it runs in memory bounded by the ceiling
 /// however much is reported.
+///
+/// It knows where the operations and the fragments stand, [`document`](Self::document) having told
+/// it, and gives what is reported in one the code that the validator of documents has for the rule.
+/// So no check asks whether what it holds stands in a document or in a schema.
 pub(crate) struct Reporter {
   collector: Collector,
+  /// Where each operation and each fragment stands: its end, by its source and its start. No two
+  /// overlap.
+  documents: BTreeMap<(u32, usize), usize>,
   /// Whether it notes where each error points.
   marking: bool,
   /// The primary location of every error reported since the marks were last taken; always empty
@@ -516,6 +547,7 @@ impl Reporter {
   pub(crate) fn new(ceiling: usize) -> Self {
     Self {
       collector: Collector::new(ceiling),
+      documents: BTreeMap::new(),
       marking: true,
       marks: Vec::new(),
       marked: BTreeSet::new(),
@@ -527,15 +559,43 @@ impl Reporter {
   pub(crate) fn without_marks(ceiling: usize) -> Self {
     Self {
       collector: Collector::new(ceiling),
+      documents: BTreeMap::new(),
       marking: false,
       marks: Vec::new(),
       marked: BTreeSet::new(),
     }
   }
 
+  /// An operation or a fragment stands at `extent`: what is reported inside has a document's codes.
+  pub(crate) fn document(&mut self, extent: Location) {
+    if let Some(span) = extent.span() {
+      self
+        .documents
+        .insert((extent.source(), span.start()), span.end());
+    }
+  }
+
+  /// Whether `at` stands in an operation or a fragment.
+  fn in_document(&self, at: Location) -> bool {
+    let Some(span) = at.span() else {
+      return false;
+    };
+    let source = at.source();
+    self
+      .documents
+      .range((source, 0)..=(source, span.start()))
+      .next_back()
+      .is_some_and(|(_, &end): (&(u32, usize), &usize)| span.end() <= end)
+  }
+
   /// Reports `diagnostic`: notes where it points if it is an error and the reporter is marking,
   /// then hands it to the list.
-  pub(crate) fn report(&mut self, diagnostic: Diagnostic) {
+  pub(crate) fn report(&mut self, mut diagnostic: Diagnostic) {
+    if let Some(code) = validation::in_document(diagnostic.code)
+      && self.in_document(diagnostic.primary)
+    {
+      diagnostic.code = code;
+    }
     if self.marking && diagnostic.severity == Severity::Error {
       let key = (
         diagnostic.primary.source(),
@@ -571,7 +631,6 @@ impl Reporter {
   }
 
   /// How many errors were reported: what tells whether a phase said anything since it last asked.
-  #[cfg(debug_assertions)]
   pub(crate) const fn errors(&self) -> usize {
     self.collector.errors
   }

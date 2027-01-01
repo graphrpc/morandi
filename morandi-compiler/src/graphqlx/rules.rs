@@ -134,13 +134,18 @@ use self::{
   type_ref_misuse::TypeRefMisuse, union_members::UnionMembers,
   unsupported_directive_location::UnsupportedDirectiveLocation,
 };
+use tokora::diagnostic::Location;
+
 use super::{
   ApplicationId, Contribution, Cx, DefId, DefKind, Model, PackageId, PackageKind, Resolution,
   SourceMap, TypeExprId, TypeExprKind, id::dense, options::Options,
 };
 
-pub(crate) use self::orphan_extension::{Accepted, Meanings, accepted, accepts_application};
 pub use self::unbounded_instantiation::UnboundedInstantiation;
+pub(crate) use self::{
+  orphan_extension::{Accepted, Meanings, accepted, accepts_application},
+  schema_extension_without_schema::has_schema,
+};
 
 /// The definition `def`'s own contribution, its first, which is no extension, and the package that
 /// wrote it, read off where it is written: the package that wrote the definition, whose
@@ -199,9 +204,31 @@ pub(super) fn one_of_in(model: &Model, sources: &SourceMap, def: DefId) -> bool 
   })
 }
 
+/// Whether a rule says nothing of what stands at `at` in `part`, a contribution to `def`, or to the
+/// schema: a phase reported an error within it.
+///
+/// A definition of the schema's is one thing to a rule, and a phase's error within it silences the
+/// rule in all of it. An operation and a fragment hold many things that have nothing to do with each
+/// other, so there the error has to stand within `at`.
+fn silent(model: &Model, def: Option<DefId>, part: &Contribution<'_>, at: Location) -> bool {
+  let document = |def: DefId| {
+    matches!(
+      model.def(def).kind(),
+      DefKind::Operation | DefKind::Fragment
+    )
+  };
+  part.has_errors() && (!def.is_some_and(document) || model.refused_within(at))
+}
+
+/// [`silent`], of what stands at `at` where the walk `cx` is: never outside a contribution.
+fn silent_here(cx: &Cx<'_>, at: Location) -> bool {
+  cx.contribution()
+    .is_some_and(|part: Contribution<'_>| silent(cx.model(), cx.def(), &part, at))
+}
+
 /// Whether a rule says nothing at the occurrence the walk has reached in `type_expr`: a phase
-/// reported an error within the contribution that wrote it, or, for a written root, which no
-/// contribution holds, within one of the schema's contributions.
+/// reported an error within the contribution that wrote it, as [`silent`] says, or, for a written
+/// root, which no contribution holds, within one of the schema's contributions.
 ///
 /// The second is one answer for the whole walk, since the phases' marks are all applied before it
 /// and the rules' after it. A rule that keeps one makes it in `begin`, so that it looks at the
@@ -224,11 +251,11 @@ impl Silence {
     }
   }
 
-  /// Whether a rule says nothing at the occurrence the walk has reached, `cx` saying where that
-  /// is: one look at the contribution that holds it.
-  fn silenced(&self, cx: &Cx<'_>) -> bool {
+  /// Whether a rule says nothing at the occurrence the walk has reached, which stands at `at`, `cx`
+  /// saying in what: one look at the contribution that holds it.
+  fn silenced(&self, cx: &Cx<'_>, at: Location) -> bool {
     match cx.contribution() {
-      Some(part) => part.has_errors(),
+      Some(part) => silent(cx.model(), cx.def(), &part, at),
       None => self.schema,
     }
   }
@@ -385,6 +412,14 @@ macro_rules! rule_set {
         $( <$rule as $crate::graphqlx::Visitor>::exit_member(&mut self.$field, cx, member); )+
       }
 
+      fn selection(
+        &mut self,
+        cx: &mut $crate::graphqlx::Cx<'_>,
+        selection: $crate::graphqlx::SelectionId,
+      ) {
+        $( <$rule as $crate::graphqlx::Visitor>::selection(&mut self.$field, cx, selection); )+
+      }
+
       fn type_expr(
         &mut self,
         cx: &mut $crate::graphqlx::Cx<'_>,
@@ -518,11 +553,20 @@ rule_set! {
     one_of_on_input_object_extension: OneOfOnInputObjectExtension
       => [super::code::schema::ONE_OF_ON_INPUT_OBJECT_EXTENSION],
     unsupported_directive_location: UnsupportedDirectiveLocation
-      => [super::code::schema::UNSUPPORTED_DIRECTIVE_LOCATION],
+      => [
+        super::code::schema::UNSUPPORTED_DIRECTIVE_LOCATION,
+        super::code::validation::DIRECTIVES_ARE_IN_VALID_LOCATIONS,
+      ],
     duplicate_directive_use: DuplicateDirectiveUse
-      => [super::code::schema::DUPLICATE_DIRECTIVE_USE],
+      => [
+        super::code::schema::DUPLICATE_DIRECTIVE_USE,
+        super::code::validation::DIRECTIVES_ARE_UNIQUE_PER_LOCATION,
+      ],
     duplicate_directive_argument_use: DuplicateDirectiveArgumentUse
-      => [super::code::schema::DUPLICATE_DIRECTIVE_ARGUMENT_USE],
+      => [
+        super::code::schema::DUPLICATE_DIRECTIVE_ARGUMENT_USE,
+        super::code::validation::ARGUMENT_UNIQUENESS,
+      ],
     self_referential_directive: SelfReferentialDirective
       => [super::code::schema::SELF_REFERENTIAL_DIRECTIVE],
     specified_by_on_built_in_scalar: SpecifiedByOnBuiltInScalar

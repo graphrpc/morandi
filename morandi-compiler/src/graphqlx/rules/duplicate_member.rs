@@ -26,13 +26,13 @@ use std::format;
 use crate::kernel::duplicates::Duplicates;
 
 use crate::graphqlx::{
-  Contribution, Cx, DefId, DefKind, Diagnostic, IdRange, MemberId, MemberKind, Model, Sym, Visitor,
+  Cx, DefId, DefKind, Diagnostic, IdRange, MemberId, MemberKind, Model, Sym, Visitor,
   code::{schema, validation},
   diagnostic::Excerpt,
   id::dense,
 };
 
-use super::supplied;
+use super::{silent, silent_here, supplied};
 
 /// Reports each member whose name an earlier member of its list has, in a definition a supplied
 /// package wrote.
@@ -103,7 +103,7 @@ impl Visitor for DuplicateMember {
         let Some(first) = earlier(&mut seen, model, members, member) else {
           continue;
         };
-        if !part.has_errors() {
+        if !silent(model, Some(def), &part, model.member(member).location()) {
           report(cx, list, member, first);
         }
       }
@@ -120,11 +120,7 @@ impl Visitor for DuplicateMember {
       return;
     }
     let arguments = field.arguments();
-    if arguments.len() < 2
-      || cx
-        .contribution()
-        .is_some_and(|part: Contribution<'_>| part.has_errors())
-    {
+    if arguments.len() < 2 || silent_here(cx, cx.model().member(member).location()) {
       return;
     }
     let Some(mut seen) = scan(model, arguments) else {

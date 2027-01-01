@@ -14,6 +14,8 @@
 //!     a default that names a parameter counting that parameter as `core`, capped at `H`'s
 //!     declared tier: what `E` needs past `H`'s tier is `H`'s mistake, reported in `H`, and not
 //!     again at each use. When a default is what raises the need, the report has a label at it;
+//! - `__typename` in the braces of an operation or a fragment: it is a `string`, which needs `alloc`,
+//!   and no type declares it, as one does every other field that is selected;
 //! - an application of `core`'s `@heap` on a field, a field's argument or an input field, in a
 //!   package declared at `core`: `@heap` needs `alloc`. On a directive definition's argument it
 //!   raises no tier, and is not judged;
@@ -96,24 +98,25 @@ use tokora::diagnostic::Location;
 
 use crate::graphqlx::{
   AliasTypeExpr, ApplicationArgument, ApplicationId, Cx, DefId, DefKind, Diagnostic,
-  DiagnosticKind, MemberId, MemberKind, Model, NamedTypeExpr, Origin, Resolution, Site, Tier,
-  TypeExprId, TypeExprKind, TypeParam, Visitor, diagnostic::Excerpt,
+  DiagnosticKind, MemberId, MemberKind, Model, NamedTypeExpr, Origin, Resolution, SelectionId,
+  SelectionKind, Site, Tier, TypeExprId, TypeExprKind, TypeParam, Visitor, diagnostic::Excerpt,
 };
 
 use super::Silence;
 
 /// Reports each use of what needs more than the tier the package that writes it declares: a
-/// type occurrence, `@heap`, an extern's tier, and, when it judges metadata, an application of
-/// another package's directive.
+/// type occurrence, `__typename`, `@heap`, an extern's tier, and, when it judges metadata, an
+/// application of another package's directive.
 ///
-/// It reads an occurrence and its type in the `type_expr` hook; an application in the
-/// `application` hook; and a scalar's externs, each with its application and its tier, in the
-/// `enter_def` hook. It says nothing within compile-time metadata, which counts nowhere: at an
-/// application's type argument, nor at anything within a directive definition or a definition
-/// only compile-time metadata reaches, one predicate, `exempt`, saying so at each of the three
-/// hooks, unless it judges metadata, when it skips none. It says nothing about what a phase
-/// refused something in the contribution of, or for a root, the schema's, nor in a package declared
-/// at `std`; it reports only what a supplied package wrote, which is all the walk reaches.
+/// It reads an occurrence and its type in the `type_expr` hook; `__typename` in the `selection`
+/// hook; an application in the `application` hook; and a scalar's externs, each with its
+/// application and its tier, in the `enter_def` hook. It says nothing within compile-time metadata,
+/// which counts nowhere: at an application's type argument, nor at anything within a directive
+/// definition or a definition only compile-time metadata reaches, one predicate, `exempt`, saying
+/// so at each hook but that of the selections, which are never metadata, unless it judges metadata,
+/// when it skips none. It says nothing about what a phase refused something in the contribution of,
+/// or for a root, the schema's, nor in a package declared at `std`; it reports only what a supplied
+/// package wrote, which is all the walk reaches.
 ///
 /// It costs one look at each occurrence, application and extern the walk reaches, and at the
 /// definition the walk is in for each; below `std` one look at the package that wrote each and at
@@ -202,7 +205,7 @@ impl Visitor for TierViolation {
     ) {
       return;
     }
-    if self.silence.silenced(cx) {
+    if self.silence.silenced(cx, model.type_expr(ty).location()) {
       return;
     }
     let occurrence = model.type_expr(ty);
@@ -286,11 +289,54 @@ impl Visitor for TierViolation {
     }
   }
 
+  fn selection(&mut self, cx: &mut Cx<'_>, selection: SelectionId) {
+    let model = cx.model();
+    let selection = model.selection(selection);
+    // The one field that no type declares: any other's tier is in that of the type it is of.
+    let SelectionKind::Field(field) = selection.kind() else {
+      return;
+    };
+    if field.field().is_some() {
+      return;
+    }
+    let at = selection.location();
+    let Some(writer) = cx.sources().written_by(at) else {
+      return;
+    };
+    // The unresolved type of what is no field at all needs nothing.
+    let need = model.ty(field.ty()).tier();
+    let declared = model.package(writer).tier();
+    if need <= declared || self.silence.silenced(cx, at) {
+      return;
+    }
+    let kind = DiagnosticKind::Tier;
+    let package = Excerpt(model.package(writer).name().as_bytes());
+    cx.report(
+      Diagnostic::builder(kind.code(), at)
+        .severity(kind.severity())
+        .message(format!(
+          "`__typename` is a `string`, which needs `{}`, and package `{package}` is declared at \
+           tier `{}`",
+          spelled(need),
+          spelled(declared)
+        ))
+        .primary_label(kind.title())
+        .help(format!(
+          "declare package `{package}` at tier `{}` or above, or leave `__typename` out",
+          spelled(need)
+        ))
+        .build(),
+    );
+  }
+
   fn application(&mut self, cx: &mut Cx<'_>, application: ApplicationId) {
     let Some(keys) = self.keys else {
       return;
     };
-    if self.silence.silenced(cx) {
+    if self
+      .silence
+      .silenced(cx, cx.model().application(application).path_location())
+    {
       return;
     }
     let model = cx.model();

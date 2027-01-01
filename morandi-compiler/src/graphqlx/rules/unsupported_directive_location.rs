@@ -19,9 +19,11 @@
 use std::{format, vec::Vec};
 
 use crate::graphqlx::{
-  ApplicationId, Contribution, Cx, DefKind, Diagnostic, DirectiveLocation, MemberKind, Resolution,
-  RootOperation, Visitor, code::schema, diagnostic::Excerpt,
+  ApplicationId, Cx, DefKind, Diagnostic, DirectiveLocation, MemberKind, Resolution, RootOperation,
+  Visitor, code::schema, diagnostic::Excerpt,
 };
+
+use super::silent_here;
 
 /// Reports each application at a location its directive's definition does not list.
 ///
@@ -55,10 +57,7 @@ impl Visitor for UnsupportedDirectiveLocation {
   }
 
   fn application(&mut self, cx: &mut Cx<'_>, application: ApplicationId) {
-    if cx
-      .contribution()
-      .is_some_and(|part: Contribution<'_>| part.has_errors())
-    {
+    if silent_here(cx, cx.model().application(application).path_location()) {
       return;
     }
     let model = cx.model();

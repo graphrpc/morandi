@@ -70,7 +70,7 @@ use crate::graphqlx::{
   types::unions::Sides,
 };
 
-use super::{Silence, own_contribution, supplied};
+use super::{Silence, own_contribution, silent_here, supplied};
 
 /// The positions whose places this rule judges an instantiation's arguments at, in the order it
 /// reads them.
@@ -188,10 +188,7 @@ impl Visitor for MemberTypeKind {
     let Some(ty) = written.ty() else {
       return;
     };
-    if cx
-      .contribution()
-      .is_some_and(|part: Contribution<'_>| part.has_errors())
-    {
+    if silent_here(cx, model.type_expr(ty).location()) {
       return;
     }
     let Some(position) = Position::of(written) else {
@@ -205,7 +202,10 @@ impl Visitor for MemberTypeKind {
     if cx.site() == Some(Site::MemberType) && !self.judged {
       return;
     }
-    if self.silence.silenced(cx) {
+    if self
+      .silence
+      .silenced(cx, cx.model().type_expr(ty).location())
+    {
       return;
     }
     let model = cx.model();
@@ -261,10 +261,7 @@ impl Visitor for MemberTypeKind {
   }
 
   fn application(&mut self, cx: &mut Cx<'_>, application: ApplicationId) {
-    if cx
-      .contribution()
-      .is_some_and(|part: Contribution<'_>| part.has_errors())
-    {
+    if silent_here(cx, cx.model().application(application).path_location()) {
       return;
     }
     let model = cx.model();

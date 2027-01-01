@@ -64,7 +64,7 @@ impl Visitor for NonZeroArgument {
     else {
       return;
     };
-    if named != non_zero || self.silence.silenced(cx) {
+    if named != non_zero || self.silence.silenced(cx, occurrence.location()) {
       return;
     }
     // `NonZero` of its one argument, unless the occurrence has the unresolved type.

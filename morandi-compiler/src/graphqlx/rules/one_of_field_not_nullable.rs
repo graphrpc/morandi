@@ -54,15 +54,15 @@ use std::{collections::BTreeMap, format};
 use tokora::diagnostic::Location;
 
 use crate::graphqlx::{
-  AliasTypeExpr, ApplicationId, Collection, Contribution, Cx, DefId, Diagnostic, MemberId,
-  MemberKind, Model, NamedTy, NamedTypeExpr, TyId, TyKind, TypeExprId, TypeExprKind, Visitor,
+  AliasTypeExpr, ApplicationId, Collection, Cx, DefId, Diagnostic, MemberId, MemberKind, Model,
+  NamedTy, NamedTypeExpr, TyId, TyKind, TypeExprId, TypeExprKind, Visitor,
   code::schema,
   diagnostic::Excerpt,
   id::dense,
   positions::{Derived, DerivedFill, Fill, Mistake, Place, Positions, Taking, parameter, taking},
 };
 
-use super::{Silence, one_of};
+use super::{Silence, one_of, silent_here};
 
 /// What GraphQL tells the author of a non-null field of a OneOf input object.
 const HELP: &str = "every field of a `@oneOf` input object is one of the alternatives, so each one has to be \
@@ -147,9 +147,7 @@ impl Visitor for OneOfFieldNotNullable {
       return;
     };
     if !model.ty(model.type_expr(ty).ty()).non_null()
-      || cx
-        .contribution()
-        .is_some_and(|part: Contribution<'_>| part.has_errors())
+      || silent_here(cx, cx.model().member(member).location())
     {
       return;
     }
@@ -167,7 +165,10 @@ impl Visitor for OneOfFieldNotNullable {
   }
 
   fn type_expr(&mut self, cx: &mut Cx<'_>, ty: TypeExprId) {
-    if self.silence.silenced(cx) {
+    if self
+      .silence
+      .silenced(cx, cx.model().type_expr(ty).location())
+    {
       return;
     }
     let model = cx.model();
@@ -224,10 +225,7 @@ impl Visitor for OneOfFieldNotNullable {
   }
 
   fn application(&mut self, cx: &mut Cx<'_>, application: ApplicationId) {
-    if cx
-      .contribution()
-      .is_some_and(|part: Contribution<'_>| part.has_errors())
-    {
+    if silent_here(cx, cx.model().application(application).path_location()) {
       return;
     }
     let model = cx.model();

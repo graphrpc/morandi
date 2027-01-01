@@ -66,7 +66,7 @@ use crate::graphqlx::{
   reach::Reach,
 };
 
-use super::{Nesting, Silence, own_contribution};
+use super::{Nesting, Silence, own_contribution, silent_here};
 
 /// Reports each occurrence of `TypeRef` that is not, under lists alone, the type of a directive
 /// definition's argument or of an input field; each field's argument and each variable a value of
@@ -182,10 +182,7 @@ impl Visitor for TypeRefMisuse {
     let Some(ty) = argument.ty() else {
       return;
     };
-    if cx
-      .contribution()
-      .is_some_and(|part: Contribution<'_>| part.has_errors())
-    {
+    if silent_here(cx, model.type_expr(ty).location()) {
       return;
     }
     let occurrence = model.type_expr(ty);
@@ -222,7 +219,10 @@ impl Visitor for TypeRefMisuse {
   fn type_expr(&mut self, cx: &mut Cx<'_>, ty: TypeExprId) {
     let model = cx.model();
     let place = self.nesting.reach(model, ty);
-    if self.silence.silenced(cx) {
+    if self
+      .silence
+      .silenced(cx, cx.model().type_expr(ty).location())
+    {
       return;
     }
     let occurrence = model.type_expr(ty);
@@ -327,10 +327,7 @@ impl Visitor for TypeRefMisuse {
   }
 
   fn application(&mut self, cx: &mut Cx<'_>, application: ApplicationId) {
-    if cx
-      .contribution()
-      .is_some_and(|part: Contribution<'_>| part.has_errors())
-    {
+    if silent_here(cx, cx.model().application(application).path_location()) {
       return;
     }
     let model = cx.model();

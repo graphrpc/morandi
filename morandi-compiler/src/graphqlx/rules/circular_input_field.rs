@@ -99,15 +99,15 @@ use std::{
 };
 
 use crate::graphqlx::{
-  Contribution, Cx, DefId, DefKind, Diagnostic, MemberId, Model, NamedTy, TyId, TyKind, TypeExprId,
-  TypeParamRef, Visitor,
+  Cx, DefId, DefKind, Diagnostic, MemberId, Model, NamedTy, TyId, TyKind, TypeExprId, TypeParamRef,
+  Visitor,
   code::schema,
   diagnostic::Excerpt,
   id::dense,
   positions::{bases, slot},
 };
 
-use super::one_of;
+use super::{one_of, silent_here};
 
 /// Reports each field of an input object that closes a cycle no finite value breaks, once for its
 /// input object.
@@ -195,10 +195,7 @@ impl Visitor for CircularInputField {
     let Some(&ClosingField { passes, .. }) = self.closing.get(index) else {
       return;
     };
-    if cx
-      .contribution()
-      .is_some_and(|part: Contribution<'_>| part.has_errors())
-    {
+    if silent_here(cx, cx.model().member(member).location()) {
       return;
     }
     let model = cx.model();

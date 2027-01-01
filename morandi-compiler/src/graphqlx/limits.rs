@@ -36,6 +36,10 @@ const DEFAULT_VALUES: u32 = 1 << 20;
 const DEFAULT_EXPRESSION_STEPS: u32 = 1 << 20;
 /// See [`Limits::max_implementation_steps`].
 const DEFAULT_IMPLEMENTATION_STEPS: u32 = 1 << 20;
+/// See [`Limits::max_selections`].
+const DEFAULT_SELECTIONS: u32 = 1 << 20;
+/// See [`Limits::max_selection_steps`].
+const DEFAULT_SELECTION_STEPS: u32 = 1 << 22;
 /// See [`Limits::max_source_bytes`].
 const DEFAULT_SOURCE_BYTES: u32 = 1 << 26;
 /// See [`Limits::max_diagnostics`].
@@ -137,6 +141,8 @@ pub struct Limits {
   max_values: u32,
   max_expression_steps: u32,
   max_implementation_steps: u32,
+  max_selections: u32,
+  max_selection_steps: u32,
   max_source_bytes: u32,
   max_diagnostics: u32,
   max_near_miss_comparisons: u32,
@@ -174,6 +180,8 @@ impl Limits {
       max_values: DEFAULT_VALUES,
       max_expression_steps: DEFAULT_EXPRESSION_STEPS,
       max_implementation_steps: DEFAULT_IMPLEMENTATION_STEPS,
+      max_selections: DEFAULT_SELECTIONS,
+      max_selection_steps: DEFAULT_SELECTION_STEPS,
       max_source_bytes: DEFAULT_SOURCE_BYTES,
       max_diagnostics: DEFAULT_DIAGNOSTICS,
       max_near_miss_comparisons: DEFAULT_NEAR_MISS_COMPARISONS,
@@ -692,6 +700,43 @@ impl Limits {
     self.max_implementation_steps
   }
 
+  /// How many selections the packages' documents may write, over every operation and every
+  /// fragment: each field, each spread and each inline fragment, at every depth.
+  ///
+  /// An operation or a fragment whose selections are more than the bound has left is
+  /// `resource-limit` once, at its name, and none of them is in the model; one after it that fits
+  /// is still read.
+  ///
+  /// The default is 2^20.
+  #[inline]
+  pub const fn max_selections(&self) -> u32 {
+    self.max_selections
+  }
+
+  /// How many steps the analysis may spend on holding the selections against the types: one for
+  /// each thing that it looks at, spent before it does, whatever it finds there. That is each
+  /// selection; each argument that a field is given, and each that it takes; once for a type that
+  /// something is selected from, its definition, each extension of it and each field; once for a
+  /// type that a field has or a fragment is on, each list, set, map and `NonZero` around what it
+  /// holds; each definition that a help could name, and once for a module that names it, each name
+  /// on its path; each type, and each argument or element of one, that is read under another's type
+  /// arguments; and once for a type that is judged or built, each of its arguments, those among
+  /// them that a default fills and that no text writes.
+  ///
+  /// So they pay for all that the documents and the types can multiply. What they do not pay for is
+  /// looked at once: where a fragment is on a union that is both of what is given and of what is
+  /// answered, the members and the types that such unions hold are gone through together, each a
+  /// single time, for an error that tells of it already.
+  ///
+  /// The operation or the fragment in which the bound is passed is `resource-limit` once, at its
+  /// name, and nothing more is said of what stands in its braces, nor of any document after it.
+  ///
+  /// The default is 2^22.
+  #[inline]
+  pub const fn max_selection_steps(&self) -> u32 {
+    self.max_selection_steps
+  }
+
   /// How many bytes of text the supplied files may hold together. Their paths and their packages'
   /// names do not count, nor does the built-in packages' own text, which is morandi's.
   ///
@@ -888,6 +933,22 @@ impl Limits {
   #[must_use]
   pub const fn with_max_implementation_steps(mut self, max: u32) -> Self {
     self.max_implementation_steps = max;
+    self
+  }
+
+  /// The same limits with `max` as their [`max_selections`](Self::max_selections) bound.
+  #[inline]
+  #[must_use]
+  pub const fn with_max_selections(mut self, max: u32) -> Self {
+    self.max_selections = max;
+    self
+  }
+
+  /// The same limits with `max` as their [`max_selection_steps`](Self::max_selection_steps) bound.
+  #[inline]
+  #[must_use]
+  pub const fn with_max_selection_steps(mut self, max: u32) -> Self {
+    self.max_selection_steps = max;
     self
   }
 
