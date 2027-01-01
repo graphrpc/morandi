@@ -528,7 +528,7 @@ use tokora::{
 
 use super::{
   builtin::{ALLOC, CORE, DIRECTIVE, TYPE, spelled},
-  code::{DiagnosticKind, schema},
+  code::{DiagnosticKind, schema, validation},
   declare::Declarations,
   diagnostic::{DefName, Diagnostic, Excerpt, Message, Reporter},
   id::{
@@ -547,6 +547,7 @@ use super::{
   },
   resolve::{self, ParamName, Position, Request, Resolved, Root, Scopes, Segment, Wanted},
   rules::{Accepted, Meanings, accepted, accepts_application},
+  select::HeldBack,
   set::ROOT,
   source::SourceMap,
   types::{Counter, Limit, Spent, Stop, Types, shown, unions::FlatStep},
@@ -563,6 +564,7 @@ mod forms;
 mod generic_defaults;
 pub(super) mod number;
 mod reading;
+mod selected;
 mod spelling;
 
 use choice::{ChildrenCount, ChoiceKey, Choices, Collides, Disagree, NameTie, Tie, TryCount};
@@ -578,6 +580,7 @@ use forms::{KeptNode, Paths};
 use generic_defaults::GenericDefaults;
 use number::{Float, Scanned};
 use reading::{Reading, TreeEnv, TreeRead};
+use selected::{GivenTo, Misfit};
 use spelling::Growth;
 
 /// The width an integer is read in where a float is expected: an integer longer than one of this
@@ -600,10 +603,11 @@ const INTERFACE_HELP: &str = "a value of an interface is an object type that imp
 
 /// Makes the model's values of `raw`, the values lowering read, in `builder`, whose declarations
 /// are `declarations`, whose scopes are `scopes` and whose sources `sources` numbers, with the type
-/// services and limits of `types`, reporting into `reporter`: each member's default and each
-/// application's arguments, in the model's walk; then the checks at each instantiation; then
-/// `between`, once; and last whether each type has a default. `between` is what makes the last of
-/// the model's types: each is asked, whoever made it.
+/// services and limits of `types`, reporting into `reporter`: each member's default, each
+/// application's arguments and what each selection gives, in the model's walk; then the checks at
+/// each instantiation; then `between`, once; and last whether each type has a default. `between` is
+/// what makes the last of the model's types: each is asked, whoever made it. What a selection gives
+/// and nothing is made of is noted in `held_back`.
 #[allow(
   clippy::too_many_arguments,
   reason = "each is a phase's own answer or a store the phases share"
@@ -616,6 +620,7 @@ pub(crate) fn coerce(
   types: &mut Types,
   builder: &mut ModelBuilder,
   reporter: &mut Reporter,
+  held_back: &mut HeldBack,
   between: impl FnOnce(&mut Types, &mut ModelBuilder, &mut Reporter),
 ) {
   let builtins = Builtins {
@@ -705,6 +710,7 @@ pub(crate) fn coerce(
   let mut coercion = Coercion {
     builder,
     reporter,
+    held_back,
     types,
     scopes,
     sources,
@@ -788,6 +794,9 @@ pub(crate) fn coerce(
     limits_said: 0,
     exprs: None,
     checking_instantiations: false,
+    next_selected: 0,
+    has_value: BTreeMap::new(),
+    given_to: None,
   };
   coercion.list_arguments();
   coercion.list_fields();
@@ -822,6 +831,7 @@ pub(crate) fn coerce(
       }
     }
     coercion.refusing = false;
+    coercion.selections(def);
     coercion.own_default(def);
   }
   coercion.owner = None;
@@ -878,6 +888,8 @@ enum Site {
   Argument,
   /// A constant's value: `morandi::graphqlx::invalid-constant-value`.
   Constant,
+  /// What a document gives an argument of a field: the code of GraphQL's validator of documents.
+  Selected,
 }
 
 impl Site {
@@ -893,6 +905,7 @@ impl Site {
         DiagnosticKind::InvalidConstantValue.code(),
         DiagnosticKind::InvalidConstantValue.title(),
       ),
+      Self::Selected => (validation::VALUES_OF_CORRECT_TYPE, "invalid value"),
     }
   }
 }
@@ -1615,6 +1628,8 @@ enum Why {
   Head(u32),
   /// The head of this row names nothing.
   Nameless(u32),
+  /// A variable of a type that does not fit.
+  Variable(Misfit),
 }
 
 /// A name that is none of an enum's values: [`Why::NoValue`]'s payload.
@@ -1683,6 +1698,16 @@ enum Coded {
   Kind(DiagnosticKind),
   /// One of GraphQL's that is the same at every site, with its label.
   Schema(SchemaCode),
+}
+
+/// A required argument that is given `null`.
+struct Asks {
+  /// Whose argument it is, as a message says it behind its name: nothing for a field's.
+  of: String,
+  /// Where its name is written.
+  at: Location,
+  /// The code it is reported with.
+  code: SchemaCode,
 }
 
 /// One of GraphQL's codes that is the same at every site, with its label: [`Coded::Schema`]'s
@@ -2318,6 +2343,8 @@ struct MemberOccurrence {
 struct Coercion<'c, 'p, 'x> {
   builder: &'c mut ModelBuilder,
   reporter: &'c mut Reporter,
+  /// What the phases over the documents passed over.
+  held_back: &'c mut HeldBack,
   /// The type services: the rebuild that reads a member's type under an instantiation's
   /// arguments.
   types: &'c mut Types,
@@ -2545,6 +2572,12 @@ struct Coercion<'c, 'p, 'x> {
   limits_said: u32,
   /// Evaluated constant expressions and caches (`None` when the program evaluates no expression).
   exprs: Option<Box<ExprState>>,
+  /// The next argument that a document gives a field, of the trees' table of them.
+  next_selected: usize,
+  /// For each variable whose default was asked about, whether it has one, and no `null`.
+  has_value: BTreeMap<MemberId, bool>,
+  /// What it is given to.
+  given_to: Option<GivenTo>,
   /// True during the post-walk instantiation checks (`instantiations()` and `derived()`), when
   /// expression evaluation charges `max_expression_steps` and keeps nothing.
   checking_instantiations: bool,
@@ -4374,6 +4407,8 @@ impl<'p> Coercion<'_, 'p, '_> {
           );
         }
       }
+      // Its type fits, and nothing more is known of it. No constant has one.
+      Class::Variable(_) => {}
       Class::Null => self.put(out, here, ty, None, ConstValKind::Null),
       Class::Unfit(Why::Tie(tie)) => {
         self.misfit();
@@ -5739,7 +5774,18 @@ impl<'p> Coercion<'_, 'p, '_> {
   fn written_argument(&mut self, applying: Applying, argument: RawArgument) {
     let application = applying.application;
     let tree = match argument.given {
-      Given::Read(tree) => tree,
+      Given::Read(tree) => {
+        let root = self
+          .raw
+          .trees
+          .get(tree as usize)
+          .map_or(0, |tree| tree.root);
+        self.given_to = Some(GivenTo {
+          argument: argument.argument,
+          root,
+        });
+        tree
+      }
       Given::Quoted(tree) => {
         if let Some(value) = self.quotation(tree, self.member_type(argument.argument)) {
           self.builder.push_application_argument(
@@ -5787,24 +5833,28 @@ impl<'p> Coercion<'_, 'p, '_> {
     let required = (non_null || self.forced(ty).is_some())
       && !self.raw.defaults.contains_key(&argument.argument);
     // What stops the asking stops the making of the value, which says it.
-    let null = self.raw_tree(reading.read()).is_some_and(|tree: RawTree| {
-      let root = At {
-        node: tree.root,
-        read: reading.read(),
-        ty,
-        forbid: Forbid::Nothing,
-        headed: false,
-        trial: false,
-        opens: false,
-      };
-      matches!(self.reads_as_null(root), Ok(true))
-    });
+    let null = self.is_null(reading) == Some(true);
     let value = if required && null {
       // Required under the application's own arguments, open or not, is required under every
       // instantiation of them, and so is a collection's key or element, which every
       // instantiation makes non-null: refused here once, and recorded nowhere, so that no
       // instantiation reports it again.
-      self.null_for_required(application, argument, tree, ty)
+      let directive: &[u8] = match self.builder.applied(application) {
+        Some(Applied {
+          directive: Resolution::Resolved(def),
+          ..
+        }) => self.builder.def_name(def),
+        _ => b"",
+      };
+      let asks = Asks {
+        of: format!(" of `@{}`", Excerpt(directive)),
+        at: argument.name,
+        code: SchemaCode {
+          code: schema::MISSING_REQUIRED_DIRECTIVE_ARGUMENT,
+          label: "missing required directive argument",
+        },
+      };
+      self.null_for_required(asks, tree, ty)
     } else {
       // Any other value no instantiation takes is refused as it is made, as `null` for a non-null
       // type is, once, and recorded nowhere: a default stands in for the argument only
@@ -5865,17 +5915,10 @@ impl<'p> Coercion<'_, 'p, '_> {
     Some(id)
   }
 
-  /// The value of `argument`, a required argument of `application` given `null` (or a `null`
-  /// constant) by the tree `tree`, of type `ty`: one unresolved row, and one diagnostic (at the
-  /// argument's name for literal `null`, or at the constant use labelled at the constant
-  /// definition).
-  fn null_for_required(
-    &mut self,
-    application: ApplicationId,
-    argument: RawArgument,
-    tree: u32,
-    ty: Option<TyId>,
-  ) -> Option<ValueId> {
+  /// The value of the required argument that `asks` says, given `null` (or a `null` constant) by the
+  /// tree `tree`, of type `ty`: one unresolved row, and one diagnostic (at the argument's name for
+  /// literal `null`, or at the constant use labelled at the constant definition).
+  fn null_for_required(&mut self, asks: Asks, tree: u32, ty: Option<TyId>) -> Option<ValueId> {
     let tree = self.raw.trees.get(tree as usize).copied()?;
     let RawTree { root, source, .. } = tree;
     let node = self.raw.nodes.get(root as usize).copied()?;
@@ -5891,27 +5934,19 @@ impl<'p> Coercion<'_, 'p, '_> {
         .builder
         .set_value_expr(id, Expr::Constant(ConstantUse::new(const_def)));
     }
-    let directive: &[u8] = match self.builder.applied(application) {
-      Some(Applied {
-        directive: Resolution::Resolved(def),
-        ..
-      }) => self.builder.def_name(def),
-      _ => b"",
-    };
-    let name = argument.name;
+    let Asks { of, at: name, code } = asks;
     let written: &[u8] = match name.span() {
       Some(span) => self.raw.text(name.source(), span),
       None => b"",
     };
     let message = format!(
-      "the argument `{}` of `@{}` is required, and `null` is given",
+      "the argument `{}`{of} is required, and `null` is given",
       Excerpt(written),
-      Excerpt(directive)
     );
     let primary = if const_def.is_some() { use_at } else { name };
-    let mut report = Diagnostic::builder(schema::MISSING_REQUIRED_DIRECTIVE_ARGUMENT, primary)
+    let mut report = Diagnostic::builder(code.code, primary)
       .message(message)
-      .primary_label("missing required directive argument");
+      .primary_label(code.label);
     if let Some(const_def) = const_def {
       let const_loc = self.builder.def_location(const_def);
       if !const_loc.is_entire() {
@@ -6089,7 +6124,13 @@ impl<'p> Coercion<'_, 'p, '_> {
           self.paths.kept.push(KeptNode { node, ty });
         }
         self.literal(id, node, tree);
+        self.literal_variables(id, node, tree);
         self.path(id, raw.kind);
+      }
+      Class::Variable(row) => {
+        if let Some(variable) = self.variable_ref(row) {
+          self.builder.set_variable(id, variable);
+        }
       }
       Class::Null => self.builder.set_null(id),
       Class::NotNull => self.refuse(
@@ -6151,8 +6192,12 @@ impl<'p> Coercion<'_, 'p, '_> {
         self.path(id, raw.kind);
         match self.leaf(node, read, base, Keep::Rows) {
           Ok(Read { scalar, ident }) => {
+            let kept = matches!(scalar, Some(Scalar::Literal(_)));
             if let Some(scalar) = scalar {
               self.give(id, scalar);
+            }
+            if kept {
+              self.literal_variables(id, node, tree);
             }
             if let Some(last) = self.idents.last_mut() {
               last.ident = ident.map(MemberIdent::of);
@@ -8174,7 +8219,8 @@ impl<'p> Coercion<'_, 'p, '_> {
         RawKind::Map => LiteralKind::Map,
         RawKind::Object(_) | RawKind::TypedObject(_) => LiteralKind::Object,
         RawKind::Unary(_) | RawKind::Binary(_) => LiteralKind::Block,
-        RawKind::Refused | RawKind::Typed(_) => return None,
+        // A variable is a row of its own, and no literal.
+        RawKind::Refused | RawKind::Typed(_) | RawKind::Variable(_) => return None,
       }
     };
     let text = self.text(node, tree);
@@ -8204,6 +8250,41 @@ impl<'p> Coercion<'_, 'p, '_> {
   fn literal(&mut self, id: ValueId, node: u32, tree: RawTree) {
     if let Some(row) = self.literal_row(node, tree) {
       self.builder.give_literal(id, row);
+    }
+  }
+
+  /// Gives `id`, the literal that `node`, one of `tree`'s, is, each variable written in it: a row of
+  /// its own, where it is written.
+  fn literal_variables(&mut self, id: ValueId, node: u32, tree: RawTree) {
+    if !tree.in_braces {
+      return;
+    }
+    let after = self
+      .raw
+      .nodes
+      .get(node as usize)
+      .map_or(node, |raw: &RawNode| raw.after);
+    let mut variables: Vec<ValueId> = Vec::new();
+    for held in node.saturating_add(1)..after {
+      self.types.tick();
+      let Some(&RawNode {
+        kind: RawKind::Variable(row),
+        span,
+        ..
+      }) = self.raw.nodes.get(held as usize)
+      else {
+        continue;
+      };
+      let Some(variable) = self.variable_ref(row) else {
+        continue;
+      };
+      let at = Location::new(tree.source, span);
+      let value = self.builder.push_value(at, true);
+      self.builder.set_variable(value, variable);
+      variables.push(value);
+    }
+    if !variables.is_empty() {
+      self.builder.set_literal_variables(id, &variables);
     }
   }
 
@@ -8642,6 +8723,10 @@ impl<'p> Coercion<'_, 'p, '_> {
       self.report_nameless(head, tree, ty);
       return;
     }
+    if let Why::Variable(misfit) = refused.why {
+      self.report_misfit(at, misfit);
+      return;
+    }
     // A `resource-limit` is said once for each place and kind of limit.
     let spent = match refused.why {
       Why::Costly(_) => Some(Spent::ValueSteps),
@@ -8768,6 +8853,17 @@ impl<'p> Coercion<'_, 'p, '_> {
                type `{actual_name}`"
             ),
             Some(self.suffix_mismatch_help(literal, actual, ty, MismatchContext::Byte)),
+          )
+        } else if matches!(self.kind(refused.node), RawKind::Variable(_)) {
+          (
+            Coded::Site,
+            format!(
+              "a list given for `{name}` is written out, each element a byte, and `{literal}` is a \
+               variable"
+            ),
+            Some(format!(
+              "declare a variable of the type `{name}` for the whole value"
+            )),
           )
         } else {
           (
@@ -8978,7 +9074,8 @@ impl<'p> Coercion<'_, 'p, '_> {
       | Why::Tie(_)
       | Why::NameTie(_)
       | Why::Disagree(_)
-      | Why::Collides(_) => return,
+      | Why::Collides(_)
+      | Why::Variable(_) => return,
       Why::Unbuilt(stop) => {
         let Message { text, help } = self.stopped(stop, "this value takes");
         (

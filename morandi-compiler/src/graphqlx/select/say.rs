@@ -683,9 +683,9 @@ impl HeldBack {
       reporter.report(one.report);
     }
     if reporter.errors() == 0
-      && let Some(at) = self.silent
+      && let Some(silent) = self.silent
     {
-      reporter.report(no_choice(at));
+      reporter.report(silent);
     }
   }
 
@@ -762,6 +762,14 @@ enum Node {
   Def(DefId),
   /// A type as a condition or an alias writes it.
   Written(TypeExprId),
+}
+
+/// The report that nothing can be given for what stands at `at`.
+pub(super) fn no_value(at: Location) -> Diagnostic {
+  Diagnostic::builder(validation::VALUES_OF_CORRECT_TYPE, at)
+    .message("nothing can be given here: no request has it")
+    .primary_label("for a type that no request has")
+    .build()
 }
 
 /// The report that nothing can be chosen from what stands at `at`.

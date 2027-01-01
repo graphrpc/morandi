@@ -105,6 +105,9 @@ impl GivenField {
 pub(super) enum Class {
   /// The type can take no value, or there is none: one `Literal` row.
   NoValue,
+  /// A variable whose type fits, or one that its definition does not declare: its row of the
+  /// variables. One `Variable` row.
+  Variable(u32),
   /// `null` against a nullable type: one `Null` row.
   Null,
   /// `null` against a non-null type, or against a type that names type parameters where every
@@ -162,6 +165,7 @@ impl Class {
         way.rows().saturating_add(held)
       }
       Self::NoValue
+      | Self::Variable(_)
       | Self::Null
       | Self::NotNull
       | Self::List(_)
@@ -311,6 +315,11 @@ impl Coercion<'_, '_, '_> {
     let Some(tree) = self.raw_tree(read) else {
       return Ok(Class::Refused);
     };
+    // What a variable holds is not known: its type is asked, before the type expected is taken
+    // apart.
+    if let RawKind::Variable(row) = self.kind(node) {
+      return self.variable(at, row);
+    }
     if let Some(why) = self.forbidden(at)? {
       return Ok(Class::Unfit(why));
     }
