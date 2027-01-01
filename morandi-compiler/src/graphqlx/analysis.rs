@@ -568,11 +568,12 @@ impl Analysis {
 ///   argument that is non-null and has no default leaves it out: that is `required-arguments`, at
 ///   the argument's name. A literal that a custom scalar keeps as it is written holds the variables
 ///   in it, [`Literal::variables`](super::Literal::variables), of which no type is wanted. Any other
-///   variable
-///   stands where its type is the one wanted, or that one but for a `!` more at any depth, and
-///   also, where no `null` may stand, as in a OneOf input object, one that may be `null` when it
-///   has a default that is none, or when the argument or the field that it is given to has a
-///   default. Anywhere else it is `all-variable-usages-are-allowed`, labelled where it is declared.
+///   variable stands where its type is the one wanted, in whichever spelling: two that differ in a
+///   `!` of a type argument that says nothing are one type, as they are in GraphQL. Its lists, and
+///   what they hold, may have a `!` more; and where no `null` may stand, as in a OneOf input object,
+///   one that may be `null` stands when it has a default that is none, or when the argument or the
+///   field that it is given to has a default. Anywhere else it is
+///   `all-variable-usages-are-allowed`, labelled where it is declared.
 ///   One that the fragment that writes it does not declare is kept and not judged: only what
 ///   spreads the fragment says of which type it is.
 /// - Binds each scalar a supplied package defines to its host types: each application of `core`'s

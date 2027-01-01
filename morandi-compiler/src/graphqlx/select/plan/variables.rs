@@ -137,7 +137,9 @@ impl Planner<'_, '_, '_, '_, '_> {
       .member_default(own)
       .is_some_and(|value| !matches!(builder.value_stored(value), Stored::Null));
     let steps = self.select.budget.steps();
-    let answer = allowed(builder, steps, ty, has_value, &wanted)?;
+    let (types, non_zero) = (&mut *self.select.types, self.select.keys.non_zero);
+    let shows = |def: DefId, index: u32| types.shows(builder, non_zero).shows(def, index);
+    let answer = allowed(builder, steps, shows, ty, has_value, &wanted)?;
     if matches!(answer, Allowed::Yes) {
       return Ok(true);
     }

@@ -543,8 +543,9 @@ impl Limits {
   /// name, each type not answered from there on having none.
   ///
   /// Where a document gives a variable, each list that its type is, held against one that the type
-  /// expected there is, is a step, and so is each type argument of what is under them. One of the
-  /// very type that is expected takes none.
+  /// expected there is, is a step, and so is each type argument of what is under them; each list
+  /// and each type argument in those too, where they are written otherwise, two types once. One of
+  /// the very type that is expected takes none.
   ///
   /// Nothing else takes a step, and [`max_source_bytes`](Self::max_source_bytes) bounds the rest of
   /// the work on what is written: a hexadecimal, octal or binary integer converts in one pass, and

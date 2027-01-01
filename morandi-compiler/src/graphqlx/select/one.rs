@@ -6,15 +6,16 @@
 //!
 //! What an answer gets, and where a fragment can stand, is asked of types as GraphQL tells them
 //! apart: each is taken in **one spelling, without each `!` of an argument that says nothing,** at
-//! any depth. Two are one when their ids are equal, and nothing compares them otherwise.
+//! any depth. Two are one when their ids are equal. Where a variable can stand is asked of two
+//! types that are compared as they are written, by the same [`Shows`](crate::graphqlx::shows::Shows),
+//! since no type is made there.
 
 use std::{collections::BTreeMap, vec, vec::Vec};
 
 use crate::graphqlx::{
   id::{DefId, TyId},
   model::{ModelBuilder, Shape},
-  shows::Shows,
-  types::{Stop, TyCursor},
+  types::{Stop, TyCursor, Types},
 };
 
 use super::{Budget, Select};
@@ -22,8 +23,6 @@ use super::{Budget, Select};
 /// The one spelling of each type that was asked for.
 #[derive(Default)]
 pub(super) struct Ones {
-  /// Which arguments' `!` tells two types apart, once a type that has arguments was asked for.
-  shows: Option<Shows>,
   /// The spelling of each type that is made of others, by the type.
   known: BTreeMap<TyId, TyId>,
 }
@@ -34,7 +33,7 @@ impl Ones {
     &mut self,
     builder: &mut ModelBuilder,
     budget: &Budget,
-    non_zero: Option<DefId>,
+    (types, non_zero): (&mut Types, Option<DefId>),
     ty: TyId,
   ) -> Result<TyId, Stop> {
     if !is_made(builder, ty) {
@@ -60,17 +59,10 @@ impl Ones {
         continue;
       }
       frames.pop();
-      let one = self.made(builder, budget, non_zero, node)?;
+      let one = self.made(builder, budget, (types, non_zero), node)?;
       self.known.insert(node, one);
     }
     Ok(self.part(ty))
-  }
-
-  /// Which arguments' `!` tells two types apart.
-  fn shows(&mut self, builder: &ModelBuilder, non_zero: Option<DefId>) -> &Shows {
-    self
-      .shows
-      .get_or_insert_with(|| Shows::of(builder.so_far(), non_zero))
   }
 
   /// The spelling of `part`, when it is known, or is made of nothing.
@@ -80,10 +72,10 @@ impl Ones {
 
   /// The one spelling of `node`, which is made of others whose spellings are known.
   fn made(
-    &mut self,
+    &self,
     builder: &mut ModelBuilder,
     budget: &Budget,
-    non_zero: Option<DefId>,
+    (types, non_zero): (&mut Types, Option<DefId>),
     node: TyId,
   ) -> Result<TyId, Stop> {
     let non_null = builder.ty_non_null(node);
@@ -105,7 +97,7 @@ impl Ones {
     let mut args: Vec<TyId> = Vec::with_capacity(written.len());
     for (index, &argument) in (0..).zip(&written) {
       let mut one = self.part(argument);
-      let says = self.shows(builder, non_zero).shows(def, index);
+      let says = types.shows(builder, non_zero).shows(def, index);
       if builder.ty_non_null(one) && !says && !(keyed && index == 0) {
         budget.pay_for(builder.ty_args(one).len())?;
         one = builder.intern_nullness(one, false);
@@ -130,12 +122,13 @@ impl Select<'_, '_, '_, '_> {
   /// `ty` in the one spelling of all types that GraphQL does not tell apart from it.
   pub(super) fn one(&mut self, ty: TyId) -> Result<TyId, Stop> {
     let (builder, budget) = (&mut *self.builder, &self.budget);
-    self.ones.of(builder, budget, self.keys.non_zero, ty)
+    let shows = (&mut *self.types, self.keys.non_zero);
+    self.ones.of(builder, budget, shows, ty)
   }
 
   /// Whether the `!` of the argument for `def`'s type parameter `index` tells two types apart.
   pub(super) fn shows(&mut self, def: DefId, index: u32) -> bool {
-    let shows = self.ones.shows(self.builder, self.keys.non_zero);
+    let shows = self.types.shows(self.builder, self.keys.non_zero);
     shows.shows(def, index)
   }
 }

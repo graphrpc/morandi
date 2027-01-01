@@ -56,6 +56,7 @@ use crate::graphqlx::{
   positions::{Expansions, PathType, PathUse},
   raw::RawValues,
   rules::Meanings,
+  shows::Shows,
   source::SourceMap,
 };
 
@@ -240,6 +241,8 @@ pub(crate) struct Types {
   pub(crate) closure: closure::Closure,
   /// The unions flattened, each once, whichever phase asked first.
   flats: Flats,
+  /// Which type arguments' `!` tells two types apart, once a phase has asked.
+  shows: Option<Shows>,
   /// What the occurrences of type aliases make: listed by coercion, taken by the implementation
   /// check.
   pub(crate) expansions: Expansions,
@@ -392,6 +395,7 @@ impl Types {
       bound_steps: Counter::new(limits.max_bound_steps()),
       closure: closure::Closure::default(),
       flats: Flats::default(),
+      shows: None,
       expansions: Expansions::default(),
       path_types: Vec::new(),
       path_uses: Vec::new(),
@@ -423,6 +427,15 @@ impl Types {
     {
       self.work = self.work.saturating_add(1);
     }
+  }
+
+  /// Which type arguments' `!` tells two types apart in GraphQL, in a program in which `core`'s
+  /// `NonZero` is `non_zero`. It is worked out once, when it is asked for, and that is not to be
+  /// before every type that a definition writes is known.
+  pub(crate) fn shows(&mut self, builder: &ModelBuilder, non_zero: Option<DefId>) -> &Shows {
+    self
+      .shows
+      .get_or_insert_with(|| Shows::of(builder.so_far(), non_zero))
   }
 
   /// The analysis's limits.

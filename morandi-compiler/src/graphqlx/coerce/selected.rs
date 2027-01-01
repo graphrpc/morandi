@@ -10,7 +10,9 @@
 //! fits the type expected, as GraphQL has it, over GraphQLx's types:
 //!
 //! - a list fits a list whose elements fit; and any other type fits itself alone: nothing is
-//!   widened, and no lone value stands for a list;
+//!   widened, and no lone value stands for a list. Two that differ in a `!` of a type argument which
+//!   says nothing, by [`Shows`](crate::graphqlx::shows::Shows), are one type, as they are in
+//!   GraphQL: with `input Filter<T> { value: T! }` a `Filter<Int!>` is a `Filter<Int>`;
 //! - a type written with `!` fits both that type and the nullable one;
 //! - a nullable one fits a non-null type where the variable has a default that is not `null`, or
 //!   where the argument or the input field that it is given to has one. The one field of a OneOf
@@ -24,7 +26,7 @@
 //! Each list and each type argument that is looked at to say whether a type fits is a step of
 //! `Limits::max_value_steps`, paid before. A variable of the very type that is expected takes none.
 
-use std::{format, string::String};
+use std::{collections::BTreeSet, format, string::String, vec::Vec};
 
 use tokora::diagnostic::Location;
 
@@ -67,17 +69,19 @@ pub(crate) enum Allowed {
 }
 
 /// Whether a variable of the type `own` may stand where `wanted` is wanted, `has_value` saying that
-/// it has a default, and no `null`. `steps` pays for what is looked at of the two types.
+/// it has a default, and no `null`. `steps` pays for what is looked at of the two types, and `shows`
+/// says whether the `!` of the argument for a definition's type parameter tells two types apart.
 pub(crate) fn allowed(
   builder: &ModelBuilder,
   steps: &mut Counter,
+  shows: impl FnMut(DefId, u32) -> bool,
   own: TyId,
   has_value: bool,
   wanted: &Wanted,
 ) -> Result<Allowed, Stop> {
   // Where it is nullable and may not be, all else of its type has to fit.
   let nullable = wanted.no_null(builder) && !builder.ty_non_null(own);
-  Ok(if !fits(builder, steps, own, wanted.ty)? {
+  Ok(if !fits(builder, steps, shows, own, wanted.ty)? {
     Allowed::No
   } else if !nullable || wanted.leans || has_value {
     Allowed::Yes
@@ -90,6 +94,7 @@ pub(crate) fn allowed(
 fn fits(
   builder: &ModelBuilder,
   steps: &mut Counter,
+  shows: impl FnMut(DefId, u32) -> bool,
   own: TyId,
   wanted: TyId,
 ) -> Result<bool, Stop> {
@@ -109,13 +114,54 @@ fn fits(
         wanted = expected;
       }
       (Some(Shape::Named(one)), Some(Shape::Named(other))) if one == other => {
-        let (one, other) = (builder.ty_args(own), builder.ty_args(wanted));
-        pay(dense(one.len()))?;
-        return Ok(one == other);
+        return is_one(builder, pay, shows, own, wanted);
       }
       _ => return Ok(false),
     }
   }
+}
+
+/// Whether GraphQL has one type for `a` and `b`, types of one definition, a `!` of their own aside:
+/// whether they differ in nothing but each `!` of a type argument of which `shows` says that it tells
+/// no two types apart. `pay` is asked for the arguments of a type, and for what a list holds, before
+/// they are looked at, and two types are compared once, however often they stand in `a` and `b`.
+fn is_one(
+  builder: &ModelBuilder,
+  mut pay: impl FnMut(u32) -> Result<(), Stop>,
+  mut shows: impl FnMut(DefId, u32) -> bool,
+  a: TyId,
+  b: TyId,
+) -> Result<bool, Stop> {
+  // Whether one of two has a `!` and the other has none.
+  let otherwise = |a: TyId, b: TyId| builder.ty_non_null(a) != builder.ty_non_null(b);
+  let mut seen: BTreeSet<(TyId, TyId)> = BTreeSet::new();
+  let mut pending: Vec<(TyId, TyId)> = Vec::from([(a, b)]);
+  while let Some((a, b)) = pending.pop() {
+    if a == b || !seen.insert((a, b)) {
+      continue;
+    }
+    match (builder.ty_shape(a), builder.ty_shape(b)) {
+      (Some(Shape::List(a)), Some(Shape::List(b))) => {
+        pay(1)?;
+        if otherwise(a, b) {
+          return Ok(false);
+        }
+        pending.push((a, b));
+      }
+      (Some(Shape::Named(def)), Some(Shape::Named(other))) if def == other => {
+        let (args, others) = (builder.ty_args(a), builder.ty_args(b));
+        pay(dense(args.len()))?;
+        for (index, (&a, &b)) in (0..).zip(args.iter().zip(others)) {
+          if otherwise(a, b) && shows(def, index) {
+            return Ok(false);
+          }
+          pending.push((a, b));
+        }
+      }
+      _ => return Ok(false),
+    }
+  }
+  Ok(true)
 }
 
 impl Wanted {
@@ -246,7 +292,9 @@ impl Coercion<'_, '_, '_> {
     } else {
       &mut free
     };
-    match allowed(self.builder, steps, own, has_value, &wanted)? {
+    let (builder, types, non_zero) = (&*self.builder, &mut *self.types, self.keys.non_zero);
+    let shows = |def: DefId, index: u32| types.shows(builder, non_zero).shows(def, index);
+    match allowed(builder, steps, shows, own, has_value, &wanted)? {
       Allowed::Yes => Ok(Class::Variable(row)),
       answer => Ok(Class::Unfit(Why::Variable(Misfit {
         row,

@@ -473,6 +473,59 @@ fn where_a_variable_fits_over_graphqlx_types() {
   }
 }
 
+/// Two spellings of a type that GraphQL has once are one type, where an operation uses a variable and
+/// where a fragment does: a `!` of a type argument that says nothing keeps no variable out, and one
+/// that says something does.
+#[test]
+fn a_variable_fits_in_either_spelling_of_its_type() {
+  let inputs = "input Must<T> { value: T! } input May<T> { value: T } \
+                input Both<A, B> { a: A! b: B } input Many<T> { all: [Must<T>] }";
+  for (declared, wanted, fits) in [
+    ("Must<i32!>", "Must<i32>", true),
+    ("Must<i32>", "Must<i32!>", true),
+    ("Must<i32!>!", "Must<i32>", true),
+    ("Must<i32!>", "Must<i32>!", false),
+    ("[Must<i32!>!]", "[Must<i32>]", true),
+    ("[Must<i32!>]", "[Must<i32>!]", false),
+    ("May<i32!>", "May<i32>", false),
+    ("May<i32>", "May<i32!>", false),
+    ("Both<i32!, i32>", "Both<i32, i32>", true),
+    ("Both<i32, i32!>", "Both<i32, i32>", false),
+    ("Many<i32!>", "Many<i32>", true),
+    // At any depth, by what each type on the way says.
+    ("May<Must<i32!>>", "May<Must<i32>>", true),
+    ("May<Must<i32>!>", "May<Must<i32>>", false),
+    ("Must<May<i32!>>", "Must<May<i32>>", false),
+    ("Must<[i32]!>", "Must<[i32]>", true),
+    ("Must<[i32!]>", "Must<[i32]>", false),
+    ("Must<[Must<i32!>]!>", "Must<[Must<i32>]>", true),
+    ("Must<[May<i32!>]!>", "Must<[May<i32>]>", false),
+    (
+      "HashMap<string, Must<i32!>>",
+      "HashMap<string, Must<i32>>",
+      true,
+    ),
+    (
+      "HashMap<string, Must<i32>!>",
+      "HashMap<string, Must<i32>>",
+      false,
+    ),
+    ("Must<i64>", "Must<i32>", false),
+    ("May<Must<i64!>>", "May<Must<i32>>", false),
+    ("Must<May<i32>>", "Must<Must<i32>>", false),
+  ] {
+    for document in [
+      format!("query Q($v: {declared}) {{ use(a: $v) }}"),
+      format!("fragment F on Query {{ use(a: $v) }} query Q($v: {declared}) {{ ...F }}"),
+    ] {
+      let document = format!("{inputs} extend type Query {{ use(a: {wanted}): i32 }} {document}");
+      let analysis = shop(&document);
+      let expected: &[(&str, &str)] = if fits { &[] } else { &[(ALLOWED, "$v")] };
+      assert_eq!(reported(&analysis, &document), expected, "{document}");
+    }
+  }
+}
+
 /// Where a variable may stand is what GraphQL's validator says of it: for each of these types, with
 /// and without a default, in each of these places.
 #[cfg(feature = "validator")]
@@ -1241,22 +1294,33 @@ fn a_documents_values_count_against_the_limit() {
 }
 
 /// A variable of the very type that is expected takes no step; of any other each list and each type
-/// argument that is looked at takes one, however often the variable is given.
+/// argument that is looked at takes one, however often the variable is given. Two types are looked
+/// at once, however often they stand in a type: one that doubles at each level has no more than two
+/// for each.
 #[test]
 fn a_variables_type_is_looked_at_for_steps() {
+  let doubled = |of: &str| format!("{}{of}{}", "Twice<".repeat(20), ">".repeat(20));
+  let (one, other) = (doubled("Must<i32!>"), doubled("Must<i32>"));
   for (own, wanted, each) in [
     ("i32!", "i32!", 0),
     ("i32!", "i32", 0),
     ("[[i32!]!]!", "[[i32!]!]!", 0),
     ("[[i32!]!]!", "[[i32]]", 2),
     ("HashMap<string, [i32]>!", "HashMap<string, [i32]>", 2),
+    ("Must<i32!>", "Must<i32>", 1),
+    ("[Must<[i32]!>!]", "[Must<[i32]>]", 3),
+    ("Two<Must<i32!>, i32>", "Two<Must<i32>, i32>", 3),
+    ("Two<[Must<i32!>], i32>", "Two<[Must<i32>], i32>", 4),
+    (one.as_str(), other.as_str(), 41),
   ] {
-    let document = |uses: usize| {
+    // The fewest steps for a document that gives the variable so often.
+    let needed = |uses: usize| -> u32 {
       let fields: String = (0..uses).map(|at| format!("f{at}: f(a: $n) ")).collect();
-      format!("type Query {{ f(a: {wanted}): i32 }} query Q($n: {own}) {{ {fields} }}")
-    };
-    for uses in [1, 3] {
-      let text = document(uses);
+      let text = format!(
+        "input Must<T> {{ value: T! }} input Two<A, B> {{ a: A b: B }} \
+         type Twice<T> = Two<T, T> \
+         type Query {{ f(a: {wanted}): i32 }} query Q($n: {own}) {{ {fields} }}"
+      );
       let runs_out = |max: u32| {
         let root: Package<&str> = Package::new("app", Layout::Flat, Tier::Std)
           .with_files([SourceFile::new("a.graphqlx", text.as_str())]);
@@ -1267,13 +1331,11 @@ fn a_variables_type_is_looked_at_for_steps() {
           .iter()
           .any(|report: &Diagnostic| report.code().as_str() == LIMIT)
       };
-      let steps = each * u32::try_from(uses).expect("they are few");
-      assert!(!runs_out(steps), "{own} for {wanted}, {uses} times");
-      assert!(
-        steps == 0 || runs_out(steps - 1),
-        "{own} for {wanted}, {uses} times"
-      );
-    }
+      (0..2_000)
+        .find(|&max| !runs_out(max))
+        .expect("they are few")
+    };
+    assert_eq!(needed(3), needed(1) + 2 * each, "{own} for {wanted}");
   }
 }
 
