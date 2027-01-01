@@ -23,6 +23,7 @@ use text::{Mark, Text};
 use walk::{FlatMember, MapEntry};
 
 pub use closed::{ClosedArg, ClosedType};
+pub use text::is_text_integer;
 
 #[cfg(feature = "graphql")]
 mod build;
