@@ -765,8 +765,28 @@ impl ModelBuilder {
       braces: None,
       after: index.saturating_add(1),
       arguments: Run::default(),
+      path: None,
     });
     SelectionId::new(index)
+  }
+
+  /// Records the path that the spread `selection` writes: from `root`, through `segments`, written
+  /// at `location`.
+  pub(crate) fn set_selection_path(
+    &mut self,
+    selection: SelectionId,
+    root: PathRoot,
+    segments: &[Sym],
+    location: Location,
+  ) {
+    let segments = append(&mut self.model.paths, segments);
+    if let Some(row) = self.model.selections.get_mut(selection.get() as usize) {
+      row.path = Some(PathRow {
+        root,
+        segments,
+        location,
+      });
+    }
   }
 
   /// Says where the braces of `selection` are written.

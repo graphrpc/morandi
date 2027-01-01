@@ -308,8 +308,10 @@ impl Analysis {
 ///   parameters is `generic-executable`, at the first list, and nothing it holds is lowered. What
 ///   any other writes in its braces is a row for each field, spread and inline fragment, in written
 ///   order, one whose selections are more than [`Limits::max_selections`] has left being
-///   `resource-limit` once, at its name, with none of them; the directives on it and in its braces,
-///   which fragment a spread names, and what an argument is given are not lowered yet.
+///   `resource-limit` once, at its name, with none of them. A spread's path is resolved to its
+///   fragment, one that names none being `fragment-spread-target-defined`, and type arguments on
+///   it, which mean nothing, `generic-executable`. The directives on it and in its braces, and what
+///   an argument is given, are not lowered yet.
 ///   An application whose directive resolves keeps its type
 ///   arguments and the arguments its directive declares, in the directive's order, an argument
 ///   written twice twice; one it does not declare is `undefined-directive-argument`, with the
@@ -409,18 +411,28 @@ impl Analysis {
 ///   `argument-names`, with the nearest one in its help; a name that is given again is
 ///   `argument-uniqueness` alone, whether the field takes it or not; and an argument that is
 ///   non-null, has no default and is not given is `required-arguments`, at the field. What an
-///   argument is given is not judged yet, and neither is a spread. Nor is it said yet that two
-///   fields under one key ask for different things, that a subscription asks for more than one
-///   field of its root or for `__typename`, or that a field is `@deprecated`. **Two things differ
-///   from the rules that GraphQL's validator holds a document to unless it is told otherwise:**
-///   `__schema` and `__type` are refused, since a document becomes types of the program and theirs
-///   are not in it; and a fragment that nobody spreads is not, since it is a type of its own, which
-///   a library can offer. What GraphQL has a rule for in a schema and in a document, a directive
-///   and its arguments, a default and an object literal's fields, is reported in an operation and
-///   in a fragment under the code of the rule for documents,
-///   [`validation`](super::validation)'s. All of it is within [`Limits::max_selection_steps`]: the
-///   definition in which they run out is `resource-limit`, at its name, and nothing after it is held against
-///   types.
+///   argument is given is not judged yet. A spread and an inline fragment stand where some object
+///   is both of the type there and of the type they are on, a type being of itself, or each is
+///   `fragment-spread-is-possible`: an interface's objects are those that write it among what they
+///   implement, a generic one's instantiations each read under its arguments, also those that the
+///   program does not write; and a union's are its flattened members'. Where an entry or a member
+///   that the answer turns on names nothing, nothing is said. Two types that the `!` of a type
+///   argument tells apart, such as `Page<P>` and `Page<P!>`, are two here, also where the schema
+///   that they lower to has one type for both: the error says that, and how to write it. An
+///   instantiation that a document alone writes is a type here like any other, and the schema that
+///   they lower to has none of it. It is not said yet that two fields under one key ask for
+///   different things, that a subscription asks for more than one field of its root or for
+///   `__typename`, or that a field is `@deprecated`. **Two things differ from the rules that
+///   GraphQL's validator holds a document to unless it is told otherwise:** `__schema` and `__type`
+///   are refused, since a document becomes types of the program and theirs are not in it; and a
+///   fragment that nobody spreads is not, since it is a type of its own, which a library can offer.
+///   What GraphQL has a rule for in a schema and in a document, a directive and its arguments, a
+///   default and an object literal's fields, is reported in an operation and in a fragment under
+///   the code of the rule for documents, [`validation`](super::validation)'s.
+///   All of it is within [`Limits::max_selection_steps`]: the definition in which they run out is
+///   `resource-limit`, at its name, and nothing after it is held against types. Last, the fragments
+///   that all come back to one another, in whichever packages, are
+///   `fragment-spreads-must-not-form-cycles` once, at the first of them.
 /// - Makes every value, in the model's walk, each by the type expected where it stands, a
 ///   member's type for its default and an argument's for its value, with its `!`: `null` where it
 ///   is nullable; a list's elements each against its element, and any other value where a list is

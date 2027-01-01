@@ -16,6 +16,9 @@
 //!     again at each use. When a default is what raises the need, the report has a label at it;
 //! - `__typename` in the braces of an operation or a fragment: it is a `string`, which needs `alloc`,
 //!   and no type declares it, as one does every other field that is selected;
+//! - a spread that `P` writes of another package's fragment, which needs that fragment's tier, the
+//!   greatest of what its variables, its conditions and its own spreads name, capped at the tier of
+//!   its package as an occurrence is;
 //! - an application of `core`'s `@heap` on a field, a field's argument or an input field, in a
 //!   package declared at `core`: `@heap` needs `alloc`. On a directive definition's argument it
 //!   raises no tier, and is not judged;
@@ -98,18 +101,19 @@ use tokora::diagnostic::Location;
 
 use crate::graphqlx::{
   AliasTypeExpr, ApplicationArgument, ApplicationId, Cx, DefId, DefKind, Diagnostic,
-  DiagnosticKind, MemberId, MemberKind, Model, NamedTypeExpr, Origin, Resolution, SelectionId,
-  SelectionKind, Site, Tier, TypeExprId, TypeExprKind, TypeParam, Visitor, diagnostic::Excerpt,
+  DiagnosticBuilder, DiagnosticKind, MemberId, MemberKind, Model, NamedTypeExpr, Origin, PackageId,
+  Resolution, SelectionId, SelectionKind, Site, Tier, TypeExprId, TypeExprKind, TypeParam, Visitor,
+  diagnostic::Excerpt,
 };
 
 use super::Silence;
 
-/// Reports each use of what needs more than the tier the package that writes it declares: a
-/// type occurrence, `__typename`, `@heap`, an extern's tier, and, when it judges metadata, an
+/// Reports each use of what needs more than the tier the package that writes it declares: a type
+/// occurrence, `__typename`, a spread, `@heap`, an extern's tier, and, when it judges metadata, an
 /// application of another package's directive.
 ///
-/// It reads an occurrence and its type in the `type_expr` hook; `__typename` in the `selection`
-/// hook; an application in the `application` hook; and a scalar's externs, each with its
+/// It reads an occurrence and its type in the `type_expr` hook; `__typename` and a spread in the
+/// `selection` hook; an application in the `application` hook; and a scalar's externs, each with its
 /// application and its tier, in the `enter_def` hook. It says nothing within compile-time metadata,
 /// which counts nowhere: at an application's type argument, nor at anything within a directive
 /// definition or a definition only compile-time metadata reaches, one predicate, `exempt`, saying
@@ -258,20 +262,7 @@ impl Visitor for TierViolation {
         if need <= declared {
           return;
         }
-        let name = Excerpt(model.def(def).name().as_bytes());
-        let mut report = Diagnostic::builder(kind.code(), occurrence.location())
-          .severity(kind.severity())
-          .message(format!(
-            "`{name}` needs `{}`, and package `{package}` is declared at tier `{}`",
-            spelled(need),
-            spelled(declared)
-          ))
-          .primary_label(kind.title())
-          .help(format!(
-            "declare package `{package}` at tier `{}` or above, or use what tier `{}` holds",
-            spelled(need),
-            spelled(declared)
-          ));
+        let mut report = needs(model, def, need, writer, occurrence.location());
         if filled > own
           && let Some(default) = default
         {
@@ -292,41 +283,31 @@ impl Visitor for TierViolation {
   fn selection(&mut self, cx: &mut Cx<'_>, selection: SelectionId) {
     let model = cx.model();
     let selection = model.selection(selection);
-    // The one field that no type declares: any other's tier is in that of the type it is of.
-    let SelectionKind::Field(field) = selection.kind() else {
-      return;
-    };
-    if field.field().is_some() {
-      return;
-    }
     let at = selection.location();
     let Some(writer) = cx.sources().written_by(at) else {
       return;
     };
-    // The unresolved type of what is no field at all needs nothing.
-    let need = model.ty(field.ty()).tier();
-    let declared = model.package(writer).tier();
-    if need <= declared || self.silence.silenced(cx, at) {
+    let need = match selection.kind() {
+      SelectionKind::Spread(Some(fragment)) => {
+        let home = model.module(model.def(fragment).module()).package();
+        if home == writer {
+          return;
+        }
+        model.def(fragment).tier().min(model.package(home).tier())
+      }
+      // `__typename`, the one field that no type declares: any other's tier is in that of the type
+      // it is of. What is no field at all is of the unresolved type, which needs nothing.
+      SelectionKind::Field(field) if field.field().is_none() => model.ty(field.ty()).tier(),
+      _ => return,
+    };
+    if need <= model.package(writer).tier() || self.silence.silenced(cx, at) {
       return;
     }
-    let kind = DiagnosticKind::Tier;
-    let package = Excerpt(model.package(writer).name().as_bytes());
-    cx.report(
-      Diagnostic::builder(kind.code(), at)
-        .severity(kind.severity())
-        .message(format!(
-          "`__typename` is a `string`, which needs `{}`, and package `{package}` is declared at \
-           tier `{}`",
-          spelled(need),
-          spelled(declared)
-        ))
-        .primary_label(kind.title())
-        .help(format!(
-          "declare package `{package}` at tier `{}` or above, or leave `__typename` out",
-          spelled(need)
-        ))
-        .build(),
-    );
+    let report = match selection.kind() {
+      SelectionKind::Spread(Some(fragment)) => needs(model, fragment, need, writer, at),
+      _ => typename_needs(model, need, writer, at),
+    };
+    cx.report(report.build());
   }
 
   fn application(&mut self, cx: &mut Cx<'_>, application: ApplicationId) {
@@ -503,6 +484,50 @@ impl TierViolation {
     });
     defaults.get(written).copied().unwrap_or((Tier::Core, None))
   }
+}
+
+/// The report that `__typename`, which the package `writer` selects at `at`, needs the tier `need`,
+/// which is above that package's.
+fn typename_needs(model: &Model, need: Tier, writer: PackageId, at: Location) -> DiagnosticBuilder {
+  let kind = DiagnosticKind::Tier;
+  let package = Excerpt(model.package(writer).name().as_bytes());
+  let declared = spelled(model.package(writer).tier());
+  let need = spelled(need);
+  Diagnostic::builder(kind.code(), at)
+    .severity(kind.severity())
+    .message(format!(
+      "`__typename` is a `string`, which needs `{need}`, and package `{package}` is declared at \
+       tier `{declared}`"
+    ))
+    .primary_label(kind.title())
+    .help(format!(
+      "declare package `{package}` at tier `{need}` or above, or leave `__typename` out"
+    ))
+}
+
+/// The report that `def`, named at `at` by the package `writer`, needs the tier `need`, which is
+/// above that package's.
+fn needs(
+  model: &Model,
+  def: DefId,
+  need: Tier,
+  writer: PackageId,
+  at: Location,
+) -> DiagnosticBuilder {
+  let kind = DiagnosticKind::Tier;
+  let name = Excerpt(model.def(def).name().as_bytes());
+  let package = Excerpt(model.package(writer).name().as_bytes());
+  let declared = spelled(model.package(writer).tier());
+  let need = spelled(need);
+  Diagnostic::builder(kind.code(), at)
+    .severity(kind.severity())
+    .message(format!(
+      "`{name}` needs `{need}`, and package `{package}` is declared at tier `{declared}`"
+    ))
+    .primary_label(kind.title())
+    .help(format!(
+      "declare package `{package}` at tier `{need}` or above, or use what tier `{declared}` holds"
+    ))
 }
 
 /// Whether what the walk is at is compile-time metadata, which the rule does not judge: an

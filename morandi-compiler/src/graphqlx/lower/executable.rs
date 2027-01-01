@@ -12,10 +12,12 @@
 //! # What stands in the braces
 //!
 //! Each selection is one row of the model, in written order, before those in its own braces and
-//! with where they end: a field with its key, its name and the names of its arguments; a spread;
-//! and an inline fragment, whose type condition is an occurrence like any other. No other name is
-//! looked up here: which field a name is turns on the type whose braces it stands in, which the
-//! phase that holds the selections against types knows.
+//! with where they end: a field with its key, its name and the names of its arguments; a spread,
+//! whose path is resolved to its fragment; and an inline fragment, whose type condition is an
+//! occurrence like any other. No other name is looked up here: which field a name is turns on the
+//! type whose braces it stands in, which the phase that holds the selections against types knows. A
+//! spread that writes type arguments is `generic-executable`, at the list, since a fragment has no
+//! type parameters.
 //!
 //! The selections of a definition are counted before any of them is a row, against
 //! `Limits::max_selections`: one with more than the bound has left is `resource-limit`, at its
@@ -37,8 +39,8 @@ use crate::graphqlx::{
   code::DiagnosticKind,
   diagnostic::{Diagnostic, Excerpt},
   id::{DefId, SelectionId, dense},
-  model::{MemberKind, ModelBuilder, RootOperation, SelectionKind},
-  resolve::Position,
+  model::{MemberKind, ModelBuilder, PathRoot, RootOperation, SelectionKind},
+  resolve::{Position, Request, Resolved, Wanted},
 };
 
 use super::{Lowering, Site, Writer};
@@ -228,11 +230,39 @@ impl Lowering<'_, '_, '_> {
         }
       }
       Selection::FragmentSpread(spread) => {
-        self.builder.push_selection(
+        let name = spread.name();
+        if let Some(arguments) = name.type_generics() {
+          self.generic_spread(Location::new(source, *arguments.span()));
+        }
+        let request = Request {
+          module: site.module,
+          source: site.source,
+          wanted: Wanted::Fragment,
+          position: Position::Spread,
+          params: site.params,
+        };
+        let resolved = self
+          .scopes
+          .resolve(&*self.builder, self.reporter, &request, name.path());
+        let fragment = match resolved {
+          Resolved::Def(fragment) => Some(fragment),
+          _ => None,
+        };
+        let root = self.written_path(name.path());
+        if self.builder.names_refused() {
+          return;
+        }
+        let id = self.builder.push_selection(
           def,
-          SelectionKind::Spread,
-          Location::new(source, *spread.name().span()),
+          SelectionKind::Spread(fragment),
+          Location::new(source, *name.span()),
           Location::new(source, *spread.span()),
+        );
+        self.builder.set_selection_path(
+          id,
+          root.unwrap_or(PathRoot::Relative),
+          &self.segments,
+          Location::new(source, *name.path().span()),
         );
       }
       Selection::InlineFragment(inline) => {
@@ -308,7 +338,6 @@ impl Lowering<'_, '_, '_> {
   /// Reports the list of type parameters at `at`, which `operation`, or, with none, a fragment
   /// writes.
   fn generic_executable(&mut self, at: Location, operation: Option<RootOperation>) {
-    let kind = DiagnosticKind::GenericExecutable;
     let (message, help) = match operation {
       Some(_) => (
         "an operation takes no type parameter: a program that calls it has no type to give",
@@ -319,6 +348,21 @@ impl Lowering<'_, '_, '_> {
         "write the type it is on with its type arguments, as `on Page<Product>`",
       ),
     };
+    self.generic(at, message, help);
+  }
+
+  /// Reports the type arguments at `at`, which a spread writes.
+  fn generic_spread(&mut self, at: Location) {
+    self.generic(
+      at,
+      "a fragment takes no type parameter, so a spread gives it none",
+      "write the name alone: the type that the fragment is on is written at the fragment",
+    );
+  }
+
+  /// Reports a list, at `at`, that means nothing on an operation, a fragment or a spread.
+  fn generic(&mut self, at: Location, message: &'static str, help: &'static str) {
+    let kind = DiagnosticKind::GenericExecutable;
     self.reporter.report(
       Diagnostic::builder(kind.code(), at)
         .severity(kind.severity())

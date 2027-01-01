@@ -1128,6 +1128,9 @@ pub mod validation {
     FRAGMENT_NAME_UNIQUENESS,
     FRAGMENT_SPREAD_TYPE_EXISTENCE,
     FRAGMENTS_ON_COMPOSITE_TYPES,
+    FRAGMENT_SPREAD_TARGET_DEFINED,
+    FRAGMENT_SPREADS_MUST_NOT_FORM_CYCLES,
+    FRAGMENT_SPREAD_IS_POSSIBLE,
     VALUES_OF_CORRECT_TYPE,
     INPUT_OBJECT_FIELD_NAMES,
     INPUT_OBJECT_FIELD_UNIQUENESS,
@@ -1230,6 +1233,20 @@ pub mod validation {
   /// validator's `FragmentsOnCompositeTypes`.
   pub const FRAGMENTS_ON_COMPOSITE_TYPES: Code =
     Code::new("morandi::validation::fragments-on-composite-types");
+
+  /// A spread names no fragment that is in scope: the validator's `FragmentSpreadTargetDefined`.
+  pub const FRAGMENT_SPREAD_TARGET_DEFINED: Code =
+    Code::new("morandi::validation::fragment-spread-target-defined");
+
+  /// A fragment spreads itself, by way of whichever others: the validator's
+  /// `FragmentSpreadsMustNotFormCycles`, over every package.
+  pub const FRAGMENT_SPREADS_MUST_NOT_FORM_CYCLES: Code =
+    Code::new("morandi::validation::fragment-spreads-must-not-form-cycles");
+
+  /// A spread or an inline fragment stands where no value is of the type that it is on: the
+  /// validator's `FragmentSpreadIsPossible`.
+  pub const FRAGMENT_SPREAD_IS_POSSIBLE: Code =
+    Code::new("morandi::validation::fragment-spread-is-possible");
 
   /// A value is none of the type expected where it is written: the validator's
   /// `ValuesOfCorrectType`. A number out of the range of a width that GraphQL has not, and the other

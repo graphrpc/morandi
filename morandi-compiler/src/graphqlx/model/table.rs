@@ -257,6 +257,8 @@ pub(super) struct SelectionRow {
   pub(super) after: u32,
   /// A field's arguments, in the model's pool of them.
   pub(super) arguments: Run,
+  /// The path of a spread, as it is written.
+  pub(super) path: Option<PathRow>,
 }
 
 /// One argument that a selected field writes.

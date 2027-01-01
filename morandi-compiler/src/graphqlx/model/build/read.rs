@@ -132,6 +132,17 @@ pub(crate) struct Selected {
 }
 
 impl ModelBuilder {
+  /// How many closed instantiations are recorded: one can be more than once.
+  pub(crate) fn instantiation_count(&self) -> usize {
+    self.instantiations.len()
+  }
+
+  /// The closed instantiation recorded at `index`: its definition, and its type, with its `!` where
+  /// it was written with one.
+  pub(crate) fn instantiation(&self, index: usize) -> Option<(DefId, TyId)> {
+    self.instantiations.get(index).copied()
+  }
+
   /// How many operations and fragments the model holds.
   pub(crate) fn executable_count(&self) -> usize {
     self.model.executables.len()
@@ -146,6 +157,15 @@ impl ModelBuilder {
       condition: row.condition,
       selections: row.selections,
     })
+  }
+
+  /// Where `def`, an operation or a fragment, is among them.
+  pub(crate) fn executable_index(&self, def: DefId) -> Option<usize> {
+    self
+      .model
+      .executables
+      .binary_search_by_key(&def, |row: &ExecutableRow| row.def)
+      .ok()
   }
 
   /// The selection `id`.
@@ -530,6 +550,18 @@ impl ModelBuilder {
       .iter()
       .filter_map(|row: &SelectionRow| match row.kind {
         SelectionKind::Inline(condition) => condition,
+        _ => None,
+      })
+  }
+
+  /// The fragments that `def`, an operation or a fragment, spreads, as written, in order: none for
+  /// a definition of any other kind.
+  pub(crate) fn def_spreads(&self, def: DefId) -> impl Iterator<Item = DefId> + '_ {
+    self
+      .def_selections(def)
+      .iter()
+      .filter_map(|row: &SelectionRow| match row.kind {
+        SelectionKind::Spread(fragment) => fragment,
         _ => None,
       })
   }

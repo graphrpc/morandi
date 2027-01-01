@@ -718,8 +718,9 @@ impl Limits {
   /// selection; each argument that a field is given, and each that it takes; once for a type that
   /// something is selected from, its definition, each extension of it and each field; once for a
   /// type that a field has or a fragment is on, each list, set, map and `NonZero` around what it
-  /// holds; each definition that a help could name, and once for a module that names it, each name
-  /// on its path; each type, and each argument or element of one, that is read under another's type
+  /// holds; each object, interface and member of a union that says whether two types share a value;
+  /// each definition that a help could name, and once for a module that names it, each name on its
+  /// path; each type, and each argument or element of one, that is read under another's type
   /// arguments; and once for a type that is judged or built, each of its arguments, those among
   /// them that a default fills and that no text writes.
   ///
