@@ -96,7 +96,7 @@ pub struct Spent {
 }
 
 /// How many turns the loops of coercion that count, evaluate, decode and search values made, and
-/// that over objects which copies an object's interfaces: what
+/// those over documents that read the `@skip`s and `@include`s and copy an object's interfaces: what
 /// was done, whatever was paid for it. For the tests that hold it to a multiple of what a program
 /// writes. Zero for an analysis no phase ran for.
 pub fn work(analysis: &Analysis) -> u64 {

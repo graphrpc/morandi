@@ -2592,6 +2592,28 @@ fn what_is_compared_is_paid_for_by_its_length() {
   assert!(many >= few + 12, "{few} and {many}");
 }
 
+/// What the directives of a selection say of it is read once, however many definitions come to it.
+#[test]
+fn a_condition_is_read_once() {
+  let turns = |subscriptions: usize| {
+    let mut document = format!(
+      "directive @tag repeatable on FIELD fragment F on Subscription {{ rated {} \
+       @skip(if: false) {{ id }} }}",
+      "@tag ".repeat(100)
+    );
+    for at in 0..subscriptions {
+      document.push_str(&format!(" subscription S{at} {{ ...F }}"));
+    }
+    let analysis = shop(&document);
+    let said = reported(&analysis, &document);
+    assert_eq!(said, vec![(SINGLE, "@skip(if: false)"); subscriptions]);
+    test_support::work(&analysis)
+  };
+  let few = turns(1);
+  assert!(few > 100, "{few}");
+  assert_eq!(few, turns(40));
+}
+
 /// The interfaces of an object are told once, in however many spellings the object is written.
 #[test]
 fn an_object_in_many_spellings_has_its_interfaces_once() {

@@ -109,9 +109,8 @@ pub(super) struct Planner<'q, 's, 'd, 'x, 'p> {
   /// `core`'s `@skip` and `@include`.
   skip: Option<DefId>,
   include: Option<DefId>,
-  /// Under which variables each selection that has a condition is there: none of them for one that
-  /// never is.
-  conditions: BTreeMap<SelectionId, Option<Vec<Asks>>>,
+  /// What is asked for each selection that has a condition to be there.
+  conditions: BTreeMap<SelectionId, Conditional>,
   /// Every set of variables met so far.
   ways: Ways,
   /// Whether each type is always of another, for the pairs asked.
@@ -573,7 +572,7 @@ impl Planner<'_, '_, '_, '_, '_> {
       for id in executable.selections {
         let count = self.select.builder.selection_applications(id).len();
         let mut asks: Vec<Asks> = Vec::new();
-        let (mut has, mut never) = (false, false);
+        let (mut first, mut never) = (None, false);
         for at in 0..count {
           let application = self
             .select
@@ -581,17 +580,20 @@ impl Planner<'_, '_, '_, '_, '_> {
             .selection_applications(id)
             .get(at)
             .copied();
-          let Some(asked) = application.and_then(|application| self.condition(application)) else {
+          let Some(application) = application else {
             continue;
           };
-          has = true;
+          let Some(asked) = self.condition(application) else {
+            continue;
+          };
+          first = first.or(Some(application));
           match asked {
             Condition::Always => {}
             Condition::Never => never = true,
             Condition::If(one) => asks.push(one),
           }
         }
-        if has {
+        if let Some(first) = first {
           asks.sort_unstable();
           asks.dedup();
           // Or one is once wanted and once not.
@@ -599,7 +601,8 @@ impl Planner<'_, '_, '_, '_, '_> {
             .iter()
             .zip(asks.iter().skip(1))
             .any(|(one, next): (&Asks, &Asks)| one.name == next.name);
-          self.conditions.insert(id, (!never).then_some(asks));
+          let asks = (!never).then_some(asks);
+          self.conditions.insert(id, Conditional { first, asks });
         }
       }
     }
@@ -608,7 +611,8 @@ impl Planner<'_, '_, '_, '_, '_> {
 
   /// What `application` asks for its selection to be there, when it is a `@skip` or an `@include`:
   /// nothing, where that was refused.
-  fn condition(&self, application: ApplicationId) -> Option<Condition> {
+  fn condition(&mut self, application: ApplicationId) -> Option<Condition> {
+    self.select.types.tick();
     let model = self.select.builder.so_far();
     let applied = model.application(application);
     let Resolution::Resolved(directive) = applied.directive() else {
@@ -637,10 +641,12 @@ impl Planner<'_, '_, '_, '_, '_> {
     if self.blind {
       return Ok(Some(all));
     }
-    match self.conditions.get(&id) {
-      None => Ok(Some(all)),
-      Some(None) => Ok(None),
-      Some(Some(asks)) => self.ways.with(&self.select.budget, all, asks),
+    let Some(condition) = self.conditions.get(&id) else {
+      return Ok(Some(all));
+    };
+    match &condition.asks {
+      None => Ok(None),
+      Some(asks) => self.ways.with(&self.select.budget, all, asks),
     }
   }
 
@@ -959,9 +965,9 @@ impl Planner<'_, '_, '_, '_, '_> {
     let reached = self.reach(&[root], &[whole], Meets::Object(root));
     self.blind = false;
     let reached = reached?;
-    for &id in &reached.passed {
-      if let Some(application) = self.asked_by(id) {
-        self.select.under_condition(executable.def, application);
+    for id in &reached.passed {
+      if let Some(condition) = self.conditions.get(id) {
+        self.select.under_condition(executable.def, condition.first);
       }
     }
     let groups = self.by_key(&reached.fields);
@@ -982,17 +988,6 @@ impl Planner<'_, '_, '_, '_, '_> {
       self.select.not_one(executable.def, over, groups.len());
     }
     Ok(fine && reached.passed.is_empty())
-  }
-
-  /// The first `@skip` or `@include` of the selection `id`.
-  fn asked_by(&self, id: SelectionId) -> Option<ApplicationId> {
-    self
-      .select
-      .builder
-      .selection_applications(id)
-      .iter()
-      .copied()
-      .find(|&application: &ApplicationId| self.condition(application).is_some())
   }
 
   /// Plans `executable`: every place, from its braces down.
@@ -1699,6 +1694,14 @@ impl Planner<'_, '_, '_, '_, '_> {
     }
     Ok(readers)
   }
+}
+
+/// What is asked for a selection that has a `@skip` or an `@include` to be there.
+struct Conditional {
+  /// The first of them: a selection can have any number of other applications before it.
+  first: ApplicationId,
+  /// What they all ask of the variables: `None` where it is never there.
+  asks: Option<Vec<Asks>>,
 }
 
 /// What a `@skip` or an `@include` says of its selection.
