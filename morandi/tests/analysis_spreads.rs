@@ -1494,7 +1494,8 @@ fn the_steps_of_looking_for_an_object() {
 }
 
 /// Each object, interface and member that says whether two types share a value is paid for, also
-/// where they share none: what one more fragment costs is itself and what is looked at for it.
+/// where they share none: what one more fragment costs is itself and what is looked at for it. That
+/// is looked at once: one on a type that was asked for costs itself.
 #[test]
 fn a_fragment_pays_for_what_is_looked_at() {
   // A fragment that spreads itself is told once all are held against types, and takes no step: what
@@ -1520,46 +1521,108 @@ fn a_fragment_pays_for_what_is_looked_at() {
     }
     enough
   };
-  for (types, on, expected) in [
-    // The three objects of the one interface are looked for among those of the other.
+  // A fragment is a selection, and what it chooses is one where it stands.
+  let (stands, apart) = (2, 1);
+  let rows = [
+    // The three objects of the one interface are looked for among those of the other, and the last is
+    // one of them.
     (
-      "type Query { place: I } interface I { a: i32 } interface J { a: i32 } \
-       type A implements I { a: i32 } type B implements I { a: i32 } type C implements I { a: i32 } \
-       type D implements J { a: i32 } type E implements J { a: i32 } type F implements J { a: i32 } \
-       type G implements J { a: i32 }",
-      "J",
-      3,
+      "type Query { place: I } interface I { a: i32 } interface J { a: i32 } interface K { a: i32 } \
+       interface L { a: i32 } type A implements I { a: i32 } type B implements I { a: i32 } \
+       type C implements I & J & K & L { a: i32 } type D implements J & K & L { a: i32 } \
+       type E implements J & K & L { a: i32 } type F implements J & K & L { a: i32 }",
+      ["J", "K", "L"],
+      stands + 3,
+      stands,
     ),
-    // The object is asked of each interface in the union.
+    // The three members of a union are read to flatten it, and read again, behind its one
+    // declaration, for one that names nothing. Then the object is asked of each interface in it, and
+    // the last is its own.
     (
-      "type Query { place: A } type A { a: i32 } interface I { a: i32 } interface J { a: i32 } \
-       interface K { a: i32 } union U = I | J | K",
-      "U",
-      3,
+      "type Query { place: A } type A implements K { a: i32 } interface I { a: i32 } \
+       interface J { a: i32 } interface K { a: i32 } union U = I | J | K union V = I | J | K \
+       union W = I | J | K",
+      ["U", "V", "W"],
+      stands + 3 + (1 + 3) + 3,
+      stands,
     ),
-    // `J<string>` and `string` are two more types that are written, each of which is looked at for
-    // the objects that it leads to. Then one pair of interfaces, and the one generic object that
-    // both have. It is one definition with two entries. The first is `I<T>`, a type and its argument.
-    // Of the two that may be `J<T>` one is, and it is a type and its argument, beside what is known
-    // of the one of `T`.
+    // `J<bool>` and `bool` are two more types that are written, each of which is looked at for the
+    // objects that it leads to. Then one pair of interfaces, and the one generic object that both
+    // have. It is one definition with two entries. The first is `I<T>`, a type and its argument. Of
+    // the two that may be `J<T>` one is, and it is a type and its argument, beside what is known of
+    // the one of `T`. No object is of both, so it is asked whether a `!` keeps them apart: the type
+    // and its argument are looked at for that, and the type again once the argument is known.
     (
       "type Query { place: I<i32> } interface I<T> { a: T } interface J<T> { a: T } \
        type G<T> implements I<T> & J<T> { a: T }",
-      "J<string>",
-      2 + 1 + 1 + (1 + 2) + 2 + 2 + 1 + 2,
+      ["J<string>", "J<bool>", "J<id>"],
+      apart + 2 + (1 + 1 + (1 + 2) + 2 + 2 + 1 + 2) + (2 + 1 + 2),
+      apart + 2,
     ),
-  ] {
-    let document = |fragments: usize| {
-      let fragment = format!("... on {on} {{ __typename }} ");
+  ];
+  let mut found = Vec::new();
+  for (types, on, _, _) in rows {
+    let document = |fragments: &[&str]| {
+      let all = fragments
+        .iter()
+        .map(|on: &&str| format!("... on {on} {{ __typename }} "));
       format!(
         "{types} query Q {{ place {{ {} }} }}",
-        fragment.repeat(fragments)
+        all.collect::<String>()
       )
     };
-    let (one, two) = (steps(&document(1)), steps(&document(2)));
-    assert_eq!(two - one, 1 + expected, "{types}");
-    assert_eq!(steps(&document(3)) - two, 1 + expected, "{types}");
+    let [first, second, _] = on;
+    let two = steps(&document(&[first, second]));
+    found.push([
+      two - steps(&document(&[first])),
+      steps(&document(&on)) - two,
+      steps(&document(&[first, second, first])) - two,
+      steps(&document(&[first, second, second])) - two,
+    ]);
   }
+  assert_eq!(
+    found,
+    rows.map(|(_, _, new, known)| [new, new, known, known])
+  );
+}
+
+/// Whether two types share an object is looked for once, so a document with many fragments between
+/// two large interfaces pays for their objects once: here one is of both, and it is the last.
+#[test]
+fn many_fragments_between_two_interfaces() {
+  let steps = |objects: usize, fragments: usize| {
+    let mut text = String::from(
+      "type Query { a: A } interface A { a: i32 } interface B { b: i32 } \
+       fragment F on B { b } ",
+    );
+    for at in 0..objects {
+      text.push_str(&format!(
+        "type A{at} implements A {{ a: i32 }} type B{at} implements B {{ b: i32 }} "
+      ));
+    }
+    text.push_str("type Z implements A & B { a: i32 b: i32 } ");
+    text.push_str(&format!(
+      "query Q {{ a {{ ... on B {{ b }} {} }} }}",
+      "...F ".repeat(fragments)
+    ));
+    let runs_out = |max: u32| {
+      let limits = Limits::new().with_max_selection_steps(max);
+      !analyze_files(Layout::Flat, &[("a.graphqlx", &text)], &limits).is_ok()
+    };
+    let (mut short, mut enough) = (0, 4096);
+    assert!(!runs_out(enough), "{text}");
+    while enough - short > 1 {
+      let max = u32::midpoint(short, enough);
+      if runs_out(max) {
+        short = max;
+      } else {
+        enough = max;
+      }
+    }
+    enough
+  };
+  let more = |objects: usize| steps(objects, 2) - steps(objects, 1);
+  assert_eq!(more(1), more(50));
 }
 
 /// An object that writes an interface that is not there is looked at where an interface is asked
@@ -1568,17 +1631,23 @@ fn a_fragment_pays_for_what_is_looked_at() {
 fn what_names_no_interface_is_looked_at_where_one_is_asked_for() {
   let steps = |bad: usize, spreads: usize, on: &str| {
     let mut text = String::from(
-      "interface I { x: i32 } interface J { x: i32 } interface K { x: i32 } \
-       type Seed implements I & J { x: i32 } type A { x: i32 } type B { x: i32 } union U = A \
-       union V = B type Query { seed: I items: U } fragment F on V { __typename } \
-       fragment G on K { __typename } ",
+      "interface I { x: i32 } interface J { x: i32 } type Seed implements I & J { x: i32 } \
+       type A { x: i32 } type B { x: i32 } union U = A type Query { seed: I items: U } ",
     );
+    // Each on a type of its own.
+    let mut chosen = String::new();
+    for at in 0..spreads {
+      text.push_str(&format!(
+        "union V{at} = B interface K{at} {{ x: i32 }} fragment F{at} on V{at} {{ __typename }} \
+         fragment G{at} on K{at} {{ __typename }} "
+      ));
+      chosen.push_str(&format!("...{on}{at} "));
+    }
     for at in 0..bad {
       text.push_str(&format!("type Bad{at} implements Missing {{ x: i32 }} "));
     }
-    let spreads = format!("...{on} ").repeat(spreads);
     text.push_str(&format!(
-      "query Q {{ seed {{ ... on J {{ x }} }} items {{ {spreads} }} }}"
+      "query Q {{ seed {{ ... on J {{ x }} }} items {{ {chosen} }} }}"
     ));
     let runs_out = |max: u32| {
       let limits = Limits::new().with_max_selection_steps(max);

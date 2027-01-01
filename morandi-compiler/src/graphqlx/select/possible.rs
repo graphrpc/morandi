@@ -35,8 +35,9 @@
 //! those that are asked of and those that are answered.
 //!
 //! What is found is kept: an object's interfaces, the objects of every interface, all at once when
-//! one is asked for first, and those of each union. Whatever is looked at is paid for before, as
-//! everywhere in the phase.
+//! one is asked for first, those of each union, and whether two types share one, which a document
+//! with many fragments asks as often. Whatever is looked at is paid for before, as everywhere in the
+//! phase.
 
 use core::mem;
 use std::{
@@ -88,6 +89,8 @@ pub(super) struct Objects {
   of: BTreeMap<TyId, Vec<TyId>>,
   /// Whether something keeps the members of each union asked for from being known.
   unknown: BTreeMap<TyId, bool>,
+  /// Whether some object is of two types, for each two that were asked about, the lesser first.
+  met: BTreeMap<(TyId, TyId), Meeting>,
   /// Each instantiation that the program has, with its definition, once it is asked for.
   instantiations: Option<Vec<(DefId, TyId)>>,
   /// The generic objects that write each interface, by its definition, once `found`.
@@ -159,11 +162,23 @@ struct Argument {
 
 impl Select<'_, '_, '_, '_> {
   /// Whether some object is both of `a` and of `b`, each an object, an interface or a union,
-  /// written nullable. A type is of itself, also when no object is of it.
+  /// written nullable. A type is of itself, also when no object is of it. It is found once for each
+  /// two types.
   pub(super) fn meet(&mut self, a: TyId, b: TyId) -> Result<Meeting, Stop> {
     if a == b {
       return Ok(Meeting::Shared);
     }
+    let both = (a.min(b), a.max(b));
+    if let Some(&known) = self.objects.met.get(&both) {
+      return Ok(known);
+    }
+    let meeting = self.find_meeting(a, b)?;
+    self.objects.met.insert(both, meeting);
+    Ok(meeting)
+  }
+
+  /// [`meet`](Self::meet), for two types that were not asked about yet.
+  fn find_meeting(&mut self, a: TyId, b: TyId) -> Result<Meeting, Stop> {
     for ty in [a, b] {
       if self.members_unknown(ty)? {
         return Ok(Meeting::Refused);

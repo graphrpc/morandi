@@ -722,13 +722,14 @@ impl Limits {
   /// selection; each argument that a field is given, and each that it takes; once for a type that
   /// something is selected from, its definition, each extension of it and each field; once for a
   /// type that a field has or a fragment is on, each list, set, map and `NonZero` around what it
-  /// holds; each object, interface and member of a union that says whether two types share a value,
-  /// and once, where one of them can have type arguments, each type that the packages write and
-  /// each instantiation that one leads to; each definition that a help could name, and once for a
-  /// module that names it, each name on its path; each type, and each argument or element of one,
-  /// that is read under another's type arguments; once for a type that is judged or built, each of
-  /// its arguments, those among them that a default fills and that no text writes; and for each
-  /// operation, each variable and each spread in it and in the fragments that it reaches.
+  /// holds; once for each two types that are held against each other, each object, interface and
+  /// member of a union that says whether they share a value, and once, where one of them can have
+  /// type arguments, each type that the packages write and each instantiation that one leads to;
+  /// each definition that a help could name, and once for a module that names it, each name on its
+  /// path; each type, and each argument or element of one, that is read under another's type
+  /// arguments; once for a type that is judged or built, each of its arguments, those among them
+  /// that a default fills and that no text writes; and for each operation, each variable and each
+  /// spread in it and in the fragments that it reaches.
   ///
   /// So they pay for all that the documents and the types can multiply. What they do not pay for is
   /// looked at once: where a fragment is on a union that is both of what is given and of what is
