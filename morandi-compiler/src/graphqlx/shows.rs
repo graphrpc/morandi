@@ -32,7 +32,7 @@ use crate::graphqlx::{
 };
 
 /// For each type parameter of each definition, whether its argument's `!` tells two types apart.
-pub(super) struct Shows {
+pub(crate) struct Shows {
   /// The place in `shown` of each definition's first type parameter, by definition.
   first: Vec<u32>,
   /// The answers, a definition's parameters in order.
@@ -40,9 +40,10 @@ pub(super) struct Shows {
 }
 
 impl Shows {
-  /// Those of `model`, one of an analysis that is ok.
-  pub(super) fn of(model: &Model) -> Self {
-    let mut build = Build::new(model);
+  /// Those of `model`, whose types are all known, and in which `core`'s `NonZero` is `non_zero`. It
+  /// need not be finished, nor be that of an analysis that is ok.
+  pub(crate) fn of(model: &Model, non_zero: Option<DefId>) -> Self {
+    let mut build = Build::new(model, non_zero);
     for def in model.defs() {
       build.definition(model.def(def));
     }
@@ -50,7 +51,7 @@ impl Shows {
   }
 
   /// Whether the `!` of the argument for `def`'s type parameter `index` tells two types apart.
-  pub(super) fn shows(&self, def: DefId, index: u32) -> bool {
+  pub(crate) fn shows(&self, def: DefId, index: u32) -> bool {
     self
       .first
       .get(def.get() as usize)
@@ -73,6 +74,8 @@ struct Handed {
 struct Build<'a> {
   /// The model.
   model: &'a Model,
+  /// `core`'s `NonZero`.
+  non_zero: Option<DefId>,
   /// The place of each definition's first type parameter, by definition.
   first: Vec<u32>,
   /// Which are read whatever another reads.
@@ -91,7 +94,7 @@ struct Build<'a> {
 
 impl<'a> Build<'a> {
   /// The parameters of `model`, of which nothing is known.
-  fn new(model: &'a Model) -> Self {
+  fn new(model: &'a Model, non_zero: Option<DefId>) -> Self {
     let mut first: Vec<u32> = Vec::with_capacity(model.defs().len() as usize);
     let mut count: usize = 0;
     for def in model.defs() {
@@ -100,6 +103,7 @@ impl<'a> Build<'a> {
     }
     Self {
       model,
+      non_zero,
       first,
       read: vec![false; count],
       bare: vec![false; count],
@@ -149,7 +153,7 @@ impl<'a> Build<'a> {
         }
       }
       DefKind::Scalar => {
-        let non_zero = def.id() == model.builtins().non_zero();
+        let non_zero = Some(def.id()) == self.non_zero;
         for index in 0..dense(def.type_params().len()) {
           let shows = match def.collection() {
             Some(Collection::Set) => false,

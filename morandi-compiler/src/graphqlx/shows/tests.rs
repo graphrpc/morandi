@@ -19,7 +19,7 @@ fn shown(text: &str, name: &str) -> Vec<bool> {
   let def = model
     .lookup(Namespace::Type, format!("^::app::{name}"))
     .unwrap_or_else(|| panic!("`{name}` is not declared"));
-  let shows = Shows::of(model);
+  let shows = Shows::of(model, Some(model.builtins().non_zero()));
   model
     .def(def)
     .type_params()

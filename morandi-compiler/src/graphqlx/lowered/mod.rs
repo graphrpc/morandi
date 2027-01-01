@@ -30,7 +30,6 @@ mod closed;
 mod names;
 mod refuse;
 mod reports;
-mod shows;
 mod text;
 mod values;
 mod walk;
