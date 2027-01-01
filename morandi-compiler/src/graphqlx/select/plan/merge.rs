@@ -16,6 +16,13 @@
 //! written; or when it is written alike, which is all that GraphQL asks. That is more: on two types
 //! that no value is both of, `1` can be given to an `Int` and to a `Float`.
 //!
+//! Of three, two can be one with the third and not with each other: `16777217` is one with the same
+//! that is given to an `f64`, as it is written, and, where it is given to an `f32`, with `16777216`,
+//! of whose value it is there. But either carries over by itself from one field to the next. So all
+//! of a group are one where all are of one value, or all are written alike; else some field is of
+//! the first one's value and written otherwise, some other is written as that and of another value,
+//! and those two are not one.
+//!
 //! Where the fields of one key in a place are not one, that is said of two of them, and what stands
 //! below is asked of those together that are one. It is said at the one that the definition at hand
 //! writes, if the other comes by a fragment, and at no field twice: a conflict in a fragment would
@@ -42,6 +49,22 @@ use crate::graphqlx::{
 };
 
 use super::{Field, Meets, Part, Planner, once};
+
+/// How one field of a key stands to another.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Same {
+  /// They are one.
+  One,
+  /// They are one by how they are written alone: what they are given is of two values.
+  Alike,
+  /// They are one as far as that is known, and the other may be another than the rest.
+  Open,
+  /// They are not one.
+  Two,
+}
+
+/// A field with its place in its group.
+type Placed = (usize, Field);
 
 /// Two written fields of one key that cannot be one.
 #[derive(Clone, Copy)]
@@ -127,47 +150,92 @@ impl Planner<'_, '_, '_, '_, '_> {
         .zip(next)
         .any(|(one, next)| ty(one) != ty(next));
     let mut ones: Vec<Vec<Field>> = Vec::new();
-    let mut rest: Vec<Field> = Vec::with_capacity(group.len());
-    for &field in &group {
+    let mut rest: Vec<Placed> = Vec::with_capacity(group.len());
+    for (at, &field) in group.iter().enumerate() {
       // What is wrong where it is declared is held against nothing.
       if many && self.is_misdeclared(field.id)? {
         ones.push(vec![field]);
       } else {
-        rest.push(field);
+        rest.push((at, field));
       }
     }
     let mut apart = !ones.is_empty();
+    // Those that were put to others for how they are written alone.
+    let mut alike: Vec<Placed> = Vec::new();
     // Each is held against the first. One of which more may be known than of that is held against
-    // the others too, so that what was refused in one field hides nothing of two others.
+    // the others too, so that what was refused in one field hides nothing of two others: against
+    // all but those of the first one's value, which say no more than it does.
     while let Some((&first, others)) = rest.split_first() {
-      self.select.budget.pay_for(others.len())?;
-      let (mut one, mut next) = (vec![first], Vec::new());
-      for &other in others {
-        let same = if shapes {
-          self.same_shape(first.id, other.id)?
-        } else {
-          self.same_field(first.id, other.id)?
-        };
-        if same == Some(true) {
-          one.push(other);
-          continue;
+      let put = alike.len();
+      self
+        .select
+        .budget
+        .pay_for(put.saturating_add(others.len()))?;
+      let (mut one, mut written, mut next) = (vec![first], Vec::new(), Vec::new());
+      let mut spelled: Option<Placed> = None;
+      for (at, &other) in alike.iter().chain(others).enumerate() {
+        let same = self.same(first.1.id, other.1.id, shapes)?;
+        match same {
+          Same::Alike => spelled = spelled.or(Some(other)),
+          Same::Two => {
+            apart = true;
+            *said = *said || self.tell(def, first, other, shapes)?;
+          }
+          Same::One | Same::Open => {}
         }
-        next.push(other);
-        if same == Some(false) {
-          apart = true;
-          *said = *said || self.tell(def, first, other, shapes)?;
+        match same {
+          _ if at < put => {}
+          Same::One => one.push(other),
+          Same::Alike => written.push(other),
+          Same::Open | Same::Two => next.push(other),
         }
       }
-      ones.push(one);
+      let otherwise = match spelled {
+        Some(spelled) => self.otherwise(&one)?.map(|other: Placed| (spelled, other)),
+        None => None,
+      };
+      let with = if let Some((spelled, other)) = otherwise {
+        // These two are not one. So those that are only written as the first is are left with the
+        // rest, and held against what is there.
+        apart = true;
+        *said = *said || self.tell(def, spelled, other, shapes)?;
+        &mut next
+      } else {
+        alike.extend_from_slice(&written);
+        &mut one
+      };
+      with.append(&mut written);
+      with.sort_unstable_by_key(|&(at, _): &Placed| at);
+      ones.push(one.into_iter().map(|(_, field)| field).collect());
       rest = next;
     }
     Ok(if apart { ones } else { vec![group] })
   }
 
-  /// Says of `first` and `other`, fields of one key in `def`, that they are not one, at the one that
+  /// The first of `fields`, of which each is one with the one before all by its value, that is
+  /// written otherwise than that.
+  fn otherwise(&self, fields: &[Placed]) -> Result<Option<Placed>, Stop> {
+    let Some(((_, first), others)) = fields.split_first() else {
+      return Ok(None);
+    };
+    for other in self.select.budget.each(others) {
+      let &(at, other) = other?;
+      if !self.is_written_alike(first.id, other.id)? {
+        return Ok(Some((at, other)));
+      }
+    }
+    Ok(None)
+  }
+
+  /// Says of `one` and `other`, fields of one key in `def`, that they are not one, at the one that
   /// `def` writes itself, where the other comes by a fragment, and else at the later: unless it was
   /// said of one of them at a fragment. Answers whether it did.
-  fn tell(&mut self, def: DefId, first: Field, other: Field, shapes: bool) -> Result<bool, Stop> {
+  fn tell(&mut self, def: DefId, one: Placed, other: Placed, shapes: bool) -> Result<bool, Stop> {
+    let ((_, first), (_, other)) = if one.0 < other.0 {
+      (one, other)
+    } else {
+      (other, one)
+    };
     if self.told.contains_key(&first.id) || self.told.contains_key(&other.id) {
       return Ok(false);
     }
@@ -199,9 +267,9 @@ impl Planner<'_, '_, '_, '_, '_> {
   /// `group`, the fields of one key, as those that one value can have: for each object type that
   /// some are written on, those with the ones on interfaces and unions, and else these alone.
   fn one_value(&mut self, group: &[Field]) -> Result<Vec<Vec<Field>>, Stop> {
-    // Each field with its place in the group, whose order the parts keep.
-    let mut all: Vec<(usize, Field)> = Vec::new();
-    let mut own: BTreeMap<TyId, Vec<(usize, Field)>> = BTreeMap::new();
+    // The parts keep the order of the group.
+    let mut all: Vec<Placed> = Vec::new();
+    let mut own: BTreeMap<TyId, Vec<Placed>> = BTreeMap::new();
     for (at, &field) in group.iter().enumerate() {
       if self.select.object(field.scope).is_some() {
         own.entry(field.scope).or_default().push((at, field));
@@ -253,19 +321,30 @@ impl Planner<'_, '_, '_, '_, '_> {
     Ok(at.is_some_and(|at: Location| self.errors.any_in(at)))
   }
 
+  /// How `b` stands to `a`, two selected fields of one key: of one shape when `shapes`, and else one
+  /// field with one set of arguments.
+  fn same(&mut self, a: SelectionId, b: SelectionId, shapes: bool) -> Result<Same, Stop> {
+    if shapes {
+      self.same_shape(a, b)
+    } else {
+      self.same_field(a, b)
+    }
+  }
+
   /// Whether the values of the fields `a` and `b` are of one shape, what is chosen from them aside:
-  /// `None` where nobody knows of `a`, and `b` may be of another than the rest.
-  fn same_shape(&mut self, a: SelectionId, b: SelectionId) -> Result<Option<bool>, Stop> {
+  /// open where nobody knows of `a`, and `b` may be of another than the rest.
+  fn same_shape(&mut self, a: SelectionId, b: SelectionId) -> Result<Same, Stop> {
     let (Some(a), Some(b)) = (self.selected(a), self.selected(b)) else {
-      return Ok(Some(false));
+      return Ok(Same::Two);
     };
     if !self.is_known(b.ty()) {
-      return Ok(Some(true));
+      return Ok(Same::One);
     }
     if !self.is_known(a.ty()) {
-      return Ok(None);
+      return Ok(Same::Open);
     }
-    self.of_one_shape(a.ty(), b.ty()).map(Some)
+    let one = self.of_one_shape(a.ty(), b.ty())?;
+    Ok(if one { Same::One } else { Same::Two })
   }
 
   /// Whether the types `a` and `b` are of one shape.
@@ -309,21 +388,23 @@ impl Planner<'_, '_, '_, '_, '_> {
     Ok(true)
   }
 
-  /// Whether `a` and `b`, two selected fields, are one field with one set of arguments: `None` where
-  /// they are as far as that is known, and `b` may be another than the rest.
-  fn same_field(&mut self, a: SelectionId, b: SelectionId) -> Result<Option<bool>, Stop> {
+  /// Whether `a` and `b`, two selected fields, are one field with one set of arguments.
+  fn same_field(&mut self, a: SelectionId, b: SelectionId) -> Result<Same, Stop> {
     let (Some(one), Some(other)) = (self.selected(a), self.selected(b)) else {
-      return Ok(Some(false));
+      return Ok(Same::Two);
     };
     if one.name() != other.name() {
-      return Ok(Some(false));
+      return Ok(Same::Two);
     }
     let whole = [a, b].map(|id| !self.select.lacking.contains(&id));
     let (model, budget) = (self.select.builder.so_far(), &self.select.budget);
-    match same_arguments(model, [a, b], whole, &|count| budget.pay_for(count))? {
-      Some(false) => Ok(Some(self.is_written_alike(a, b)?)),
-      same => Ok(same),
-    }
+    let same = same_arguments(model, [a, b], whole, &|count| budget.pay_for(count))?;
+    Ok(match same {
+      Some(true) => Same::One,
+      None => Same::Open,
+      Some(false) if self.is_written_alike(a, b)? => Same::Alike,
+      Some(false) => Same::Two,
+    })
   }
 
   /// Whether what the selected fields `a` and `b` are given is written alike, the arguments in

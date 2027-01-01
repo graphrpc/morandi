@@ -1493,6 +1493,16 @@ fn one_mistake_hides_no_other() {
       "query Q { x: shop { id } x: products { a: id } x: products { a: name } }",
       &[(MERGING, "products"), (MERGING, "name")],
     ),
+    // Of a third that is one with the first as far as it is known, and not with the second, which is
+    // one with the first as it is written.
+    (
+      "const BAD: i32! = \"x\" union U = X | Y extend type Query { u: U } \
+       interface A { f(x: f32, y: i32): i32 } type X implements A { f(x: f32, y: i32): i32 } \
+       interface B { f(x: f64, y: i32): i32 } type Y implements B { f(x: f64, y: i32): i32 } \
+       query Q { u { ... on A { f(x: 16777217, y: 1) } \
+       ... on B { f(x: 16777217, y: 1) f(x: 16777216, y: BAD) } } }",
+      &[(CONSTANT, "\"x\""), (MERGING, "f")],
+    ),
     // In a fragment, and beside it.
     (
       "fragment A on Product { x: id x: name } query Q { products { ...A y: id y: name } }",
@@ -2235,6 +2245,90 @@ fn what_is_written_alike_is_one() {
     let query = named(analysis.model(), Namespace::Operation, "query ^::app::Q");
     assert_eq!(query.place().is_some(), said.is_empty(), "{document}");
   }
+}
+
+/// Of three fields of one key, two can be one with the third and not with each other: the one by its
+/// value, and the other as it is written. A group is right exactly when each two of it are, in
+/// whatever order they stand, and two that are told are two.
+#[test]
+fn two_that_are_one_with_a_third_can_be_two() {
+  // As an `f32` is, 16777217 is 16777216.
+  let schema = "interface A { f(x: f32): i32 } interface B { f(x: f64): i32 } \
+                type X implements A { f(x: f32): i32 } type Y implements B { f(x: f64): i32 } \
+                union U = X | Y type Query { u: U } ";
+  let fields = [
+    "... on A { f(x: 16777216) }",
+    "... on A { f(x: 16777217) }",
+    "... on A { f(x: 16777216.0) }",
+    "... on B { f(x: 16777216) }",
+    "... on B { f(x: 16777217) }",
+    "... on B { f(x: 16777216.0) }",
+  ];
+  // Which two are told of those at `places`, by their places.
+  let told = |places: &[usize]| -> Option<(usize, usize)> {
+    let mut text = format!("{schema}query Q {{ u {{ ");
+    let mut starts = Vec::new();
+    for &at in places {
+      starts.push(text.len());
+      text.push_str(fields[at]);
+    }
+    text.push_str(" } }");
+    let root: Package<&str> = Package::new("app", Layout::Flat, Tier::Std)
+      .with_files([SourceFile::new("app.graphqlx", text.as_str())]);
+    let analysis = analyze(&root, &[], &Limits::new(), &Options::new());
+    let query = named(analysis.model(), Namespace::Operation, "query ^::app::Q");
+    let mut reports = analysis.diagnostics().iter();
+    let report = reports.next();
+    assert_eq!(query.place().is_some(), report.is_none(), "{text}");
+    let report = report?;
+    assert!(reports.next().is_none(), "{text}");
+    assert_eq!(report.code().as_str(), MERGING, "{text}");
+    let of = |at: Location| {
+      let start = at.span().expect("a place").start();
+      places[starts.partition_point(|&begins| begins <= start) - 1]
+    };
+    let other = report.labels_iter().next().expect("the other");
+    Some((of(report.primary()), of(other.location())))
+  };
+  let count = fields.len();
+  let two: Vec<Vec<bool>> = (0..count)
+    .map(|one| {
+      (0..count)
+        .map(|other| other != one && told(&[one, other]).is_some())
+        .collect()
+    })
+    .collect();
+  // Of one value, of one spelling, and of neither.
+  assert!(!two[0][1] && !two[1][3] && !two[1][4] && two[3][4]);
+  let mut apart = 0;
+  let mut asked = |places: &[usize]| {
+    let pairs = places.iter().enumerate();
+    let expected = pairs
+      .flat_map(|(at, &one)| places[at + 1..].iter().map(move |&other| (one, other)))
+      .any(|(one, other)| two[one][other]);
+    let found = told(places);
+    assert_eq!(found.is_some(), expected, "{places:?}");
+    if let Some((one, other)) = found {
+      assert!(two[one][other], "{places:?}: {one} and {other}");
+      apart += 1;
+    }
+  };
+  for one in 0..count {
+    for other in 0..count {
+      for third in 0..count {
+        if one != other && one != third && other != third {
+          asked(&[one, other, third]);
+        }
+      }
+    }
+  }
+  for left in 0..count {
+    let others: Vec<usize> = (0..count).filter(|&at| at != left).collect();
+    asked(&others);
+    let back: Vec<usize> = others.into_iter().rev().collect();
+    asked(&back);
+  }
+  assert!(apart > 40 && apart < 132, "{apart}");
 }
 
 /// A fragment of a library uses no variable: any operation could have one of the name by chance.
