@@ -64,22 +64,23 @@ use std::{
 use census::{Report, Verdict};
 use rule::Cost;
 
-/// Every crate root the default run reads, each mounted at the path a consumer of the umbrella
-/// writes for it.
+/// Every crate root the default run reads, each mounted at the path a consumer writes for it.
 ///
-/// One row per root the umbrella mounts, and the mount name is the umbrella's spelling rather than
-/// the member's own crate name — `morandi::lexer`, not `morandi_lexer`. `morandi-compiler` is three rows,
+/// One row per publishable root: crates the umbrella mounts use the umbrella's spelling rather than
+/// the member's own crate name — `morandi::lexer`, `morandi::http` — and standalone publishable
+/// crates that `morandi` does not mount use their own crate name (`morandi_cli`, `morandi_client`,
+/// `morandi_codegen`, `morandi_reactor`, `morandi_resolver`). `morandi-compiler` is three rows,
 /// because the umbrella mounts three of its modules at three paths: its `schema` and `graphql`
-/// modules, whose roots are `mod.rs` files, and its `graphqlx` module. The census's question is
-/// "what can a dependent reach", a dependent reaches all of this through `morandi`, and both
-/// exemption tables and D2's generated probe are written in that vocabulary.
+/// modules, whose roots are `mod.rs` files, and its `graphqlx` module. Both exemption tables and
+/// D2's generated probe are written in that vocabulary.
 ///
 /// NOT DERIVED, because the mount name cannot be: `morandi-lexer` is published by the umbrella as
-/// `lexer`, and only the umbrella's `lib.rs` knows that. What IS derived is the table's
-/// COMPLETENESS — `ci/feature_reachability.py` reads this const out of this file and fails when a
-/// publishable workspace member is missing from it, so a member added and not mounted here is a
-/// red gate rather than a surface the census quietly stops reading. Miri losing the lexer, and
-/// this census going blind, were both that defect; the check exists so neither recurs by growth.
+/// `lexer`, `graphql-http-proto` as `http`, and only the umbrella's `lib.rs` knows that. What IS
+/// derived is the table's COMPLETENESS — `ci/feature_reachability.py` reads this const out of this
+/// file and fails when a publishable workspace member is missing from it, so a member added and
+/// not mounted here is a red gate rather than a surface the census quietly stops reading. Miri
+/// losing the lexer, and this census going blind, were both that defect; the check exists so
+/// neither recurs by growth.
 const DEFAULT_ROOTS: &[(&str, &str)] = &[
   ("morandi/src/lib.rs", "morandi"),
   ("morandi-lexer/src/lib.rs", "morandi::lexer"),
@@ -94,6 +95,12 @@ const DEFAULT_ROOTS: &[(&str, &str)] = &[
     "morandi-compiler/src/graphqlx/mod.rs",
     "morandi::analysis::graphqlx",
   ),
+  ("graphql-http-proto/src/lib.rs", "morandi::http"),
+  ("morandi-cli/src/lib.rs", "morandi_cli"),
+  ("morandi-client/src/lib.rs", "morandi_client"),
+  ("morandi-codegen/src/lib.rs", "morandi_codegen"),
+  ("morandi-reactor/src/lib.rs", "morandi_reactor"),
+  ("morandi-resolver/src/lib.rs", "morandi_resolver"),
 ];
 
 fn main() -> ExitCode {

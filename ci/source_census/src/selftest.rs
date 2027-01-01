@@ -207,6 +207,25 @@ const CASES: &[Case] = &[
     absent: &["invisible", "also_invisible", "not_public"],
   },
   Case {
+    name: "a `#[doc(hidden)] pub use` does not expose a private module's item or type",
+    source: r#"
+      pub mod outer {
+        mod hidden_inner {
+          #[doc(hidden)]
+          pub struct HiddenLines;
+          impl HiddenLines {
+            pub fn of(text: &str) -> Self { let _ = text; Self }
+          }
+          pub fn hidden_fn(source: &str) { let _ = source; }
+        }
+        #[doc(hidden)]
+        pub use hidden_inner::{HiddenLines, hidden_fn};
+      }
+    "#,
+    wants: &[],
+    absent: &["HiddenLines::of", "hidden_fn"],
+  },
+  Case {
     name: "a `pub use` of a private module's item makes that item public surface",
     source: r#"
       pub mod outer {
