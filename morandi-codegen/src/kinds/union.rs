@@ -41,7 +41,9 @@ pub(crate) fn default_union<G: Generator + ?Sized>(
   for &member in def.union_members() {
     let written = cx.model().type_expr(member);
     if let Some(mut variant) = g.union_member(cx, def, written) {
-      packvec_key |= cx.union_type(member).is_some_and(has_packvec_key);
+      packvec_key |= cx
+        .union_type(member)
+        .is_some_and(|rt| has_packvec_key(rt, &cx.options().packvec()));
       let name = match form {
         Some(serde::Form::Tagged) => serde::tagged_object(cx, written).map(String::from),
         Some(serde::Form::Keyed) => union_member_key(cx.model(), member),

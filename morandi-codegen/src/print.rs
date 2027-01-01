@@ -210,6 +210,25 @@ pub(crate) fn item(item: &Item, tokens: &TokenStream, depth: usize) -> Option<St
   publishes(&text, &emitted).then_some(text)
 }
 
+/// The impl `item`, whose methods have the body `todo!()`, as a text that is read and not compiled, as in
+/// a doc: prettyplease's, whatever it does with spaces and commas, where it may print all but those
+/// bodies, and otherwise what [`item`] writes.
+#[cfg(feature = "resolver")]
+pub(crate) fn shown(item: &syn::ItemImpl) -> String {
+  let mut judged = item.clone();
+  for one in &mut judged.items {
+    if let ImplItem::Fn(method) = one {
+      method.block.stmts.clear();
+    }
+  }
+  let item = Item::Impl(item.clone());
+  let text = printable(&Item::Impl(judged)).then(|| pretty(&item, 0));
+  text.flatten().unwrap_or_else(|| {
+    let tokens = quote::ToTokens::to_token_stream(&item);
+    self::item(&item, &tokens, 0).unwrap_or_else(|| tokens.to_string())
+  })
+}
+
 /// Whether `text` publishes `emitted`: it holds no character [`holds_controls`] finds, rustc's
 /// lexer accepts it, and its tokens are exactly `emitted`, spacing included.
 fn publishes(text: &str, emitted: &[Flat]) -> bool {
@@ -256,9 +275,17 @@ fn respaced(text: &str, emitted: &[Flat]) -> Option<String> {
   publishes(&respaced, emitted).then_some(respaced)
 }
 
+// The items that prettyplease was given, on this thread.
+#[cfg(test)]
+std::thread_local! {
+  static PRINTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// prettyplease's text of `item`, printed inside `depth` modules and those modules' lines taken
 /// off; `None` when prettyplease panics, or its text does not open and close with those lines.
 pub(crate) fn pretty(item: &Item, depth: usize) -> Option<String> {
+  #[cfg(test)]
+  PRINTED.with(|printed| printed.set(printed.get() + 1));
   let mut wrapped = item.clone();
   for _ in 0..depth {
     wrapped = Item::Mod(wrapper(wrapped));

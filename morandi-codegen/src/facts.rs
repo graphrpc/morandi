@@ -2,9 +2,10 @@
 //!
 //! Keys are compared in a canonical form: leading `::` ignored, primitives under
 //! `core::primitive::…`, and each standard name the base writes unified across its prelude, `std`,
-//! `alloc` and `core` paths.
+//! `alloc` and `core` paths. A path by which `morandi_resolver` re-exports a type is that of the type's
+//! own crate: see [`origin`].
 
-use std::collections::BTreeMap;
+use std::{borrow::Cow, collections::BTreeMap};
 
 use morandi_compiler::graphqlx::{Collection, Cx, DefId, Diagnostic, Tier};
 use proc_macro2::Span;
@@ -22,6 +23,7 @@ use crate::{
   externs::{unsteady_expr, unsteady_type},
   fragment::{self, CheckedRefusal, Fragment},
   held::Spelling,
+  keyword::is_keyword,
   outline::{Outline, package_of},
   rust_type::{MapKind, SetKind},
   tree::{Heap, Tree, package_source},
@@ -309,25 +311,111 @@ pub(crate) fn is_heap_or_collection_key(key: &TypeKey, facts: &Facts) -> bool {
     || facts.get(key).and_then(TypeInfo::collection).is_some()
 }
 
-/// Whether `path` names `packvec::Utf8Bytes` or `packvec::Bytes` with no generic arguments.
-fn path_is_packvec(path: &Path) -> bool {
-  if path.segments.len() != 2 {
-    return false;
+/// The path that `path` stands for. `morandi_resolver` re-exports types of packvec and of vitrina, by
+/// names of its own and by its private module: such a path is the one in the type's own crate. An
+/// identifier is without the `r#` that it does not need, and an empty list of arguments is none. All else
+/// is as it is written, and no path is followed through a crate that the base does not know.
+///
+/// Two paths are compared, and a path is made a key, by what this answers.
+pub(crate) fn origin(path: &Path) -> Cow<'_, Path> {
+  let path = plain(path);
+  let names = unraw_segments(&path);
+  let names: Vec<&str> = names.iter().map(String::as_str).collect();
+  // The names that are left out, and the crate that stands for them where the rest does not name it.
+  let (out, of) = match names.as_slice() {
+    [
+      "morandi_resolver",
+      "__private",
+      "packvec" | "vitrina",
+      _,
+      ..,
+    ] => (2, None),
+    ["morandi_resolver", "Utf8Bytes"] => (1, Some("packvec")),
+    ["morandi_resolver", "Presence"] => (1, Some("vitrina")),
+    _ => return path,
+  };
+  let left_out = path.segments.iter().take(out);
+  if left_out.into_iter().any(|one| !one.arguments.is_none()) {
+    return path;
   }
-  let first = &path.segments[0];
-  let second = &path.segments[1];
-  first.arguments.is_none()
-    && second.arguments.is_none()
-    && first.ident.unraw() == "packvec"
-    && matches!(
-      second.ident.unraw().to_string().as_str(),
-      "Utf8Bytes" | "Bytes"
-    )
+  let of = of.map(|name| PathSegment {
+    ident: Ident::new(name, Span::call_site()),
+    arguments: PathArguments::None,
+  });
+  let rest = path.segments.iter().skip(out).cloned();
+  Cow::Owned(Path {
+    leading_colon: path.leading_colon,
+    segments: of.into_iter().chain(rest).collect(),
+  })
+}
+
+/// `path` with no `r#` before a name that is no keyword, and with no empty list of arguments.
+fn plain(path: &Path) -> Cow<'_, Path> {
+  let bare = |ident: &Ident| {
+    let name = ident.unraw();
+    (*ident != name && !is_keyword(&name.to_string())).then_some(name)
+  };
+  let is_empty = |arguments: &PathArguments| matches!(arguments, PathArguments::AngleBracketed(list) if list.args.is_empty());
+  let mut segments = path.segments.iter();
+  if !segments.any(|one| is_empty(&one.arguments) || bare(&one.ident).is_some()) {
+    return Cow::Borrowed(path);
+  }
+  let mut path = path.clone();
+  for one in &mut path.segments {
+    if is_empty(&one.arguments) {
+      one.arguments = PathArguments::None;
+    }
+    if let Some(name) = bare(&one.ident) {
+      one.ident = name;
+    }
+  }
+  Cow::Owned(path)
+}
+
+/// The name of the type that `path` means in the crate `own`, if it is one of it: at `own`, or at
+/// `configured`, by which the options reach that crate.
+fn name_in(path: &Path, own: &str, configured: &Path) -> Option<String> {
+  let mut names = unraw_segments(&origin(path));
+  let last = names.pop()?;
+  (names == [own] || names == unraw_segments(configured)).then_some(last)
+}
+
+/// Whether `path` means vitrina's `Presence`, whatever its arguments: at `vitrina`, or at `configured`, by
+/// which [`CodegenOptions::with_vitrina`](crate::CodegenOptions::with_vitrina) reaches it.
+#[cfg(feature = "resolver")]
+pub(crate) fn is_presence(path: &Path, configured: &Path) -> bool {
+  name_in(path, "vitrina", configured).is_some_and(|name| name == "Presence")
+}
+
+/// The two types of packvec that the output is made of.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Packvec {
+  Text,
+  Bytes,
+}
+
+/// Which of packvec's types `path` means, if it is one: at `packvec`, or at `configured`, by which
+/// [`CodegenOptions::with_packvec`](crate::CodegenOptions::with_packvec) reaches it. Whoever asks what a
+/// path is asks here.
+pub(crate) fn packvec_type(path: &Path, configured: &Path) -> Option<Packvec> {
+  let path = &*origin(path);
+  if path
+    .segments
+    .iter()
+    .any(|segment| !segment.arguments.is_none())
+  {
+    return None;
+  }
+  match name_in(path, "packvec", configured)?.as_str() {
+    "Utf8Bytes" => Some(Packvec::Text),
+    "Bytes" => Some(Packvec::Bytes),
+    _ => None,
+  }
 }
 
 /// Iteratively checks whether `ty` mentions `packvec::Utf8Bytes` or `packvec::Bytes` anywhere
 /// inside it.
-pub(crate) fn type_mentions_packvec(ty: &Type) -> bool {
+pub(crate) fn type_mentions_packvec(ty: &Type, packvec: &Path) -> bool {
   let mut stack = vec![ty];
   while let Some(cur) = stack.pop() {
     match unwrap_parens(cur) {
@@ -337,7 +425,7 @@ pub(crate) fn type_mentions_packvec(ty: &Type) -> bool {
       Type::Ptr(p) => stack.push(&p.elem),
       Type::Tuple(t) => stack.extend(t.elems.iter()),
       Type::Path(tp) => {
-        if tp.qself.is_none() && path_is_packvec(&tp.path) {
+        if tp.qself.is_none() && packvec_type(&tp.path, packvec).is_some() {
           return true;
         }
         if let Some(qself) = &tp.qself {
@@ -397,11 +485,11 @@ pub(crate) fn std_collection_key_type(ty: &Type) -> Option<&Type> {
 
 /// Iteratively checks whether `ty` contains any standard map or set keyed by a packvec byte/UTF-8
 /// type (for whole-position `@repr` and opaque `RustType` routes).
-pub(crate) fn type_has_packvec_key(ty: &Type) -> bool {
+pub(crate) fn type_has_packvec_key(ty: &Type, packvec: &Path) -> bool {
   let mut stack = vec![ty];
   while let Some(cur) = stack.pop() {
     let cur = unwrap_parens(cur);
-    if std_collection_key_type(cur).is_some_and(type_mentions_packvec) {
+    if std_collection_key_type(cur).is_some_and(|key| type_mentions_packvec(key, packvec)) {
       return true;
     }
     match cur {
@@ -532,6 +620,7 @@ fn normalize_type(ty: &Type) -> Type {
 /// Normalizes a path whose leading `::` is stripped and whose known prelude/std/alloc/core stems
 /// are canonicalized, keeping and recursively normalizing all generic arguments once.
 fn normalize_path(path: &Path) -> Path {
+  let path = &*origin(path);
   let names = unraw_segments(path);
   let refs: Vec<&str> = names.iter().map(String::as_str).collect();
   let no_intermediate_args = path
@@ -608,6 +697,7 @@ pub(crate) fn known(path: &Path) -> Option<Known> {
 
 /// Normalizes `path` as a bare path stem (stripping leading `::` and all generic arguments).
 fn normalize_bare_path(path: &Path) -> Path {
+  let path = &*origin(path);
   let names = unraw_segments(path);
   let refs: Vec<&str> = names.iter().map(String::as_str).collect();
   if let Some(stem) = canonical_stem(&refs) {
@@ -772,14 +862,16 @@ pub(crate) struct Facts {
 
 impl Facts {
   /// Stage 2: the built-in table and its std alternatives (`String`, `Vec<u8>`), with
-  /// paths spelled for `tier`.
+  /// paths spelled for `tier`, and packvec's types at `::packvec` and at `packvec`.
   #[inline(never)]
-  pub(crate) fn builtin(tier: Tier) -> Self {
+  pub(crate) fn builtin(tier: Tier, packvec: &Path) -> Self {
     let mut entries = BTreeMap::new();
     insert_primitives(&mut entries);
     insert_non_zero(&mut entries);
-    insert_packvec_utf8(&mut entries);
-    insert_packvec_bytes(&mut entries);
+    for packvec in [&parse_quote!(::packvec), packvec] {
+      insert_packvec_utf8(&mut entries, packvec);
+      insert_packvec_bytes(&mut entries, packvec);
+    }
     insert_builtin_collections(&mut entries);
     if let Some(string_path) = crate::tree::heap_path(tier, Heap::String) {
       insert_std_string(&mut entries, string_path);
@@ -819,7 +911,7 @@ impl Facts {
     attrs: &RustAttrs,
     options: &CodegenOptions,
   ) -> Self {
-    let mut facts = Self::builtin(tree.tier());
+    let mut facts = Self::builtin(tree.tier(), &options.packvec());
     let mut ledger = Ledger::new();
     for (key, info) in &facts.entries {
       enter(&mut ledger, key, info, Origin::Base);
@@ -1216,14 +1308,14 @@ fn insert_non_zero(entries: &mut BTreeMap<TypeKey, TypeInfo>) {
 }
 
 #[inline(never)]
-fn insert_packvec_utf8(entries: &mut BTreeMap<TypeKey, TypeInfo>) {
-  let utf8_ty: Type = parse_quote!(::packvec::Utf8Bytes);
+fn insert_packvec_utf8(entries: &mut BTreeMap<TypeKey, TypeInfo>, packvec: &Path) {
+  let utf8_ty: Type = parse_quote!(#packvec::Utf8Bytes);
   entries.insert(
     canonical(&utf8_ty),
     TypeInfo {
       view: Some(PinnedView::new(
         parse_quote!(&::core::primitive::str),
-        parse_quote!(<::packvec::Utf8Bytes>::as_str),
+        parse_quote!(<#packvec::Utf8Bytes>::as_str),
       )),
       view_const: false,
       view_derefs: true,
@@ -1239,14 +1331,14 @@ fn insert_packvec_utf8(entries: &mut BTreeMap<TypeKey, TypeInfo>) {
 }
 
 #[inline(never)]
-fn insert_packvec_bytes(entries: &mut BTreeMap<TypeKey, TypeInfo>) {
-  let bytes_ty: Type = parse_quote!(::packvec::Bytes);
+fn insert_packvec_bytes(entries: &mut BTreeMap<TypeKey, TypeInfo>, packvec: &Path) {
+  let bytes_ty: Type = parse_quote!(#packvec::Bytes);
   entries.insert(
     canonical(&bytes_ty),
     TypeInfo {
       view: Some(PinnedView::new(
         parse_quote!(&[::core::primitive::u8]),
-        parse_quote!(<::packvec::Bytes>::as_slice),
+        parse_quote!(<#packvec::Bytes>::as_slice),
       )),
       view_const: false,
       view_derefs: true,

@@ -22,10 +22,15 @@ const KEYWORDS: [&str; 52] = [
   "priv", "try", "typeof", "unsized", "virtual", "yield",
 ];
 
+/// Whether `word` is a keyword of Rust 2024, which names nothing but raw.
+pub(crate) fn is_keyword(word: &str) -> bool {
+  KEYWORDS.contains(&word)
+}
+
 /// Whether `word` is a keyword of Rust 2024 that syn reads as an identifier: one rustc refuses
 /// where syn accepts it.
 pub(crate) fn unread(word: &str) -> bool {
-  KEYWORDS.contains(&word) && syn::parse_str::<Ident>(word).is_ok()
+  is_keyword(word) && syn::parse_str::<Ident>(word).is_ok()
 }
 
 /// Whether `word` (without `r#`) begins with a prefix reserved for generated generic parameters,

@@ -36,7 +36,7 @@ pub(crate) fn default_constant(cx: &mut GenCx<'_, '_>, def: Def<'_>) -> Items {
   };
 
   let function = names.function.ident();
-  let packvec_key = has_packvec_key(ty);
+  let packvec_key = has_packvec_key(ty, &cx.options().packvec());
   let (ty, value) = (ty.ty(), lowered.expr());
   let docs = |note: Option<&str>| -> Vec<Attribute> {
     let docs = of_definition(cx, def, note);
@@ -66,7 +66,7 @@ pub(crate) fn default_constant(cx: &mut GenCx<'_, '_>, def: Def<'_>) -> Items {
   else {
     return Items::new();
   };
-  let allow = interior_mutable_allow_attr(ty);
+  let allow = interior_mutable_allow_attr(ty, &cx.options().packvec());
   Items::new()
     .with(Item::syn(
       at,

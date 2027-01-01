@@ -239,19 +239,20 @@ pub(crate) fn mutable_key_allow_attr() -> Attribute {
 
 /// `#[allow(clippy::declare_interior_mutable_const)]`, attached to a constant whose type, as it is
 /// written, mentions a packvec handle: a pointer with a count, which clippy takes for a cell.
-pub(crate) fn interior_mutable_allow_attr(ty: &Type) -> Option<Attribute> {
-  type_mentions_packvec(ty).then(|| parse_quote!(#[allow(clippy::declare_interior_mutable_const)]))
+pub(crate) fn interior_mutable_allow_attr(ty: &Type, packvec: &Path) -> Option<Attribute> {
+  type_mentions_packvec(ty, packvec)
+    .then(|| parse_quote!(#[allow(clippy::declare_interior_mutable_const)]))
 }
 
 /// Whether `rt` contains a map or set keyed by a packvec byte/UTF-8 type (including routed scalar
 /// keys, whole-position standard collection routes, and opaque override types).
-pub(crate) fn has_packvec_key(rt: &RustType) -> bool {
-  lower_has_packvec_key(rt.lower())
+pub(crate) fn has_packvec_key(rt: &RustType, packvec: &Path) -> bool {
+  lower_has_packvec_key(rt.lower(), packvec)
 }
 
 /// Whether `lower` contains a map or set keyed by a packvec byte/UTF-8 type.
-fn lower_has_packvec_key(lower: &Lower) -> bool {
-  fn mentions_packvec(lower: &Lower) -> bool {
+fn lower_has_packvec_key(lower: &Lower, packvec: &Path) -> bool {
+  fn mentions_packvec(lower: &Lower, packvec: &Path) -> bool {
     let mut stack = vec![lower];
     while let Some(cur) = stack.pop() {
       match cur {
@@ -260,7 +261,7 @@ fn lower_has_packvec_key(lower: &Lower) -> bool {
         }
         Lower::Leaf(Leaf::String | Leaf::Id | Leaf::Bytes) => return true,
         Lower::Leaf(Leaf::Routed(route)) => {
-          if matches!(route.target(), Target::Type(ty) if type_mentions_packvec(ty)) {
+          if matches!(route.target(), Target::Type(ty) if type_mentions_packvec(ty, packvec)) {
             return true;
           }
         }
@@ -289,13 +290,13 @@ fn lower_has_packvec_key(lower: &Lower) -> bool {
         stack.push(inner.as_ref());
       }
       Lower::Leaf(Leaf::Map { key, value, .. }) => {
-        if mentions_packvec(key) {
+        if mentions_packvec(key, packvec) {
           return true;
         }
         stack.push(value.as_ref());
       }
       Lower::Leaf(Leaf::Set { member, .. }) => {
-        if mentions_packvec(member) {
+        if mentions_packvec(member, packvec) {
           return true;
         }
       }
@@ -305,13 +306,16 @@ fn lower_has_packvec_key(lower: &Lower) -> bool {
         args,
         ..
       }) if collection.is_some() || route.path_key().is_some_and(is_std_map_or_set_stem) => {
-        if args.first().is_some_and(|arg| mentions_packvec(arg)) {
+        if args
+          .first()
+          .is_some_and(|arg| mentions_packvec(arg, packvec))
+        {
           return true;
         }
         stack.extend(args.iter().map(Rc::as_ref));
       }
       Lower::Leaf(Leaf::Routed(route)) => {
-        if matches!(route.target(), Target::Type(ty) if type_has_packvec_key(ty)) {
+        if matches!(route.target(), Target::Type(ty) if type_has_packvec_key(ty, packvec)) {
           return true;
         }
       }

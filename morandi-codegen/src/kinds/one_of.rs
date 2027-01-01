@@ -40,7 +40,10 @@ pub(crate) fn default_one_of<G: Generator + ?Sized>(
       {
         variant.push_attr(attr);
       }
-      if cx.field_type(field_id).is_some_and(has_packvec_key) {
+      if cx
+        .field_type(field_id)
+        .is_some_and(|rt| has_packvec_key(rt, &cx.options().packvec()))
+      {
         need_mutable_key_allow = true;
       }
       model.push_variant(variant);
