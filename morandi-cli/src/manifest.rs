@@ -399,6 +399,16 @@ fn options(written: &RawOutput, mistakes: &mut Mistakes<'_>) -> CodegenOptions {
   {
     options = options.with_vitrina(vitrina);
   }
+  if let Some(packvec) = &written.packvec
+    && let Some(packvec) = mistakes.parsed::<Path>(packvec, "packvec")
+  {
+    options = options.with_packvec(packvec);
+  }
+  if let Some(text) = &written.text_params
+    && let Some(text) = mistakes.parsed::<Path>(text, "text-params")
+  {
+    options = options.with_text_params(Some(text));
+  }
   if let Some(tier) = written.tier {
     options = options.with_tier(Some(tier.into()));
   }
@@ -674,6 +684,8 @@ struct RawOutput {
   base_names: Option<RawBaseNames>,
   scope: Option<Spanned<String>>,
   vitrina: Option<Spanned<String>>,
+  packvec: Option<Spanned<String>>,
+  text_params: Option<Spanned<String>>,
   tier: Option<RawTier>,
   derives: Option<RawDerives>,
   #[serde(default)]

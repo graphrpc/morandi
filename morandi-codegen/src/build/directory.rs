@@ -104,6 +104,12 @@ impl Directory {
     self
   }
 
+  /// Puts one more file into the package, which stands nowhere on the disk.
+  #[cfg(feature = "resolver")]
+  pub(crate) fn add(&mut self, path: &str, text: String) {
+    self.files.push((path.to_owned(), text));
+  }
+
   /// The morandi package, borrowing the texts.
   pub fn package(&self) -> Package<&str> {
     Package::new(&self.name, self.layout, self.tier)
