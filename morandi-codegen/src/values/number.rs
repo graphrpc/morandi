@@ -48,35 +48,44 @@ pub(crate) fn zero(signed: bool, width: u32) -> Option<Expr> {
   syn::parse_str(&format!("0{}{width}", if signed { "i" } else { "u" })).ok()
 }
 
-/// `int` in decimal digits, whichever width it has; `None` past 512 bits.
-pub(crate) fn decimal(int: IntValue<'_>) -> Option<String> {
-  /// The most bytes read: each digit costs a pass over them.
-  const MOST: usize = 64;
-  let mut rest = int.magnitude().to_vec();
-  if rest.len() > MOST {
-    return None;
-  }
-  let mut digits = Vec::new();
-  while !rest.is_empty() {
-    // The bytes, greatest first, divided by ten.
-    let mut left = 0u16;
-    for byte in rest.iter_mut().rev() {
-      let wide = left << 8 | u16::from(*byte);
-      *byte = u8::try_from(wide / 10).ok()?;
-      left = wide % 10;
+/// `int` in decimal digits, whichever width it has.
+pub(crate) fn decimal(int: IntValue<'_>) -> String {
+  const GROUP: u64 = 1_000_000_000;
+  let mut limbs: Vec<u32> = int
+    .magnitude()
+    .chunks(4)
+    .map(|octets| {
+      let mut limb = [0u8; 4];
+      for (place, octet) in limb.iter_mut().zip(octets) {
+        *place = *octet;
+      }
+      u32::from_le_bytes(limb)
+    })
+    .collect();
+  // Nine digits at a time, the last first.
+  let mut groups: Vec<u64> = Vec::new();
+  while !limbs.is_empty() {
+    let mut left = 0u64;
+    for limb in limbs.iter_mut().rev() {
+      let wide = left << 32 | u64::from(*limb);
+      // What is left is below the divisor, so the quotient is a limb.
+      *limb = (wide / GROUP) as u32;
+      left = wide % GROUP;
     }
-    digits.push(char::from_digit(u32::from(left), 10)?);
-    while rest.last() == Some(&0) {
-      rest.pop();
+    groups.push(left);
+    while limbs.last() == Some(&0) {
+      limbs.pop();
     }
   }
-  if digits.is_empty() {
-    digits.push('0');
+  let Some((first, rest)) = groups.split_last() else {
+    return "0".to_owned();
+  };
+  let sign = if int.is_negative() { "-" } else { "" };
+  let mut digits = format!("{sign}{first}");
+  for group in rest.iter().rev() {
+    digits.push_str(&format!("{group:09}"));
   }
-  if int.is_negative() {
-    digits.push('-');
-  }
-  Some(digits.into_iter().rev().collect())
+  digits
 }
 
 /// Lowers `int` to a `const` `match` on `::core::num::NonZero::<prim>::new(lit)` whose `None` arm
