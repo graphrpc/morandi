@@ -123,12 +123,13 @@ and checks a GraphQLx program against morandi's own rules and the rules GraphQLx
 | Coercion | Coerces every value to the type expected where it stands, what a document gives an argument and the variables in it among them (including exact-type suffixed numbers, `char` with `Options::char_from_string`, constants with `Options::rounded_float_constants`, constant expressions in `const { … }` blocks with `Options::integer_arithmetic` and `Options::integer_operands_in_floats`, and `b"…"`/`i"…"` strings), filling what is left out from its default, but in an output field's default, whose object literals may leave out any field that has one; says which types have a default; a value of a custom scalar that is no collection but `null` (outside a block), or of a type that still names a type parameter, but for a default made of empties alone, is kept as written, and judged at its definition under the default type arguments, for a default, and at each instantiation the program writes or derives through the definitions that do not grow; an extern collection's other literal is kept as written too, under `Options::extern_collections_as_written` | `morandi::schema`: 6; `morandi::validation`: 5; `morandi::graphqlx`: 14 |
 | Binding | Binds each scalar to its host types | none |
 | Implementation | Checks what each definition says it implements, transitively and field by field, and a union's members, at each instantiation the program writes or derives through the definitions that do not grow | `morandi::schema`: 9; `morandi::graphqlx`: 1 |
+| Plan | Writes what each value of an answer gets, for each operation and each fragment, with the fragments put in their places, and holds each whole document to what GraphQL asks of one: fields of one key that can be one, one field at a subscription's root, each variable declared | `morandi::validation`: 4; `morandi::graphqlx`: 1 |
 | Tiers | Marks what only compile-time metadata reaches, and gives every definition and every type the tier it requires | none |
 | morandi's rules | 36 rules, each a visitor over the model: morandi's own on GraphQLx, and the type-system rules GraphQLx shares with GraphQL | `morandi::graphqlx`: 17; `morandi::schema`: 38; `morandi::validation`: 6 |
 
 `graphqlx::DiagnosticKind::ALL` lists the 62 codes of the analyzer's own family,
 `graphqlx::schema::ALL` the 67 of GraphQL's it shares over types, and `graphqlx::validation::ALL`
-the 25 it shares over documents; the module's documentation names each phase's codes and each rule's.
+the 28 it shares over documents; the module's documentation names each phase's codes and each rule's.
 
 On every GraphQL document of morandi's corpora, given as the one file of a `Flat` package, the
 analyzer gives the schema builder's verdict, but for three capacity ceilings of GraphQL's builder,
