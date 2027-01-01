@@ -61,9 +61,11 @@ use syn::{
 };
 use tokora::diagnostic::Location;
 
+pub(crate) use self::docs::write_module_docs;
 use self::lexer::Flat;
 use crate::plugin::By;
 
+mod docs;
 mod layout;
 pub(crate) mod lexer;
 pub(crate) mod parts;
@@ -188,15 +190,73 @@ pub(crate) fn unspellable(tokens: &TokenStream) -> Option<Unspellable> {
   None
 }
 
+/// Normalizes non-plain literal doc runs in `emitted` directly on its tokens (updating
+/// `emitted.tokens`, and `emitted.item` for prettyplease layout, so span marking sees the exact
+/// published tokens) and returns its published text at `depth`. Any refusal the original tokens
+/// would incur is judged on the original tokens before editing.
+pub(crate) fn publish(emitted: &mut Emitted, depth: usize) -> Option<String> {
+  if let Some(edited) = docs::rewrite(&emitted.tokens) {
+    if !publishable_as_is(&emitted.item, &emitted.tokens, depth) {
+      return None;
+    }
+    let parsed = syn::parse2::<Item>(edited.clone()).ok();
+    if let Some(item) = &parsed {
+      emitted.item = item.clone();
+    }
+    emitted.tokens = edited;
+    return item_as_is_opt(parsed.as_ref(), &emitted.tokens, depth);
+  }
+  item_as_is(&emitted.item, &emitted.tokens, depth)
+}
+
 /// The published text of `item`, emitted as `tokens`, standing `depth` modules below the file's
 /// root: prettyplease's, repaired, when prettyplease may print it and the text holds the
 /// invariant, else `tokens` laid out over lines by [`layout::write`], when that text holds it, else
 /// `tokens` written by `Display`, on one line indented for `depth`, when that text does; `None` when
 /// none does, as the module's docs say. The text ends in a newline.
+#[cfg(any(test, feature = "resolver"))]
 pub(crate) fn item(item: &Item, tokens: &TokenStream, depth: usize) -> Option<String> {
+  if let Some(edited) = docs::rewrite(tokens) {
+    if !publishable_as_is(item, tokens, depth) {
+      return None;
+    }
+    let parsed = syn::parse2::<Item>(edited.clone()).ok();
+    return item_as_is_opt(parsed.as_ref(), &edited, depth);
+  }
+  item_as_is(item, tokens, depth)
+}
+
+/// Whether `tokens` (parsed as `item`) already pass the publication invariant at `depth` before
+/// any doc normalization, so editing doc runs never admits input that would otherwise be refused.
+fn publishable_as_is(item: &Item, tokens: &TokenStream, depth: usize) -> bool {
+  let emitted = lexer::flatten(tokens);
+  let laid_out = layout::write(&emitted, 0);
+  if publishes(&laid_out, &emitted) {
+    return true;
+  }
+  let displayed = format!("{tokens}\n");
+  if publishes(&displayed, &emitted) {
+    return true;
+  }
+  depth <= MAX_DEPTH
+    && printable(item)
+    && !layout::has_mixed_doc_run(&emitted)
+    && pretty(item, depth).is_some_and(|text| respaced(&text, &emitted).is_some())
+}
+
+/// Prints `item` and `tokens` without rewriting doc attributes.
+fn item_as_is(item: &Item, tokens: &TokenStream, depth: usize) -> Option<String> {
+  item_as_is_opt(Some(item), tokens, depth)
+}
+
+/// Prints `tokens` without rewriting doc attributes, using `prettyplease` when `item` is present
+/// and printable.
+fn item_as_is_opt(item: Option<&Item>, tokens: &TokenStream, depth: usize) -> Option<String> {
   let emitted = lexer::flatten(tokens);
   if depth <= MAX_DEPTH
+    && let Some(item) = item
     && printable(item)
+    && !layout::has_mixed_doc_run(&emitted)
     && let Some(text) = pretty(item, depth)
     && let Some(text) = respaced(&text, &emitted)
   {
@@ -229,16 +289,30 @@ pub(crate) fn shown(item: &syn::ItemImpl) -> String {
   })
 }
 
+/// Whether a lexed token matches `want`, accepting an unescaped `'` in `want` when `flat` was
+/// synthesized from a doc comment (`from_doc_comment`).
+fn flat_matches(flat: &Flat, from_doc_comment: bool, want: &Flat) -> bool {
+  if flat == want {
+    return true;
+  }
+  from_doc_comment
+    && matches!(
+      (flat, want),
+      (Flat::Literal(canonical), Flat::Literal(emitted))
+        if lexer::doc_literals_match(canonical, emitted)
+    )
+}
+
 /// Whether `text` publishes `emitted`: it holds no character [`holds_controls`] finds, rustc's
 /// lexer accepts it, and its tokens are exactly `emitted`, spacing included.
 fn publishes(text: &str, emitted: &[Flat]) -> bool {
   !holds_controls(text)
-    && lexer::lex(text).is_some_and(|lexed| {
+    && lexer::lex_marked(text).is_some_and(|lexed| {
       lexed.len() == emitted.len()
         && lexed
           .iter()
           .zip(emitted)
-          .all(|((flat, _), want)| flat == want)
+          .all(|((flat, _, from_doc_comment), want)| flat_matches(flat, *from_doc_comment, want))
     })
 }
 
@@ -249,15 +323,15 @@ fn respaced(text: &str, emitted: &[Flat]) -> Option<String> {
   if holds_controls(text) {
     return None;
   }
-  let lexed = lexer::lex(text)?;
+  let lexed = lexer::lex_marked(text)?;
   if lexed.len() != emitted.len() {
     return None;
   }
   let mut cuts = Vec::new();
-  for ((flat, end), want) in lexed.iter().zip(emitted) {
+  for ((flat, end, from_doc_comment), want) in lexed.iter().zip(emitted) {
     match (flat, want) {
       (Flat::Punct(mark, true), Flat::Punct(wanted, false)) if mark == wanted => cuts.push(*end),
-      (flat, want) if flat == want => {}
+      (flat, want) if flat_matches(flat, *from_doc_comment, want) => {}
       _ => return None,
     }
   }
@@ -375,6 +449,7 @@ impl<'ast> Visit<'ast> for Printable {
     if !TYPED_ATTRIBUTES
       .iter()
       .any(|name| node.path().is_ident(name))
+      && !docs::is_cfg_attr_not_doctest_doc(node)
     {
       self.0 = false;
     }

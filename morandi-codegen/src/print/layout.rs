@@ -69,6 +69,10 @@ pub(crate) fn write(emitted: &[Flat], depth: usize) -> String {
   // The token that begins the current line, and whether the next token begins one.
   let mut line = 0;
   let mut start = true;
+  // Active outer-attribute run (`i < attr_run_end`): either every doc attribute in the run prints
+  // as `///` (`sugar_attr_run == true`) or every one prints raw `#[doc = "…"]`, never both.
+  let mut attr_run_end = 0;
+  let mut sugar_attr_run = false;
   let mut i = 0;
   while let Some(token) = emitted.get(i) {
     if let Some((_, outer)) = broken.pop_if(|(closer, _)| *closer == i) {
@@ -80,10 +84,18 @@ pub(crate) fn write(emitted: &[Flat], depth: usize) -> String {
       if *token == Flat::Open(Delimiter::Brace) && i >= whole && around.angle == 0 {
         around.hang = false;
       }
+      if i >= attr_run_end && outer_attr_end(emitted, i).is_some() {
+        let in_braces = broken
+          .last()
+          .is_none_or(|(closer, _)| emitted[*closer] == Flat::Close(Delimiter::Brace));
+        let (end, _docs, all_sugared) = inspect_attr_run(emitted, i, in_braces);
+        attr_run_end = end;
+        sugar_attr_run = start && all_sugared && !has_inner_doc_in_body(emitted, end);
+      }
       if start {
         page.newline(around);
         line = i;
-        if let Some(text) = doc(&emitted[i..]) {
+        if sugar_attr_run && let Some(text) = doc(&emitted[i..]) {
           page.text.push_str("///");
           page.text.push_str(&text);
           i += DOC_TOKENS;
@@ -484,10 +496,167 @@ fn continues(next: Option<&Flat>) -> bool {
   })
 }
 
+/// Whether `text` (already carrying its leading space, or empty) can be written as a `///` line
+/// comment: it holds no line feed, no control character [`holds_controls`] rejects, and does not
+/// start with `/`, since `////` opens no doc comment.
+fn can_sugar_doc(text: &str) -> bool {
+  !text.contains('\n') && !text.starts_with('/') && !holds_controls(text)
+}
+
+/// If `tokens[k..]` starts an outer attribute `#[...]`, returns the index immediately after its
+/// matching `]`.
+fn outer_attr_end(tokens: &[Flat], k: usize) -> Option<usize> {
+  if !matches!(tokens.get(k), Some(Flat::Punct('#', _)))
+    || !matches!(tokens.get(k + 1), Some(Flat::Open(Delimiter::Bracket)))
+  {
+    return None;
+  }
+  bracket_end(tokens, k + 1)
+}
+
+/// If `tokens[k..]` starts an inner attribute `#![...]`, returns the index immediately after its
+/// matching `]`.
+fn inner_attr_end(tokens: &[Flat], k: usize) -> Option<usize> {
+  if !matches!(tokens.get(k), Some(Flat::Punct('#', _)))
+    || !matches!(tokens.get(k + 1), Some(Flat::Punct('!', _)))
+    || !matches!(tokens.get(k + 2), Some(Flat::Open(Delimiter::Bracket)))
+  {
+    return None;
+  }
+  bracket_end(tokens, k + 2)
+}
+
+/// Returns the index immediately after the `]` matching `tokens[open]`.
+fn bracket_end(tokens: &[Flat], open: usize) -> Option<usize> {
+  let mut depth = 0usize;
+  for (offset, token) in tokens.get(open..)?.iter().enumerate() {
+    match token {
+      Flat::Open(Delimiter::Bracket) => depth += 1,
+      Flat::Close(Delimiter::Bracket) => {
+        depth -= 1;
+        if depth == 0 {
+          return Some(open + offset + 1);
+        }
+      }
+      _ => {}
+    }
+  }
+  None
+}
+
+fn is_doc_word(token: &Flat) -> bool {
+  matches!(token, Flat::Ident(name) if name == "doc" || name == "r#doc")
+}
+
+fn is_cfg_attr_word(token: &Flat) -> bool {
+  matches!(token, Flat::Ident(name) if name == "cfg_attr" || name == "r#cfg_attr")
+}
+
+/// Whether the attribute tokens inside `[...]` (`inner`) produce a doc fragment (`doc = ...`,
+/// `r#doc = ...`, or `cfg_attr(..., doc = ...)`).
+fn is_doc_attr_inner(inner: &[Flat]) -> bool {
+  let Some(head) = inner.first() else {
+    return false;
+  };
+  if is_doc_word(head) {
+    return matches!(inner.get(1), Some(Flat::Punct('=', _)));
+  }
+  if is_cfg_attr_word(head) {
+    return inner[1..]
+      .windows(2)
+      .any(|pair| is_doc_word(&pair[0]) && matches!(pair[1], Flat::Punct('=', _)));
+  }
+  false
+}
+
+/// Inspects the contiguous run of outer attributes `#[...]` starting at `start_idx`, returning
+/// `(run_end, doc_count, all_sugared)`.
+///
+/// `all_sugared` is `true` iff every doc-producing attribute in the run can be written as `///`
+/// via [`doc`] (and, when `in_braces` is false, no non-doc attribute precedes a doc attribute and
+/// would clear `start` before it).
+fn inspect_attr_run(tokens: &[Flat], start_idx: usize, in_braces: bool) -> (usize, usize, bool) {
+  let mut k = start_idx;
+  let mut doc_count = 0;
+  let mut all_sugared = true;
+  let mut saw_non_doc = false;
+  while let Some(end) = outer_attr_end(tokens, k) {
+    if is_doc_attr_inner(&tokens[k + 2..end - 1]) {
+      doc_count += 1;
+      let sugarable =
+        end - k == DOC_TOKENS && doc(&tokens[k..end]).is_some() && (in_braces || !saw_non_doc);
+      all_sugared &= sugarable;
+    } else {
+      saw_non_doc = true;
+    }
+    k = end;
+  }
+  (k, doc_count, all_sugared)
+}
+
+/// Whether the item following an outer-attribute run ending at `after_attrs` opens a `{ ... }`
+/// body containing an inner doc attribute `#![doc = ...]`.
+fn has_inner_doc_in_body(tokens: &[Flat], after_attrs: usize) -> bool {
+  let mut j = after_attrs;
+  let mut nested = 0usize;
+  let mut angle = 0usize;
+  let mut in_where = false;
+  while let Some(token) = tokens.get(j) {
+    match token {
+      Flat::Open(Delimiter::Brace) if nested == 0 && angle == 0 => {
+        let mut k = j + 1;
+        while let Some(end) = inner_attr_end(tokens, k) {
+          if is_doc_attr_inner(&tokens[k + 3..end - 1]) {
+            return true;
+          }
+          k = end;
+        }
+        return false;
+      }
+      Flat::Open(_) => nested += 1,
+      Flat::Close(_) if nested > 0 => nested -= 1,
+      Flat::Close(_) => return false,
+      _ if nested > 0 => {}
+      Flat::Punct('<', _) => angle += 1,
+      Flat::Punct('>', _) if !ends_arrow(tokens, j) => angle = angle.saturating_sub(1),
+      Flat::Ident(word) if angle == 0 && word == "where" => in_where = true,
+      Flat::Punct(';', _) if angle == 0 => return false,
+      Flat::Punct(',', _) if angle == 0 && !in_where => return false,
+      _ => {}
+    }
+    j += 1;
+  }
+  false
+}
+
+/// Whether `tokens` contains an inner doc attribute `#![doc = ...]` or an outer attribute run
+/// where at least one doc attribute cannot be sugared alongside another doc attribute, so
+/// prettyplease must not print it as mixed `///` and `#[doc = "..."]`.
+pub(crate) fn has_mixed_doc_run(tokens: &[Flat]) -> bool {
+  let mut i = 0;
+  while i < tokens.len() {
+    if let Some(end) = inner_attr_end(tokens, i) {
+      if is_doc_attr_inner(&tokens[i + 3..end - 1]) {
+        return true;
+      }
+      i = end;
+      continue;
+    }
+    if outer_attr_end(tokens, i).is_some() {
+      let (end, doc_count, all_sugared) = inspect_attr_run(tokens, i, true);
+      if doc_count >= 2 && !all_sugared {
+        return true;
+      }
+      i = end;
+      continue;
+    }
+    i += 1;
+  }
+  false
+}
+
 /// The text of the attribute `#[doc = "…"]` that `tokens` begin with, when `///` and the text lex
-/// back to it: its literal is spelled as rustc spells a doc comment's ([`lexer::doc_text`]), and the
-/// text holds no line feed and no control [`holds_controls`] finds, and does not begin with `/`,
-/// since `////` opens no doc comment.
+/// back to it: its literal matches [`lexer::is_doc_text`], and [`can_sugar_doc`] accepts the text.
 fn doc(tokens: &[Flat]) -> Option<String> {
   let [
     Flat::Punct('#', _),
@@ -511,11 +680,7 @@ fn doc(tokens: &[Flat]) -> Option<String> {
     Ok(c) => text.push(c),
     Err(_) => valid = false,
   });
-  let spelled = valid
-    && lexer::doc_text(&text) == *literal
-    && !text.contains('\n')
-    && !text.starts_with('/')
-    && !holds_controls(&text);
+  let spelled = valid && lexer::is_doc_text(&text, literal) && can_sugar_doc(&text);
   spelled.then_some(text)
 }
 

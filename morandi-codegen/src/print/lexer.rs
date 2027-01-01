@@ -109,7 +109,19 @@ pub(crate) fn flatten(tokens: &TokenStream) -> Vec<Flat> {
 /// byte offset where its source ends; `None` where `rustc_parse`'s lexer refuses the text under
 /// Rust 2024. Linear, and with no recursion.
 pub(crate) fn lex(text: &str) -> Option<Vec<(Flat, usize)>> {
-  let mut out: Vec<(Flat, usize)> = Vec::new();
+  lex_marked(text).map(|tokens| {
+    tokens
+      .into_iter()
+      .map(|(flat, end, _)| (flat, end))
+      .collect()
+  })
+}
+
+/// As [`lex`], additionally marking each [`Flat::Literal`] synthesized from a doc comment so
+/// publication checks can accept both rustc's escaped `\'` and `proc_macro2`'s unescaped `'`
+/// without loosening comparisons on ordinary string literals.
+pub(crate) fn lex_marked(text: &str) -> Option<Vec<(Flat, usize, bool)>> {
+  let mut out: Vec<(Flat, usize, bool)> = Vec::new();
   // Whether whitespace or a comment stands between the last token and the next.
   let mut apart = true;
   let mut at = 0;
@@ -220,11 +232,11 @@ pub(crate) fn lex(text: &str) -> Option<Vec<(Flat, usize)>> {
     // refuses a lifetime (`compiler/rustc_ast/src/token.rs`, rustc 1.100.1).
     if !apart
       && matches!(flat, Flat::Punct(..))
-      && let Some((Flat::Punct(_, joint), _)) = out.last_mut()
+      && let Some((Flat::Punct(_, joint), _, _)) = out.last_mut()
     {
       *joint = true;
     }
-    out.push((flat, end));
+    out.push((flat, end, false));
     apart = false;
   }
   Some(out)
@@ -309,16 +321,16 @@ fn can_be_raw(name: &str) -> bool {
 /// Pushes the attribute rustc hands a procedural macro for a doc comment of `style` whose text is
 /// `content`, each of its tokens ending at `end`: `#`, `!` for an inner one, and `[doc = "…"]`,
 /// all `Alone`, the text escaped as [`doc_literal`] escapes it.
-fn doc(out: &mut Vec<(Flat, usize)>, style: DocStyle, content: &str, end: usize) {
-  out.push((Flat::Punct('#', false), end));
+fn doc(out: &mut Vec<(Flat, usize, bool)>, style: DocStyle, content: &str, end: usize) {
+  out.push((Flat::Punct('#', false), end, false));
   if style == DocStyle::Inner {
-    out.push((Flat::Punct('!', false), end));
+    out.push((Flat::Punct('!', false), end, false));
   }
-  out.push((Flat::Open(Delimiter::Bracket), end));
-  out.push((Flat::Ident(String::from("doc")), end));
-  out.push((Flat::Punct('=', false), end));
-  out.push((Flat::Literal(doc_text(content)), end));
-  out.push((Flat::Close(Delimiter::Bracket), end));
+  out.push((Flat::Open(Delimiter::Bracket), end, false));
+  out.push((Flat::Ident(String::from("doc")), end, false));
+  out.push((Flat::Punct('=', false), end, false));
+  out.push((Flat::Literal(doc_text(content)), end, true));
+  out.push((Flat::Close(Delimiter::Bracket), end, false));
 }
 
 /// The source text of the string literal rustc hands a procedural macro for a doc comment whose
@@ -329,6 +341,54 @@ pub(crate) fn doc_text(content: &str) -> String {
   text.extend(content.chars().flat_map(char::escape_debug));
   text.push('"');
   text
+}
+
+/// Whether `literal` is a doc comment's string literal for `content`: [`doc_text`]'s escaping,
+/// accepting an apostrophe either escaped (`\'`) or unescaped (`'`).
+pub(crate) fn is_doc_text(content: &str, literal: &str) -> bool {
+  doc_literals_match(&doc_text(content), literal)
+}
+
+/// Whether `literal` matches a canonical [`doc_text`] string `canonical`, allowing each escaped
+/// apostrophe `\'` in `canonical` to appear either as `\'` or as `'` in `literal`.
+pub(crate) fn doc_literals_match(canonical: &str, literal: &str) -> bool {
+  let Some(mut want) = canonical
+    .strip_prefix('"')
+    .and_then(|s| s.strip_suffix('"'))
+  else {
+    return false;
+  };
+  let Some(mut have) = literal.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
+    return false;
+  };
+  while let Some(ch) = want.chars().next() {
+    if ch == '\\' {
+      let Some(escaped) = want[1..].chars().next() else {
+        return false;
+      };
+      let step = 1 + escaped.len_utf8();
+      if escaped == '\'' {
+        if let Some(after) = have.strip_prefix("\\'") {
+          have = after;
+        } else if let Some(after) = have.strip_prefix('\'') {
+          have = after;
+        } else {
+          return false;
+        }
+      } else if let Some(after) = have.strip_prefix(&want[..step]) {
+        have = after;
+      } else {
+        return false;
+      }
+      want = &want[step..];
+    } else if let Some(after) = have.strip_prefix(ch) {
+      want = &want[ch.len_utf8()..];
+      have = after;
+    } else {
+      return false;
+    }
+  }
+  have.is_empty()
 }
 
 /// The literal of a doc attribute that prettyplease prints as the doc comment `///{content}`, and
