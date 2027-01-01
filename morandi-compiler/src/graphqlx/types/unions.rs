@@ -631,11 +631,12 @@ impl Types {
   }
 
   /// The steps to `way`, the outermost first.
-  pub(crate) fn flat_way(&self, way: u32) -> Vec<FlatStep> {
+  pub(crate) fn flat_way(&mut self, way: u32) -> Vec<FlatStep> {
     let mut steps: Vec<FlatStep> = Vec::new();
     let mut at = Some(way);
-    while let Some(step) = at.and_then(|at: u32| self.flats.steps.get(at as usize)) {
-      steps.push(*step);
+    while let Some(&step) = at.and_then(|at: u32| self.flats.steps.get(at as usize)) {
+      self.tick();
+      steps.push(step);
       at = step.before;
     }
     steps.reverse();

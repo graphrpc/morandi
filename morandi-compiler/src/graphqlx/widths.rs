@@ -36,8 +36,9 @@ use morandi_lexer::graphqlx::FloatSuffix;
 use morandi_parser::graphqlx::ast::{
   BinaryOperatorKind, ConstDefinition, ConstDirectives, ConstInputValue, DefinitionName,
   ExecutableDefinition, FieldDefinition, ImplementInterfaces, InputValueDefinition, Name,
-  OperationDefinition, Path, Type, TypeDefinition, TypeExtension, TypePath, TypeSystemDefinition,
-  TypeSystemExtension, UseDefinition, UsePrefix, UseTree, UseTreeKind, WhereClause,
+  OperationDefinition, Path, Selection, SelectionSet, Type, TypeDefinition, TypeExtension,
+  TypePath, TypeSystemDefinition, TypeSystemExtension, UseDefinition, UsePrefix, UseTree,
+  UseTreeKind, WhereClause,
 };
 use tokora::{SimpleSpan, diagnostic::Location, span::AsSpan};
 
@@ -309,8 +310,9 @@ impl<'p> Widths<'p> {
     self.value(constant.value().value());
   }
 
-  /// Reads an operation or a fragment: its variables, and the type a fragment is on. Nothing in its
-  /// braces is lowered, so nothing there is read.
+  /// Reads an operation or a fragment: its variables, the type a fragment is on, and the types that
+  /// the inline fragments in its braces are on. No directive and no value there is lowered, so none
+  /// is read.
   pub(crate) fn executable<S: AsRef<[u8]>>(&mut self, definition: &ExecutableDefinition<S>) {
     match definition {
       ExecutableDefinition::Operation(OperationDefinition::Named(operation)) => {
@@ -325,12 +327,42 @@ impl<'p> Widths<'p> {
           }
           self.directives(variable.directives());
         }
+        self.selections(operation.selection_set().target());
       }
-      // A shorthand declares no variable, and is not kept.
+      // A shorthand is not kept.
       ExecutableDefinition::Operation(OperationDefinition::Shorthand(_)) => {}
-      ExecutableDefinition::Fragment(fragment) => self.type_path(fragment.type_condition().name()),
+      ExecutableDefinition::Fragment(fragment) => {
+        self.type_path(fragment.type_condition().name());
+        self.selections(fragment.selection_set().target());
+      }
       // Both enums are `#[non_exhaustive]`: counted, as an unknown definition is.
       _ => self.unknown = self.unknown.saturating_add(1),
+    }
+  }
+
+  /// Reads what stands in `braces`, at every depth, in written order.
+  fn selections<S: AsRef<[u8]>>(&mut self, braces: &SelectionSet<S>) {
+    let mut open: Vec<&[Selection<S>]> = vec![braces.selections()];
+    while let Some(rest) = open.last_mut() {
+      let Some((next, after)) = rest.split_first() else {
+        open.pop();
+        continue;
+      };
+      *rest = after;
+      match next {
+        Selection::Field(field) => {
+          open.extend(field.selection_set().map(|braces| braces.selections()));
+        }
+        Selection::InlineFragment(inline) => {
+          if let Some(condition) = inline.type_condition() {
+            self.type_path(condition.name());
+          }
+          open.push(inline.selection_set().selections());
+        }
+        Selection::FragmentSpread(_) => {}
+        // `Selection` is `#[non_exhaustive]`: counted, as an unknown definition is.
+        _ => self.unknown = self.unknown.saturating_add(1),
+      }
     }
   }
 

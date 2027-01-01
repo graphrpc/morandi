@@ -7,7 +7,8 @@ use tokora::diagnostic::Location;
 
 use crate::graphqlx::{
   id::{
-    ApplicationId, DefId, IdRange, MemberId, ModuleId, PlaceId, Sym, TypeExprId, ValueId, dense,
+    ApplicationId, DefId, IdRange, MemberId, ModuleId, PlaceId, SelectionId, Sym, TypeExprId,
+    ValueId, dense,
   },
   package::Tier,
 };
@@ -17,6 +18,7 @@ use super::{
   member::MemberKind,
   name::Description,
   schema::RootOperation,
+  selection::Selections,
   table::{ContributionRow, DefRow, ExecutableRow, Run},
 };
 
@@ -510,6 +512,22 @@ impl<'a> Def<'a> {
   #[inline]
   pub fn condition(&self) -> Option<TypeExprId> {
     self.executable()?.condition
+  }
+
+  /// What an operation or a fragment writes in its braces, in written order; empty for any other
+  /// kind, and where a limit left all of it out, which was reported.
+  #[inline]
+  pub fn selections(&self) -> Selections<'a> {
+    Selections::of(self.model, self.selected())
+  }
+
+  /// Every selection of an operation or of a fragment, at every depth, as written; empty where
+  /// [`selections`](Self::selections) is.
+  #[inline]
+  pub fn selected(&self) -> IdRange<SelectionId> {
+    self
+      .executable()
+      .map_or(IdRange::new(0, 0), |row: &ExecutableRow| row.selections)
   }
 
   /// Where the braces of an operation or of a fragment begin, in the

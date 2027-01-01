@@ -177,6 +177,14 @@ model_id! {
 }
 
 model_id! {
+  /// A selection of one analysis: a field, a spread or an inline fragment, as a document writes it.
+  ///
+  /// Dense from 0, in the order of the operations and the fragments, and within one as they are
+  /// written, a selection before those in its braces.
+  SelectionId
+}
+
+model_id! {
   /// A place of one analysis: where a value stands that a document chooses something from.
   ///
   /// Dense from 0, in the order of the operations and the fragments, and within one a place before

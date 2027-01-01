@@ -1,4 +1,4 @@
-//! The operations and the fragments of a document: what each writes before its braces.
+//! The operations and the fragments of a document: what each writes before its braces, and in them.
 //!
 //! Both are definitions, whose direct members are their variables. A variable's type, default and
 //! directives are lowered as an argument's are, and the type a fragment is on as any type is, in the
@@ -9,28 +9,45 @@
 //! that no `T` in it is reported as a type nobody defined. A `where` clause without one is
 //! `invalid-bound`, at the clause, and the rest is lowered.
 //!
-//! The directives on an operation and on a fragment, and all that stands in its braces, can hold a
-//! variable, which no value of the model is yet: nothing of them is lowered.
+//! # What stands in the braces
+//!
+//! Each selection is one row of the model, in written order, before those in its own braces and
+//! with where they end: a field with its key, its name and the names of its arguments; a spread;
+//! and an inline fragment, whose type condition is an occurrence like any other. No other name is
+//! looked up here: which field a name is turns on the type whose braces it stands in, which the
+//! phase that holds the selections against types knows.
+//!
+//! The selections of a definition are counted before any of them is a row, against
+//! `Limits::max_selections`: one with more than the bound has left is `resource-limit`, at its
+//! name, and has none. Neither has one in which the name arena takes no name more: what a
+//! definition selects is in the model whole, or not at all.
+//!
+//! The directives on an operation, a fragment and a selection, and the value that an argument is
+//! given, can hold a variable, which no value of the model is yet: nothing of them is lowered.
+
+use std::{format, vec, vec::Vec};
 
 use morandi_parser::graphqlx::ast::{
-  self, DescribedVariableDefinition, ExecutableDefinition, OperationDefinition, TypePath,
-  WhereClause,
+  self, DescribedVariableDefinition, ExecutableDefinition, OperationDefinition, Selection,
+  SelectionSet, TypePath, WhereClause,
 };
-use tokora::{SimpleSpan, diagnostic::Location};
+use tokora::{SimpleSpan, diagnostic::Location, span::AsSpan};
 
 use crate::graphqlx::{
   code::DiagnosticKind,
-  diagnostic::Diagnostic,
-  model::{MemberKind, RootOperation},
+  diagnostic::{Diagnostic, Excerpt},
+  id::{DefId, SelectionId, dense},
+  model::{MemberKind, ModelBuilder, RootOperation, SelectionKind},
+  resolve::Position,
 };
 
-use super::{Lowering, Writer};
+use super::{Lowering, Site, Writer};
 
 /// What an operation or a fragment writes before its braces.
 pub(super) struct Heading<'d, S> {
   /// Which operation it is: `None` for a fragment.
   operation: Option<RootOperation>,
-  /// The first list of type parameters it writes. The variables and the condition are then left out.
+  /// The first list of type parameters it writes. All that it holds is then left out.
   generics: Option<SimpleSpan>,
   /// Its `where` clause.
   clause: Option<&'d WhereClause<S>>,
@@ -38,6 +55,8 @@ pub(super) struct Heading<'d, S> {
   pub(super) variables: &'d [DescribedVariableDefinition<S>],
   /// The type a fragment is on.
   pub(super) condition: Option<&'d TypePath<S>>,
+  /// Its braces.
+  pub(super) selections: Option<&'d SelectionSet<S>>,
 }
 
 impl<'d, S> Heading<'d, S> {
@@ -62,6 +81,7 @@ impl<'d, S> Heading<'d, S> {
           .map(|variables| variables.variable_definitions())
           .unwrap_or_default(),
         condition: None,
+        selections: Some(operation.selection_set().target()),
       },
       ExecutableDefinition::Fragment(fragment) => {
         let header = fragment.name();
@@ -75,6 +95,7 @@ impl<'d, S> Heading<'d, S> {
           clause: fragment.selection_set().where_clause(),
           variables: &[],
           condition: Some(fragment.type_condition().name()),
+          selections: Some(fragment.selection_set().target()),
         }
       }
       _ => return None,
@@ -82,6 +103,7 @@ impl<'d, S> Heading<'d, S> {
     if heading.generics.is_some() {
       heading.variables = &[];
       heading.condition = None;
+      heading.selections = None;
     }
     Some(heading)
   }
@@ -130,6 +152,159 @@ impl Lowering<'_, '_, '_> {
     }
   }
 
+  /// Lowers `braces`, the selections of the definition `def`, written where `site` says, when the
+  /// analysis may hold them all.
+  pub(super) fn selections<S: AsRef<[u8]>>(
+    &mut self,
+    site: Site<'_>,
+    def: DefId,
+    braces: &SelectionSet<S>,
+  ) {
+    let count = counted(braces, self.selections);
+    if count > self.selections {
+      self.past_selections(def);
+      return;
+    }
+    self.selections = self.selections.saturating_sub(count);
+    let filled = self.builder.filled();
+    let mut open: Vec<Open<'_, S>> = vec![Open {
+      left: braces.selections(),
+      of: None,
+    }];
+    while !self.builder.names_refused()
+      && let Some(within) = open.last_mut()
+    {
+      match within.left.split_first() {
+        Some((next, left)) => {
+          within.left = left;
+          self.selection(site, def, next, &mut open);
+        }
+        None => {
+          if let Some(of) = within.of {
+            self.builder.end_selection(of);
+          }
+          open.pop();
+        }
+      }
+    }
+    if self.builder.names_refused() {
+      self.builder.drop_selections(def, filled);
+    }
+  }
+
+  /// Lowers `selection`, one of the definition `def`, and opens its braces, when it has some: they
+  /// go onto `open`. Where the name arena refuses a name of it the rest is left out.
+  fn selection<'d, S: AsRef<[u8]>>(
+    &mut self,
+    site: Site<'_>,
+    def: DefId,
+    selection: &'d Selection<S>,
+    open: &mut Vec<Open<'d, S>>,
+  ) {
+    let source = site.source.get();
+    match selection {
+      Selection::Field(field) => {
+        let written = field.name();
+        let key = field.alias().map_or(written, |alias| alias.name());
+        let (Some(name), Some(key)) = (self.intern(written), self.intern(key)) else {
+          return;
+        };
+        let id = self.builder.push_selection(
+          def,
+          ModelBuilder::selected(key, name),
+          Location::new(source, *written.as_span()),
+          Location::new(source, *field.span()),
+        );
+        for argument in field.arguments().map_or(&[][..], |all| all.arguments()) {
+          let name = argument.name();
+          let Some(sym) = self.intern(name) else {
+            return;
+          };
+          let at = Location::new(source, *name.as_span());
+          self.builder.push_selection_argument(id, sym, at);
+        }
+        if let Some(braces) = field.selection_set() {
+          self.open(source, id, braces, open);
+        }
+      }
+      Selection::FragmentSpread(spread) => {
+        self.builder.push_selection(
+          def,
+          SelectionKind::Spread,
+          Location::new(source, *spread.name().span()),
+          Location::new(source, *spread.span()),
+        );
+      }
+      Selection::InlineFragment(inline) => {
+        let condition = match inline.type_condition() {
+          Some(condition) => {
+            let Some(ty) = self.type_path(site, condition.name(), Position::Condition) else {
+              return;
+            };
+            Some(ty)
+          }
+          None => None,
+        };
+        let span = *inline.span();
+        let at = match inline.type_condition() {
+          Some(condition) => *condition.name().span(),
+          None => SimpleSpan::new(span.start(), span.start().saturating_add(SPREAD)),
+        };
+        let id = self.builder.push_selection(
+          def,
+          SelectionKind::Inline(condition),
+          Location::new(source, at),
+          Location::new(source, span),
+        );
+        self.open(source, id, inline.selection_set(), open);
+      }
+      // `Selection` is `#[non_exhaustive]`: reported as an item of an unknown kind is, and nothing
+      // of it is lowered.
+      _ => self.unknown(source, *selection.span()),
+    }
+  }
+
+  /// Opens `braces`, those of the selection `of`, in the file `source`: they go onto `open`.
+  fn open<'d, S>(
+    &mut self,
+    source: u32,
+    of: SelectionId,
+    braces: &'d SelectionSet<S>,
+    open: &mut Vec<Open<'d, S>>,
+  ) {
+    self
+      .builder
+      .set_braces(of, Location::new(source, *braces.span()));
+    open.push(Open {
+      left: braces.selections(),
+      of: Some(of),
+    });
+  }
+
+  /// Reports that the selections of `def` are more than `Limits::max_selections` has left.
+  fn past_selections(&mut self, def: DefId) {
+    let kind = DiagnosticKind::ResourceLimit;
+    let max = self.limits.max_selections();
+    let what = super::noun_of(
+      self
+        .builder
+        .def_kind(def)
+        .unwrap_or(crate::graphqlx::model::DefKind::Fragment),
+    );
+    self.reporter.report(
+      Diagnostic::builder(kind.code(), self.builder.def_location(def))
+        .severity(kind.severity())
+        .message(format!(
+          "the selections of `{}` would pass the limit of {max} that the documents may write, so {what} \
+           with none of them is in the model",
+          Excerpt(self.builder.def_name(def))
+        ))
+        .primary_label(kind.title())
+        .help("raise `Limits::max_selections`, or select less")
+        .build(),
+    );
+  }
+
   /// Reports the list of type parameters at `at`, which `operation`, or, with none, a fragment
   /// writes.
   fn generic_executable(&mut self, at: Location, operation: Option<RootOperation>) {
@@ -153,4 +328,38 @@ impl Lowering<'_, '_, '_> {
         .build(),
     );
   }
+}
+
+/// A pair of braces that is open.
+struct Open<'d, S> {
+  /// What is still to do in it.
+  left: &'d [Selection<S>],
+  /// The selection whose braces they are: `None` for those of the definition.
+  of: Option<SelectionId>,
+}
+
+/// How many bytes `...` has, with which each inline fragment begins.
+const SPREAD: usize = 3;
+
+/// How many selections `braces` hold, at every depth: when they are more than `most`, some number
+/// past it.
+fn counted<S>(braces: &SelectionSet<S>, most: u32) -> u32 {
+  let mut count: u32 = 0;
+  let mut open: Vec<&[Selection<S>]> = vec![braces.selections()];
+  while let Some(selections) = open.pop() {
+    count = count.saturating_add(dense(selections.len()));
+    if count > most {
+      return count;
+    }
+    for selection in selections {
+      match selection {
+        Selection::Field(field) => {
+          open.extend(field.selection_set().map(|braces| braces.selections()));
+        }
+        Selection::InlineFragment(inline) => open.push(inline.selection_set().selections()),
+        _ => {}
+      }
+    }
+  }
+  count
 }

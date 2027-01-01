@@ -15,8 +15,8 @@ use tokora::diagnostic::Location;
 use super::{
   analysis::Analysis,
   diagnostic::{Diagnostic, Diagnostics, Reporter},
-  id::{ApplicationId, DefId, MemberId, ModuleId, PackageId, TypeExprId, ValueId},
-  model::{Contribution, Model, PackageKind},
+  id::{ApplicationId, DefId, MemberId, ModuleId, PackageId, SelectionId, TypeExprId, ValueId},
+  model::{Contribution, DefKind, Model, PackageKind},
   positions::Positions,
   source::SourceMap,
 };
@@ -77,7 +77,7 @@ pub enum Site {
   UnionMember,
   /// An alias's aliased type, as written.
   AliasedType,
-  /// The type a fragment is on, as written behind its `on`.
+  /// The type a fragment or an inline fragment is on, as written behind its `on`.
   TypeCondition,
   /// A constant's type, as written.
   ConstantType,
@@ -195,6 +195,11 @@ pub trait Visitor {
   /// The walk leaves `member`.
   fn exit_member(&mut self, _cx: &mut Cx<'_>, _member: MemberId) {}
 
+  /// The walk reaches the selection `selection`, of the operation or the fragment that it is in:
+  /// every field, spread and inline fragment, as written, each before what stands in its braces. An
+  /// inline fragment's type follows.
+  fn selection(&mut self, _cx: &mut Cx<'_>, _selection: SelectionId) {}
+
   /// The walk reaches the type occurrence `ty`. It reaches every written one: an outermost
   /// occurrence first, then each of its arguments or its element, nested in pre-order.
   /// [`Cx::site`] says where the outermost one sits.
@@ -233,6 +238,7 @@ pub struct Cx<'a> {
   module: Option<ModuleId>,
   def: Option<DefId>,
   member: Option<MemberId>,
+  selection: Option<SelectionId>,
   contribution: Option<Contribution<'a>>,
   site: Option<Site>,
   application: Option<ApplicationId>,
@@ -252,6 +258,7 @@ impl<'a> Cx<'a> {
       module: None,
       def: None,
       member: None,
+      selection: None,
       contribution: None,
       site: None,
       application: None,
@@ -322,6 +329,13 @@ impl<'a> Cx<'a> {
     self.member
   }
 
+  /// The selection the walk is at: in [`selection`](Visitor::selection), and in the
+  /// [`type_expr`](Visitor::type_expr) hooks of an inline fragment's type. `None` everywhere else.
+  #[inline]
+  pub fn selection(&self) -> Option<SelectionId> {
+    self.selection
+  }
+
   /// The contribution whose writing the walk is reaching. Its package, the package of the source
   /// it is written in, is where the current occurrence was written.
   ///
@@ -358,6 +372,10 @@ impl<'a> Cx<'a> {
   /// Reports `diagnostic`, built with [`Diagnostic::builder`]: with a code of the visitor's own,
   /// at any source, the analysis's or one of the consumer's.
   ///
+  /// A code of [`schema`](super::schema) for a rule that GraphQL's validator of documents has too, as
+  /// it has for a directive that is applied twice, becomes the validator's where the diagnostic
+  /// points into an operation or a fragment. Every other code stays as it is.
+  ///
   /// The walk's list keeps the least diagnostics, in their one total order, up to the ceiling the
   /// analysis was made with, so which are kept depends on the diagnostics alone. Every error counts
   /// toward [`Diagnostics::error_count`], kept or dropped.
@@ -379,6 +397,7 @@ impl core::fmt::Debug for Cx<'_> {
       .field("module", &self.module)
       .field("def", &self.def)
       .field("member", &self.member)
+      .field("selection", &self.selection)
       .field("contribution", &self.contribution)
       .field("site", &self.site)
       .field("application", &self.application)
@@ -401,15 +420,17 @@ impl core::fmt::Debug for Cx<'_> {
 ///    enters that the module holds itself, [`exit_module`](Visitor::exit_module);
 /// 4. each definition it enters: [`enter_def`](Visitor::enter_def); its type parameters' defaults,
 ///    then its bounds' interfaces; its `implements` entries; its union members; its applications;
-///    its direct members; its own default; [`exit_def`](Visitor::exit_def);
+///    its direct members; what it selects; its own default; [`exit_def`](Visitor::exit_def);
 /// 5. each member: [`enter_member`](Visitor::enter_member); its type; its default; its
 ///    applications; a field's arguments, each a member nested in the field;
 ///    [`exit_member`](Visitor::exit_member);
-/// 6. each application: [`application`](Visitor::application); its type arguments; each
+/// 6. each selection, before those in its braces: [`selection`](Visitor::selection); an inline
+///    fragment's type;
+/// 7. each application: [`application`](Visitor::application); its type arguments; each
 ///    argument's value;
-/// 7. [`schema`](Visitor::schema), when the root package is covered: the type of each written
+/// 8. [`schema`](Visitor::schema), when the root package is covered: the type of each written
 ///    root, query, mutation, then subscription; then the schema's applications;
-/// 8. [`end`](Visitor::end).
+/// 9. [`end`](Visitor::end).
 ///
 /// [`type_expr`](Visitor::type_expr) is called for every written type occurrence, the outermost
 /// first and then its arguments or its element, and [`value`](Visitor::value) for every value, the
@@ -445,7 +466,16 @@ pub fn visit<V: Visitor + ?Sized>(
 ) -> Diagnostics {
   // A consumer's walk marks nothing, since the analysis is not its to change, so its reporter notes
   // no mark either.
-  let reporter = Reporter::without_marks(analysis.ceiling());
+  let mut reporter = Reporter::without_marks(analysis.ceiling());
+  let model = analysis.model();
+  for def in model.defs() {
+    let def = model.def(def);
+    if matches!(def.kind(), DefKind::Operation | DefKind::Fragment) {
+      for contribution in def.contributions() {
+        reporter.document(contribution.extent());
+      }
+    }
+  }
   let (diagnostics, _) = drive(
     analysis.model(),
     analysis.sources(),

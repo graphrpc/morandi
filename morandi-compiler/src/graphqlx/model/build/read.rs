@@ -8,16 +8,17 @@ use tokora::diagnostic::Location;
 
 use crate::graphqlx::{
   id::{
-    ApplicationId, DefId, IdRange, MemberId, ModuleId, PackageId, Sym, TyId, TypeExprId, ValueId,
-    dense,
+    ApplicationId, DefId, IdRange, MemberId, ModuleId, PackageId, SelectionId, Sym, TyId,
+    TypeExprId, ValueId, dense,
   },
   model::{
-    ApplicationArgument, Collection, DefKind, DirectiveLocation, Model, Origin, Resolution, Root,
-    TypeBound, TypeParamRef,
+    ApplicationArgument, Collection, DefKind, DirectiveLocation, MemberKind, Model, Origin,
+    Resolution, Root, RootOperation, SelectionKind, TypeBound, TypeParamRef,
     satisfy::{Keys, Steps, Wanted},
     table::{
       DefRow, ExecutableRow, ExternRow, KIND_ALIAS, KIND_LIST, KIND_NAMED, KIND_PARAM, MemberRow,
-      PackageRow, TyRow, UNSET_TY, VALUE_ENUM, VALUE_NULL, VALUE_STRING,
+      PackageRow, SelectionArgumentRow, SelectionRow, TyRow, UNSET_TY, VALUE_ENUM, VALUE_NULL,
+      VALUE_STRING,
     },
   },
   package::Tier,
@@ -104,7 +105,75 @@ pub(crate) struct Occurrence<'b> {
   pub(crate) ty: Option<TyId>,
 }
 
+/// An operation or a fragment, as the phase that holds its selections against types reads it.
+#[derive(Clone, Copy)]
+pub(crate) struct Executable {
+  /// The definition.
+  pub(crate) def: DefId,
+  /// Which operation it is: `None` for a fragment.
+  pub(crate) operation: Option<RootOperation>,
+  /// The type a fragment is on, as written.
+  pub(crate) condition: Option<TypeExprId>,
+  /// What stands in its braces, at every depth.
+  pub(crate) selections: IdRange<SelectionId>,
+}
+
+/// One selection, as that phase reads it.
+#[derive(Clone, Copy)]
+pub(crate) struct Selected {
+  /// What it is.
+  pub(crate) kind: SelectionKind,
+  /// Where its name, its fragment's path or its type condition is written.
+  pub(crate) location: Location,
+  /// Where its braces are written, when it has some.
+  pub(crate) braces: Option<Location>,
+  /// One past the last selection in them, at every depth.
+  pub(crate) after: SelectionId,
+}
+
 impl ModelBuilder {
+  /// How many operations and fragments the model holds.
+  pub(crate) fn executable_count(&self) -> usize {
+    self.model.executables.len()
+  }
+
+  /// The operation or the fragment at `index`, by definition.
+  pub(crate) fn executable(&self, index: usize) -> Option<Executable> {
+    let row = self.model.executables.get(index)?;
+    Some(Executable {
+      def: row.def,
+      operation: row.operation,
+      condition: row.condition,
+      selections: row.selections,
+    })
+  }
+
+  /// The selection `id`.
+  pub(crate) fn selected_at(&self, id: SelectionId) -> Option<Selected> {
+    let row: &SelectionRow = self.model.selections.get(id.get() as usize)?;
+    Some(Selected {
+      kind: row.kind,
+      location: row.location,
+      braces: row.braces,
+      after: SelectionId::new(row.after),
+    })
+  }
+
+  /// The arguments that the selection `id` writes, in order: each one's name, and where that is
+  /// written.
+  pub(crate) fn selection_arguments(
+    &self,
+    id: SelectionId,
+  ) -> impl Iterator<Item = (Sym, Location)> + '_ {
+    let row: Option<&SelectionRow> = self.model.selections.get(id.get() as usize);
+    row
+      .map_or(&[][..], |row| {
+        row.arguments.of(&self.model.selection_arguments)
+      })
+      .iter()
+      .map(|written: &SelectionArgumentRow| (written.name, written.location))
+  }
+
   /// How many definitions the model holds.
   pub(crate) fn def_count(&self) -> u32 {
     dense(self.model.defs.len())
@@ -181,6 +250,15 @@ impl ModelBuilder {
       .map(|row: &MemberRow| row.name)
   }
 
+  /// Which kind of member `member` is.
+  pub(crate) fn member_kind(&self, member: MemberId) -> Option<MemberKind> {
+    self
+      .model
+      .members
+      .get(member.get() as usize)
+      .map(|row: &MemberRow| row.kind)
+  }
+
   /// The definition `member` belongs to.
   pub(crate) fn member_owner(&self, member: MemberId) -> Option<DefId> {
     self
@@ -243,6 +321,11 @@ impl ModelBuilder {
   /// The schema's roots, query, mutation and subscription, as written or presumed so far.
   pub(crate) fn schema_roots(&self) -> [Option<Root>; 3] {
     self.model.schema.roots
+  }
+
+  /// The schema's root for `operation`, as written or presumed so far.
+  pub(crate) fn schema_root(&self, operation: RootOperation) -> Option<Root> {
+    self.model.schema.roots[operation.index()]
   }
 
   /// The locations the directive definition `def` lists, as written: none for a definition of any
@@ -427,6 +510,57 @@ impl ModelBuilder {
       .binary_search_by_key(&def, |row: &ExecutableRow| row.def)
       .ok()?;
     rows.get(at)?.condition
+  }
+
+  /// The type of the schema's root that the operation `def` was bound to: `None` where it was to
+  /// none, and for a definition of any other kind.
+  pub(crate) fn def_root(&self, def: DefId) -> Option<TyId> {
+    let rows = &self.model.executables;
+    let at = rows
+      .binary_search_by_key(&def, |row: &ExecutableRow| row.def)
+      .ok()?;
+    rows.get(at)?.root
+  }
+
+  /// The types that the inline fragments in the braces of `def`, an operation or a fragment, are
+  /// on, as written, in order: none for a definition of any other kind.
+  pub(crate) fn def_inline_conditions(&self, def: DefId) -> impl Iterator<Item = TypeExprId> + '_ {
+    self
+      .def_selections(def)
+      .iter()
+      .filter_map(|row: &SelectionRow| match row.kind {
+        SelectionKind::Inline(condition) => condition,
+        _ => None,
+      })
+  }
+
+  /// The type of `__typename` where `def`, an operation or a fragment, selects it at any depth:
+  /// `None` where it does not, and for a definition of any other kind.
+  pub(crate) fn def_typename(&self, def: DefId) -> Option<TyId> {
+    self
+      .def_selections(def)
+      .iter()
+      .find_map(|row: &SelectionRow| match row.kind {
+        SelectionKind::Field(field) if field.field().is_none() && field.ty() != UNSET_TY => {
+          Some(field.ty())
+        }
+        _ => None,
+      })
+  }
+
+  /// What stands in the braces of `def`, at every depth.
+  fn def_selections(&self, def: DefId) -> &[SelectionRow] {
+    let rows = &self.model.executables;
+    let within = rows
+      .binary_search_by_key(&def, |row: &ExecutableRow| row.def)
+      .ok()
+      .and_then(|at: usize| rows.get(at))
+      .map_or(IdRange::new(0, 0), |row: &ExecutableRow| row.selections);
+    self
+      .model
+      .selections
+      .get(within.start() as usize..within.end() as usize)
+      .unwrap_or_default()
   }
 
   /// A constant's type, as written: `None` for any other kind, and for an id the builder did not

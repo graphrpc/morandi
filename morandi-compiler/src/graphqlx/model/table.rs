@@ -9,8 +9,8 @@ use tokora::diagnostic::Location;
 
 use crate::graphqlx::{
   id::{
-    ApplicationId, DefId, IdRange, MemberId, ModuleId, PackageId, SourceId, Sym, TyId, TypeExprId,
-    ValueId,
+    ApplicationId, DefId, IdRange, MemberId, ModuleId, PackageId, SelectionId, SourceId, Sym, TyId,
+    TypeExprId, ValueId,
   },
   package::{Layout, Tier},
 };
@@ -22,6 +22,7 @@ use super::{
   member::MemberKind,
   module::ModuleKind,
   schema::{Root, RootOperation},
+  selection::SelectionKind,
   ty::PathRoot,
   value::LiteralKind,
 };
@@ -232,8 +233,40 @@ pub(super) struct ExecutableRow {
   pub(super) def: DefId,
   /// Which operation it is: `None` for a fragment.
   pub(super) operation: Option<RootOperation>,
+  /// The schema's root that an operation chooses from, as a type: `None` for a fragment, and for an
+  /// operation that was bound to none.
+  pub(super) root: Option<TyId>,
   /// The type a fragment is on, as written: `None` for an operation.
   pub(super) condition: Option<TypeExprId>,
+  /// What stands in its braces, at every depth.
+  pub(super) selections: IdRange<SelectionId>,
+}
+
+/// One selection, as written. Appended by lowering, definition by definition, a selection before
+/// those in its braces.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct SelectionRow {
+  pub(super) kind: SelectionKind,
+  pub(super) owner: DefId,
+  /// Where its name, its fragment's path, its type condition or its `...` is written.
+  pub(super) location: Location,
+  pub(super) extent: Location,
+  /// Where its own braces are written, when it has some.
+  pub(super) braces: Option<Location>,
+  /// One past the last selection in its braces, at every depth.
+  pub(super) after: u32,
+  /// A field's arguments, in the model's pool of them.
+  pub(super) arguments: Run,
+}
+
+/// One argument that a selected field writes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct SelectionArgumentRow {
+  pub(super) name: Sym,
+  /// Where its name is written.
+  pub(super) location: Location,
+  /// The argument of the field that it gives.
+  pub(super) argument: Option<MemberId>,
 }
 
 /// The definition of a definition, one of its extensions, or one of the schema's: what one
