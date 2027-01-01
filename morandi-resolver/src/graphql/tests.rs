@@ -661,6 +661,54 @@ fn a_table_of_a_shared_program_crosses_threads() {
   crosses::<Table<Clerk, Shared>>();
 }
 
+/// What an error prints is not said again by its source, so that a chain of them says each thing once.
+#[test]
+fn a_program_that_is_none_says_why_once() {
+  let refused = |text: &str| {
+    let none: [crate::ObjectAnswers<Clerk, Shared>; 0] = [];
+    let refused = super::Program::of(text, none, Clerk(Arc::default())).err();
+    let refused = refused.expect("there is no program");
+    let source = refused.source().expect("it has a cause");
+    assert!(source.source().is_none());
+    (refused.to_string(), source.to_string())
+  };
+  let (told, cause) = refused("type Query { one: One }");
+  assert_eq!(told, "the text of the program is no schema");
+  assert!(cause.contains("One"), "{cause}");
+  assert_eq!(
+    refused("type Query { one: Int }"),
+    (
+      String::from("the answers of the program do not agree with its schema"),
+      String::from("nothing answers `Query`"),
+    )
+  );
+}
+
+/// A text nests as deep as whoever gives it allows, and 24 levels where nobody says more.
+#[test]
+fn a_program_of_a_deep_text_is_given_its_depth() {
+  let text = |lists: usize| {
+    let (open, close) = ("[".repeat(lists), "]".repeat(lists));
+    format!("scalar Any type Query {{ one(of: Any = {open}{close}): Int }}")
+  };
+  let refused = |text: &str, depth: Option<usize>| {
+    let none: [crate::ObjectAnswers<Clerk, Shared>; 0] = [];
+    let clerk = Clerk(Arc::default());
+    let program = match depth {
+      Some(depth) => super::Program::of_depth(text, depth, none, clerk),
+      None => super::Program::of(text, none, clerk),
+    };
+    // What nobody answers is found behind the text.
+    matches!(program.err(), Some(super::ProgramError::Schema(_)))
+  };
+  // The type's own brackets and the arguments' are two more.
+  assert!(!refused(&text(22), None));
+  assert!(refused(&text(23), None));
+  assert!(!refused(&text(23), Some(25)));
+  assert!(refused(&text(24), Some(25)));
+  assert!(super::schema(&text(22)).is_ok() && super::schema(&text(23)).is_err());
+}
+
 /// Each error of a schema's text says where it is, whether the text does not parse or states nothing
 /// that can be served.
 #[test]

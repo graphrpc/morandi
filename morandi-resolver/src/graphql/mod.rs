@@ -56,14 +56,15 @@
 //! assert_eq!(response.as_str(), r#"{"data":{"product":{"id":"tea"}}}"#);
 //! ```
 
-use core::{fmt, num::NonZeroU32, ops::Range};
+use core::{error::Error, fmt, num::NonZeroU32, ops::Range};
 use std::{sync::Arc, vec::Vec};
 
 use morandi_compiler::schema::RootOperation;
+use morandi_parser::lexer::limits::SyntacticLimits;
 use morandi_proto::cost::PreparedCost;
 
 use crate::{
-  Answers, Fields, Held, Holds, Kind, Mismatches, Object, Resolver, Root, Shared,
+  Answers, Fields, Held, Holds, Kind, Mismatches, Object, ObjectAnswers, Resolver, Root, Shared,
   resolver::{Everything, Parts as Transport},
   table::{Call, Table as Rows, check::Served},
 };
@@ -186,7 +187,89 @@ struct Parts<R: Resolver, K: Kind> {
   everything: Arc<Everything>,
 }
 
+/// Why there is no program: its text is no schema, or its answers do not agree with that.
+///
+/// It prints which of the two, and its [`source`](Error::source) says what is wrong.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ProgramError {
+  /// The text is no schema.
+  Schema(SchemaError),
+  /// The answers are not those of the schema.
+  Answers(Mismatches),
+}
+
+impl From<SchemaError> for ProgramError {
+  fn from(error: SchemaError) -> Self {
+    Self::Schema(error)
+  }
+}
+
+impl From<Mismatches> for ProgramError {
+  fn from(error: Mismatches) -> Self {
+    Self::Answers(error)
+  }
+}
+
+impl fmt::Display for ProgramError {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_str(match self {
+      Self::Schema(_) => "the text of the program is no schema",
+      Self::Answers(_) => "the answers of the program do not agree with its schema",
+    })
+  }
+}
+
+impl Error for ProgramError {
+  fn source(&self) -> Option<&(dyn Error + 'static)> {
+    Some(match self {
+      Self::Schema(error) => error,
+      Self::Answers(error) => error,
+    })
+  }
+}
+
 impl<R: Resolver, K: Holds<R> + Holds<Root>> Program<R, K> {
+  /// The program in which `resolver` gives `answers` to the schema that `text` states: [`schema`],
+  /// [`Answers::check`] and [`new`](Self::new) in one.
+  ///
+  /// # Errors
+  ///
+  /// Theirs: `text` is no schema, or `answers` are not its.
+  pub fn of(
+    text: &str,
+    answers: impl IntoIterator<Item = ObjectAnswers<R, K>>,
+    resolver: R,
+  ) -> Result<Self, ProgramError> {
+    Self::of_schema(&schema(text)?, answers, resolver)
+  }
+
+  /// [`of`](Self::of) for a text whose brackets nest up to `max_nesting_depth` deep, where [`schema`]
+  /// takes 24 levels. It is for a text of one's own, as a build writes one of which a default nests
+  /// deeper: a parser may need stack for each level.
+  ///
+  /// # Errors
+  ///
+  /// As [`of`](Self::of) says.
+  pub fn of_depth(
+    text: &str,
+    max_nesting_depth: usize,
+    answers: impl IntoIterator<Item = ObjectAnswers<R, K>>,
+    resolver: R,
+  ) -> Result<Self, ProgramError> {
+    let limits = SyntacticLimits::with_max_nesting_depth(max_nesting_depth);
+    Self::of_schema(&document::parsed(text, limits)?, answers, resolver)
+  }
+
+  fn of_schema(
+    schema: &Arc<Schema>,
+    answers: impl IntoIterator<Item = ObjectAnswers<R, K>>,
+    resolver: R,
+  ) -> Result<Self, ProgramError> {
+    let answers: Answers<R, K> = answers.into_iter().collect();
+    Ok(Self::new(answers.check(schema)?, resolver))
+  }
+
   /// The program in which `resolver` answers what `table` asks.
   pub fn new(table: Table<R, K>, resolver: R) -> Self {
     let cost = PreparedCost::new(&table.schema, CostPolicy::new());

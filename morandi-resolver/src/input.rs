@@ -319,6 +319,23 @@ impl<K: Kind> Member<K> {
     }
   }
 
+  /// The same, where what is read is the scalar `name` of the schema, or a list of it, whatever name its
+  /// reader has for it. For a reader that has none of its own to say, as that of a file.
+  #[doc(hidden)]
+  #[must_use]
+  pub fn of_scalar(mut self, name: &'static str) -> Self {
+    let mut ty = &mut self.ty;
+    loop {
+      match ty {
+        Type::Nullable(of) | Type::List(of) => ty = of,
+        ty => {
+          *ty = Type::Named(name);
+          return self;
+        }
+      }
+    }
+  }
+
   /// The same, for the type that `field` answers.
   #[doc(hidden)]
   pub fn like<S, T: Input<K>>(name: &'static str, _: fn(&S) -> &T) -> Self {

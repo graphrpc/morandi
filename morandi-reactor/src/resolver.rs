@@ -1,7 +1,8 @@
 //! A server around a [`Program`]: resolvers with types, served over HTTP and WebSockets.
 //!
 //! A program answers the fields. What a server has to know beside that is a [`Site`], which the same
-//! type implements: who is asking, and nothing else that must be written.
+//! type implements: who is asking, and nothing else that must be written. Here the resolvers are put
+//! into a program by hand; `morandi-codegen` writes that from a schema, as this crate's README shows.
 //!
 #![cfg_attr(feature = "tokio", doc = "```no_run")]
 #![cfg_attr(not(feature = "tokio"), doc = "```ignore")]
@@ -11,9 +12,7 @@
 //!   shutdown,
 //! };
 //! use morandi_resolver::{
-//!   Answers, Failure, Resolver, arguments,
-//!   graphql::{Program, schema},
-//!   object, pin, root,
+//!   Failure, Resolver, arguments, graphql::Program, object, pin, root,
 //! };
 //!
 //! struct Greeter;
@@ -44,11 +43,12 @@
 //! #[tokio::main]
 //! async fn main() -> Result<(), Box<dyn std::error::Error>> {
 //!   let hello = root(|greeter: &Greeter, whom: &Whom, _| pin(greeter.hello(whom)));
-//!   let answers: Answers<Greeter> = [object("Query", [("hello", hello)])].into_iter().collect();
-//!   let table = answers.check(&schema("type Query { hello(name: String!): String! }")?)?;
+//!   let answers = [object("Query", [("hello", hello)])];
+//!   let schema = "type Query { hello(name: String!): String! }";
+//!   let program = Program::of(schema, answers, Greeter)?;
 //!
 //!   let (_trigger, stopped) = shutdown();
-//!   let server = resolver::server(Program::new(table, Greeter), Options::new())?;
+//!   let server = resolver::server(program, Options::new())?;
 //!   server.serve_tokio("127.0.0.1:8080", stopped).await?;
 //!   Ok(())
 //! }

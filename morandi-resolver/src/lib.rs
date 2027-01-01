@@ -39,6 +39,7 @@ mod schema;
 mod table;
 #[cfg(test)]
 mod testing;
+mod text;
 mod value;
 
 pub use failure::Failure;
@@ -56,6 +57,17 @@ pub use table::{
   Answer, Answers, ObjectAnswers, Root, blocking, blocking_source, lend, lend_option, level, now,
   object, read, root, source, try_lend, try_read,
 };
+pub use text::IntoText;
 pub use value::{List, Object, ObjectType, Output, Type, Value};
 #[doc(hidden)]
 pub use value::{OutputKind, Rows};
+/// Whether a client wrote a value, wrote `null`, or wrote nothing, for a member of an input object or an
+/// argument that may be left out.
+pub use vitrina::Presence;
+
+/// What a file that `morandi-codegen` writes reaches through this crate.
+#[doc(hidden)]
+pub mod __private {
+  pub use packvec_0_3 as packvec;
+  pub use vitrina;
+}

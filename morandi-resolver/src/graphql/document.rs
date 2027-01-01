@@ -14,7 +14,7 @@ use morandi_compiler::{
 use morandi_parser::{
   graphql::{Syntactic, ast::ExecutableDocument},
   layer::Report,
-  lexer::tokora::utils::IntoComponents as _,
+  lexer::{limits::SyntacticLimits, tokora::utils::IntoComponents as _},
 };
 use morandi_proto::{RequestErrors, json::Lines};
 
@@ -56,6 +56,10 @@ impl<R: Resolver, K: Kind> Document<R, K> {
   }
 
   /// One operation of it, which `context` asks. Nothing runs until it is awaited.
+  ///
+  /// No server is there to hand work to another thread. An answer that [blocks](crate::blocking), of a
+  /// query too, and a [source](crate::blocking_source) that does, hold the thread that polls the
+  /// operation for as long as they take. On a thread of a runtime that holds up all else that runs there.
   pub fn call(&self, context: R::Context) -> Operation<R, K>
   where
     K: Holds<R::Context>,
@@ -137,11 +141,16 @@ impl<R: Resolver, K: Kind> Program<R, K> {
 ///
 /// [`SchemaError`]: it does not parse, or it is no schema.
 pub fn schema(text: &str) -> Result<Arc<Schema>, SchemaError> {
+  parsed(text, SyntacticLimits::new())
+}
+
+/// [`schema`], with a text that nests as deep as `limits` say.
+pub(super) fn parsed(text: &str, limits: SyntacticLimits) -> Result<Arc<Schema>, SchemaError> {
   let mut errors = Found {
     lines: Lines::of(text),
     errors: String::new(),
   };
-  let Ok(parsed) = Syntactic::new().type_system_document(text, &mut errors) else {
+  let Ok(parsed) = Syntactic::with_limits(limits).type_system_document(text, &mut errors) else {
     return Err(SchemaError(errors.errors));
   };
   match Schema::build(parsed.document()) {
