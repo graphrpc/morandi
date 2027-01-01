@@ -741,7 +741,8 @@ impl Limits {
   /// fragments bring it; each type that a condition is held against; each object type that can stand
   /// at a place, and each pair of one and a field of an answer that it gets; each variable of a
   /// condition that is read or kept; and each two fields of one key that are held against each
-  /// other, with the values that they are given.
+  /// other, with the values that they are given. Where bare names in defaults make instantiations,
+  /// each such name is paid for too, and the objects of the program are found once more.
   ///
   /// The operation or the fragment in which the bound is passed is `resource-limit` once, at its
   /// name, and nothing more is said of what stands in its braces, nor of any document after it.

@@ -249,7 +249,7 @@ pub(crate) struct Types {
   /// The instantiations that bare paths make where they stand for an interface's value or a union's:
   /// written there, though no occurrence of the table is.
   pub(crate) path_types: Vec<PathType>,
-  /// Those paths.
+  /// Those paths, for the implementation check and for the plan: none before coercion lists them.
   pub(crate) path_uses: Vec<PathUse>,
   /// What instantiation built types with, for coercion to go on with: left by the one, and taken by
   /// the other.

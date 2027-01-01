@@ -294,9 +294,10 @@ impl<'a> Case<'a> {
   /// The object types known to be of it, in id order. At a place of an object they are that one, at
   /// a place of a union its members, and where an interface stands, at the place or among those
   /// members, the objects of the program that implement it. A generic one is among these once for
-  /// each instantiation that is written outside the documents, or that one of these leads to, but
-  /// for those without end that a definition that [grows](super::Def::grows) leads to. Any other
-  /// type is of the rest, as one is that a newer server adds.
+  /// each instantiation that is written outside the documents, as by the bare name in
+  /// `item: Node = Card`, or that one of these leads to, but for those without end that a definition
+  /// that [grows](super::Def::grows) leads to. Any other type is of the rest, as one is that a newer
+  /// server adds.
   #[inline]
   pub fn types(&self) -> &'a [TyId] {
     let model: &'a Model = self.model;

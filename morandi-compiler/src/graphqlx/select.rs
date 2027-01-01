@@ -535,6 +535,12 @@ impl<'s, 'd, 'x, 'p> Select<'s, 'd, 'x, 'p> {
       called,
       lacking,
     } = kept;
+    // A bare name can make an object of the program, and coercion read those since.
+    let objects = if types.path_uses.is_empty() {
+      objects
+    } else {
+      Objects::default()
+    };
     Self {
       declarations,
       scopes,

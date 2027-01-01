@@ -168,8 +168,8 @@ impl Implementing<'_> {
         Written::Param(_) | Written::List(_) | Written::Unresolved => {}
       }
     }
-    for index in 0..self.path_uses.len() {
-      let Some(&PathUse { at, ty, names }) = self.path_uses.get(index) else {
+    for index in 0..self.types.path_uses.len() {
+      let Some(&PathUse { at, ty, names }) = self.types.path_uses.get(index) else {
         break;
       };
       match names {

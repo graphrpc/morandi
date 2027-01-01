@@ -10,8 +10,10 @@
 //! that one of these leads to: with `type Shelf<T> { page: Page<T> }`, whoever writes
 //! `Shelf<Product>` has a `Page<Product>` too. Anywhere, since a schema can be made from it that
 //! has such a type though no field leads there, by
-//! [`Lowering::with_type`](crate::graphqlx::Lowering::with_type). What a document alone writes is
-//! of no answer.
+//! [`Lowering::with_type`](crate::graphqlx::Lowering::with_type). A bare name in a default writes
+//! one as well: with `type Card<T = i32>`, the `Card` of `item: Node = Card` is a `Card<i32>`.
+//! Coercion finds those as it judges the default, so only the plan knows of them. What a document
+//! alone writes is of no answer.
 //!
 //! **Another program may have one that this one has not,** with the same fragments in it, and a
 //! type that grows has more of them than can be counted. So two interfaces share an object too
@@ -49,6 +51,7 @@ use std::{
 use crate::graphqlx::{
   id::{DefId, MemberId, TyId, TypeExprId, dense},
   model::{DefKind, Shape, Steps, TypeBound},
+  positions::PathUse,
   rules::{Accepted, Meanings, accepted},
   types::{
     Stop,
@@ -764,10 +767,10 @@ impl Select<'_, '_, '_, '_> {
   }
 
   /// Every closed instantiation of a generic definition, written nullable, that is written outside
-  /// the documents, or that one of these leads to: by an argument, those that defaults fill among
-  /// them, or by what its definition writes, under its arguments. Of a definition that grows one
-  /// that nobody writes leads on as well, but of those that are come to behind it none does, or
-  /// there would be no end of them.
+  /// the documents, by a bare name too, or that one of these leads to: by an argument, those that
+  /// defaults fill among them, or by what its definition writes, under its arguments. Of a
+  /// definition that grows one that nobody writes leads on as well, but of those that are come to
+  /// behind it none does, or there would be no end of them.
   fn instantiations(&mut self) -> Result<Vec<(DefId, TyId)>, Stop> {
     let documents = self.builder.executable_extents();
     let mut way = Way::default();
@@ -780,6 +783,13 @@ impl Select<'_, '_, '_, '_> {
         && self.builder.ty_closed(ty)
         && !documents.hold(written.location)
       {
+        self.come_to(ty, &mut way)?;
+      }
+    }
+    // No value in a document leans on a type's defaults, so none of these names stands in one.
+    for index in 0..self.types.path_uses.len() {
+      self.budget.pay()?;
+      if let Some(&PathUse { ty, .. }) = self.types.path_uses.get(index) {
         self.come_to(ty, &mut way)?;
       }
     }

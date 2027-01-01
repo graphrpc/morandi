@@ -704,6 +704,36 @@ fn the_object_types_that_a_program_leads_to() {
        extend type Query { shelf: Shelf<i32> }",
     ),
     (
+      "a bare name",
+      "type Pages<T = i32> = Page<T> extend type Query { best: Node = Pages }",
+    ),
+    (
+      "a bare name where a union stands",
+      "type Pages<T = i32> = Page<T> union Best = Stock | Node \
+       extend type Query { best: Best = Pages }",
+    ),
+    (
+      "a bare name in a value",
+      "type Pages<T = i32> = Page<T> type Shelf { best: Node } \
+       extend type Query { shelf: Shelf = Shelf { best: Pages } }",
+    ),
+    (
+      "a bare name in the default of a type that nobody writes out",
+      "type Pages<T = i32> = Page<T> type Shelf<T> { best: Listing<T> = Pages } \
+       type Room<T> { shelf: Shelf<T> } extend type Query { room: Room<i32> }",
+    ),
+    (
+      "a field of what a bare name makes",
+      "type Shelf<T = i32> implements Node { id: id! = \"1\" page: Page<T> } \
+       extend type Query { best: Node = Shelf }",
+    ),
+    (
+      "a bare name of a type that has no end",
+      "type Nest<T = string, U = i32> implements Node { \
+         id: id! = \"1\" page: Page<T> deeper: Nest<U, [T]> \
+       } extend type Query { best: Node = Nest }",
+    ),
+    (
       "a type that has no end",
       "type Nest<T> { page: Page<T> deeper: Nest<[T]> } extend type Query { nest: Nest<i32> }",
     ),
@@ -716,7 +746,7 @@ fn the_object_types_that_a_program_leads_to() {
   let document = |types: &str| {
     format!(
       "interface Listing<T> {{ first: T }} \
-       type Page<T> implements Listing<T> & Node {{ id: id! first: T }} \
+       type Page<T> implements Listing<T> & Node {{ id: id! = \"1\" first: T }} \
        extend type Query {{ listing: Listing<i32> }} \
        query Q {{ listing {{ first ... on Node {{ id }} }} }} {types}"
     )
@@ -738,6 +768,49 @@ fn the_object_types_that_a_program_leads_to() {
       "{way}"
     );
   }
+}
+
+/// A bare name in a default is the object that its definition's own defaults make of it: an
+/// instantiation that the program has, though nobody writes it out but a document.
+#[test]
+fn an_object_that_a_bare_name_makes() {
+  let analysis = shop(
+    "interface Titled { title: string } \
+     type Card<T = i32> implements Titled { title: string value: T } \
+     extend type Query { titled: Titled = Card } \
+     query Q { titled { title ... on Card<i32> { value } } }",
+  );
+  assert!(analysis.is_ok(), "{:#?}", analysis.diagnostics());
+  assert_eq!(
+    plan(&analysis),
+    "\
+[Query]
+  titled -> Titled
+    [Titled (rest: )]
+      title -> string
+    [on Card<i32> (Card<i32>, as Card<i32>)]
+      title -> string
+      value -> i32
+"
+  );
+}
+
+/// Each bare name that makes an instantiation is paid for before it is looked at.
+#[test]
+fn each_bare_name_is_paid_for() {
+  let needed = |default: &str| -> u32 {
+    let many: String = (0..1_000)
+      .map(|at| format!(" f{at}: Node{default}"))
+      .collect();
+    let document = format!(
+      "type Card<T = i32> implements Node {{ id: id! = \"1\" value: T }} \
+       type Shelf {{ best: Node = Card{many} }} query Q {{ node {{ id }} }}"
+    );
+    let analysis = shop(&document);
+    assert!(analysis.is_ok(), "{:#?}", analysis.diagnostics());
+    steps(|limits: &Limits| within(&document, limits))
+  };
+  assert_eq!(needed(" = Card") - needed(""), 1_000);
 }
 
 /// A fragment may stand where this program has no object that it is for, since another program with
