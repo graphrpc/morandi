@@ -137,6 +137,9 @@ morandi::validation::required-arguments denied
 morandi::validation::fragment-name-uniqueness denied
 morandi::validation::fragment-spread-type-existence denied
 morandi::validation::fragments-on-composite-types denied
+morandi::validation::fragment-spread-target-defined denied
+morandi::validation::fragment-spreads-must-not-form-cycles denied
+morandi::validation::fragment-spread-is-possible denied
 morandi::validation::values-of-correct-type denied
 morandi::validation::input-object-field-names denied
 morandi::validation::input-object-field-uniqueness denied

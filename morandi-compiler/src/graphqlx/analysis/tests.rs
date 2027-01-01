@@ -421,7 +421,7 @@ fn nested(model: &Model, selections: Selections<'_>) -> String {
   for selection in selections {
     let name = match selection.kind() {
       SelectionKind::Field(field) => model.name(field.name()),
-      SelectionKind::Spread => "...F",
+      SelectionKind::Spread(_) => "...F",
       SelectionKind::Inline(_) => "...",
     };
     let below = nested(model, selection.selections());

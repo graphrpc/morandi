@@ -171,7 +171,8 @@ pub fn judged_extensions(model: &Model, sources: &SourceMap) -> Vec<JudgedExtens
 ///
 /// `module` is spelled as `Model::module_by_path` takes it, `^::package` then the names of the
 /// modules down from its root. `path` is spelled as written, `~::`, `^::` and `..::` included; `@`
-/// before it asks for a directive, `mod ` before it for a module, and anything else for a type.
+/// before it asks for a directive, `mod ` for a module, `...` for a fragment, and anything else for
+/// a type.
 ///
 /// The answer is a definition's canonical name, `^::core::NonZero<^::core::u32>` for a `NonZero`
 /// alias, `mod ` and the module's path for a module, `param ` and its name for a generic

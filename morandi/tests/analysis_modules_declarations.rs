@@ -422,12 +422,19 @@ fn a_lookup_finds_what_a_path_of_the_name_means() {
           };
           model.lookup(namespace, spelled)
         };
-        for (namespace, sign) in [(Namespace::Type, ""), (Namespace::Directive, "@")] {
+        for (namespace, sign) in [
+          (Namespace::Type, ""),
+          (Namespace::Type, "..."),
+          (Namespace::Directive, "@"),
+        ] {
           let path = format!("{sign}~{within}::{name}");
           let meant = resolve(&root, &[], "^::app", &[], &path);
-          // A path of a constant or of a fragment names it, and is refused where a type is wanted.
-          let named = found(namespace).filter(|&def: &DefId| {
-            !matches!(model.def(def).kind(), DefKind::Constant | DefKind::Fragment)
+          // Where a type is wanted a path that names a constant or a fragment is refused, and
+          // behind the `...` of a spread one that names no fragment.
+          let named = found(namespace).filter(|&def: &DefId| match model.def(def).kind() {
+            DefKind::Constant => false,
+            DefKind::Fragment => sign == "...",
+            _ => sign != "...",
           });
           let named = named.map(|def: DefId| model.canonical_name(def).to_string());
           assert_eq!(named, meant, "`{path}`: {text}");

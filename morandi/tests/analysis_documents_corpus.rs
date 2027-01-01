@@ -56,6 +56,18 @@ const HELD: &[(Rule, Code)] = &[
     Rule::FragmentsOnCompositeTypes,
     validation::FRAGMENTS_ON_COMPOSITE_TYPES,
   ),
+  (
+    Rule::FragmentSpreadTargetDefined,
+    validation::FRAGMENT_SPREAD_TARGET_DEFINED,
+  ),
+  (
+    Rule::FragmentSpreadsMustNotFormCycles,
+    validation::FRAGMENT_SPREADS_MUST_NOT_FORM_CYCLES,
+  ),
+  (
+    Rule::FragmentSpreadIsPossible,
+    validation::FRAGMENT_SPREAD_IS_POSSIBLE,
+  ),
   (Rule::VariableUniqueness, validation::VARIABLE_UNIQUENESS),
   (
     Rule::VariablesAreInputTypes,
@@ -86,9 +98,6 @@ const FALLS_AWAY: &[(Rule, &str)] = &[
 const TO_COME: &[Rule] = &[
   Rule::SingleRootField,
   Rule::FieldSelectionMerging,
-  Rule::FragmentSpreadTargetDefined,
-  Rule::FragmentSpreadsMustNotFormCycles,
-  Rule::FragmentSpreadIsPossible,
   Rule::ValuesOfCorrectType,
   Rule::InputObjectFieldNames,
   Rule::InputObjectFieldUniqueness,
