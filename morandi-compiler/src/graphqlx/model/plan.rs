@@ -321,17 +321,21 @@ impl<'a> Case<'a> {
   /// The sites that ask one field twice, with arguments that are not the same: for each such field
   /// its first site with each later one that asks it otherwise. A protocol in which a request has
   /// one set of arguments for a field cannot ask them at once.
+  ///
+  /// Two sites ask one field where it has one name, whichever types it is chosen from: each value of
+  /// the case is one object, and that has one field of a name.
   pub fn twice(&self) -> impl Iterator<Item = (SiteId, SiteId)> + use<'a> {
     let model: &'a Model = self.model;
-    let mut first: BTreeMap<MemberId, SiteId> = BTreeMap::new();
+    let mut first: BTreeMap<Sym, SiteId> = BTreeMap::new();
     let mut twice = Vec::new();
     for site in self.sites() {
       let Some(field) = model.site(site).field() else {
         continue;
       };
-      match first.get(&field) {
+      let name = model.member(field).sym();
+      match first.get(&name) {
         None => {
-          first.insert(field, site);
+          first.insert(name, site);
         }
         Some(&before) => {
           let (one, other) = (model.site(before), model.site(site));

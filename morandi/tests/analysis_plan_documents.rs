@@ -1186,6 +1186,57 @@ fn a_field_that_is_asked_twice() {
   }
 }
 
+/// A document, and for each case of `t`, the rest first, the keys of each two sites that ask one
+/// field twice.
+type Twice<'a> = (&'a str, &'a [&'a [(&'a str, &'a str)]]);
+
+/// It is one field whichever interfaces it is chosen from, and also beside the object: each value of
+/// a case is one object, and that has one field of a name.
+#[test]
+fn a_field_of_two_interfaces_is_one_field() {
+  let schema = "interface I { f(n: i32): i32 g(n: i32): i32 } interface J { f(n: i32): i32 } \
+                type T implements I & J { f(n: i32): i32 g(n: i32): i32 } \
+                type S implements I { f(n: i32): i32 g(n: i32): i32 } type Query { t: I } ";
+  let rows: &[Twice<'_>] = &[
+    (
+      "query Q { t { a: f(n: 1) ... on J { b: f(n: 2) } } }",
+      &[&[], &[("a", "b")]],
+    ),
+    (
+      "query Q { t { a: f(n: 1) ... on J { b: f(n: 1) c: f } g(n: 2) } }",
+      &[&[], &[("a", "c")]],
+    ),
+    (
+      "query Q { t { ... on J { b: f(n: 2) } ... on T { c: f(n: 2) a: f(n: 1) } } }",
+      &[&[], &[("b", "a")]],
+    ),
+  ];
+  for (document, expected) in rows {
+    let text = format!("{schema}{document}");
+    let root: Package<&str> = Package::new("app", Layout::Flat, Tier::Std)
+      .with_files([SourceFile::new("app.graphqlx", text.as_str())]);
+    let analysis = analyze(&root, &[], &Limits::new(), &Options::new());
+    assert!(analysis.is_ok(), "{:#?}", analysis.diagnostics());
+    let model = analysis.model();
+    let q = named(model, Namespace::Operation, "query ^::app::Q");
+    let root = model.place(q.place().expect("a plan"));
+    let whole = model.case(root.cases().into_iter().next().expect("a case"));
+    let t = model.site(whole.sites().into_iter().next().expect("a site"));
+    let below = model.place(*t.below().unwrap_place_ref());
+    let found: Vec<Vec<(&str, &str)>> = below
+      .cases()
+      .into_iter()
+      .map(|case| {
+        let twice = model.case(case).twice();
+        twice
+          .map(|(one, other)| (model.site(one).key(), model.site(other).key()))
+          .collect()
+      })
+      .collect();
+    assert_eq!(found, *expected, "{document}");
+  }
+}
+
 /// A document; what is said of it, by its code and where; and what in it has a plan all the same.
 type Unplanned = (
   &'static str,
