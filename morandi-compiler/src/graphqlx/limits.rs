@@ -737,7 +737,8 @@ impl Limits {
   /// answered, the members and the types that such unions hold are gone through together, each a
   /// single time, for an error that tells of it already.
   ///
-  /// What is left of them pays for the plan, in the same way: each selection, however often
+  /// What is left of them pays for the plan, in the same way: each directive of a selection, and
+  /// each argument of a `@skip` or an `@include` until its `if`; each selection, however often
   /// fragments bring it; each type that a condition is held against; each object type that can stand
   /// at a place, and each pair of one and a field of an answer that it gets; each variable of a
   /// condition that is read or kept; and each two fields of one key that are held against each

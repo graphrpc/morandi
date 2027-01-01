@@ -1014,7 +1014,7 @@ fn an_unused_variable_is_told_where_a_later_operation_runs_out() {
     reported(&analyze(&root, &[], &limits, &Options::new()), text)
   };
   assert_eq!(found(2), [(UNUSED, "$x"), (LIMIT, "B")]);
-  assert_eq!(found(3), [(LIMIT, "A"), (UNUSED, "$x")]);
+  assert_eq!(found(5), [(LIMIT, "A"), (UNUSED, "$x")]);
   assert_eq!(found(64), [(UNUSED, "$x")]);
 }
 

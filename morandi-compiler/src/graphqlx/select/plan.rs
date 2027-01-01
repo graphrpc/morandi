@@ -57,13 +57,13 @@
 //! # What it costs
 //!
 //! What the phase before it left of `Limits::max_selection_steps` pays, and before each step as
-//! there: for each of the braces that stand together in a place, for each selection that is come to,
-//! however often fragments bring it, for each type that a condition is held against, for each object
-//! type looked at, for each pair of a site and an object type of its case, for each variable of a
-//! way that is read or kept, for each two fields of one key that are held against each other, and
-//! for each list and each map of their types and each value of their arguments on the way. Past it
-//! the definition is `resource-limit`, at its name, and nothing is planned: a plan is whole, or
-//! there is none.
+//! there: for each directive of a selection, for each of the braces that stand together in a place,
+//! for each selection that is come to, however often fragments bring it, for each type that a
+//! condition is held against, for each object type looked at, for each pair of a site and an object
+//! type of its case, for each variable of a way that is read or kept, for each two fields of one key
+//! that are held against each other, and for each list and each map of their types and each value of
+//! their arguments on the way. Past it the definition is `resource-limit`, at its name, and nothing
+//! is planned: a plan is whole, or there is none.
 
 use std::{
   collections::{BTreeMap, BTreeSet},
@@ -575,7 +575,8 @@ impl Planner<'_, '_, '_, '_, '_> {
           let Some(application) = application else {
             continue;
           };
-          let Some(asked) = self.condition(application) else {
+          let asked = self.condition(application);
+          let Some(asked) = asked.map_err(|stop: Stop| (executable.def, stop))? else {
             continue;
           };
           first = first.or(Some(application));
@@ -603,34 +604,39 @@ impl Planner<'_, '_, '_, '_, '_> {
 
   /// What `application` asks for its selection to be there, when it is a `@skip` or an `@include`, by
   /// its argument `if`: a program can declare the directive with others, in any order. Nothing, where
-  /// that was refused.
-  fn condition(&mut self, application: ApplicationId) -> Option<Condition> {
+  /// that was refused. The application is paid for, and each argument until that one.
+  fn condition(&mut self, application: ApplicationId) -> Result<Option<Condition>, Stop> {
     self.select.types.tick();
+    self.select.budget.pay()?;
     let model = self.select.builder.so_far();
     let applied = model.application(application);
     let Resolution::Resolved(directive) = applied.directive() else {
-      return None;
+      return Ok(None);
     };
     let wanted = if self.include == Some(directive) {
       true
     } else if self.skip == Some(directive) {
       false
     } else {
-      return None;
+      return Ok(None);
     };
-    let given = applied.arguments().iter().find(|given| {
-      let builder = &*self.select.builder;
-      let name = builder.member_name(given.argument());
-      name.is_some_and(|name: Sym| builder.spelling(name) == b"if")
-    });
-    Some(match given.map(|given| model.value(given.value()).kind()) {
+    let mut given = None;
+    for argument in self.select.budget.each(applied.arguments()) {
+      let argument = argument?;
+      let name = self.select.builder.member_name(argument.argument());
+      if name.is_some_and(|name: Sym| self.select.builder.spelling(name) == b"if") {
+        given = Some(model.value(argument.value()).kind());
+        break;
+      }
+    }
+    Ok(Some(match given {
       Some(ValueKind::Bool(value)) if value != wanted => Condition::Never,
       Some(ValueKind::Variable(variable)) => Condition::If(Asks {
         name: variable.name(),
         value: wanted,
       }),
       _ => Condition::Always,
-    })
+    }))
   }
 
   /// The conditions on the selection `id` beside those of `all`: `None` where it is never there.

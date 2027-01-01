@@ -2854,6 +2854,30 @@ fn the_conditions_of_a_way_are_paid_for() {
   assert!(many > 5 * few, "{few} and {many}");
 }
 
+/// Each directive of a selection is paid for before it is looked at, and each argument of one that
+/// says whether the selection is there: also where another of them leaves it out whatever they ask,
+/// and in a fragment that nobody spreads.
+#[test]
+fn each_directive_that_is_read_is_paid_for() {
+  let needed = |directive: &str, count: usize| -> u32 {
+    let many: String = (0..count)
+      .map(|at| directive.replace('#', &at.to_string()))
+      .collect();
+    let document = format!(
+      "directive @tag repeatable on FIELD \
+       directive @include(why: string = \"\", if: bool!) repeatable on FIELD \
+       fragment F on Query {{ node @skip(if: true){many} {{ id }} }}"
+    );
+    let analysis = shop(&document);
+    assert!(analysis.is_ok(), "{:#?}", analysis.diagnostics());
+    steps(|limits: &Limits| within(&document, limits))
+  };
+  for (directive, each) in [(" @tag", 1), (" @include(if: $v#)", 3)] {
+    let (few, many) = (needed(directive, 1), needed(directive, 1_001));
+    assert_eq!(many - few, each * 1_000, "{directive}: {few} and {many}");
+  }
+}
+
 /// Fragments that spread fragments multiply: the steps of planning are bounded, and the definition
 /// that passes the bound is said.
 #[test]
