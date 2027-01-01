@@ -1,11 +1,13 @@
 //! The forms that the JSON of a lowered GraphQLx schema has for what GraphQL has no word for.
 //!
-//! GraphQL has neither an integer that a double does not hold nor a map. Where a server lowers a
-//! GraphQLx schema to GraphQL, such an integer is a string, and a map is a list of its entries:
+//! GraphQL has neither an integer that a double does not hold, nor a byte string, nor a map. Where a
+//! server lowers a GraphQLx schema to GraphQL, such an integer is a string, a byte string is standard
+//! padded Base64, and a map is a list of its entries:
 //!
 //! | In the schema | In Rust | In JSON |
 //! |---|---|---|
 //! | `u64` | `u64` | `"18446744073709551615"` |
+//! | `bytes` | `Bytes` / `Vec<u8>` | `"/w=="` |
 //! | `HashMap<string, i64!>` | `HashMap<Utf8Bytes, i64>` | `[{"key":"a","value":"1"}]` |
 //! | `[u64!]` | `Vec<u64>` | `["1","2"]` |
 //!
@@ -38,7 +40,7 @@
 
 use core::{fmt, marker::PhantomData, str::FromStr};
 #[cfg(any(feature = "std", feature = "alloc"))]
-use std::{boxed::Box, vec::Vec};
+use std::{boxed::Box, string::String, vec::Vec};
 
 use serde::{
   Deserialize, Deserializer, Serialize, Serializer,
@@ -50,7 +52,7 @@ use vitrina::{Mapping, Presence, Set};
 /// Writes a `T` in the form that this type stands for.
 #[diagnostic::on_unimplemented(
   message = "`{Self}` is no form of a `{T}`",
-  note = "the form of a field has the shape of its type: `Option<..>` for an `Option`, `Vec<..>` for a `Vec`, `Members<..>` for a set, `Entries<.., ..>` for a map, `Text` for an integer of 64 bits or more, and `Same` for what serde writes itself"
+  note = "the form of a field has the shape of its type: `Option<..>` for an `Option`, `Vec<..>` for a `Vec`, `Members<..>` for a set, `Entries<.., ..>` for a map, `Text` for an integer of 64 bits or more, `Base64` for a byte string, and `Same` for what serde writes itself"
 )]
 pub trait WriteAs<T: ?Sized> {
   /// Writes `value`.
@@ -60,7 +62,7 @@ pub trait WriteAs<T: ?Sized> {
 /// Reads a `T` in the form that this type stands for.
 #[diagnostic::on_unimplemented(
   message = "`{Self}` is no form of a `{T}`",
-  note = "the form of a field has the shape of its type: `Option<..>` for an `Option`, `Vec<..>` for a `Vec`, `Members<..>` for a set, `Entries<.., ..>` for a map, `Text` for an integer of 64 bits or more, and `Same` for what serde reads itself"
+  note = "the form of a field has the shape of its type: `Option<..>` for an `Option`, `Vec<..>` for a `Vec`, `Members<..>` for a set, `Entries<.., ..>` for a map, `Text` for an integer of 64 bits or more, `Base64` for a byte string, and `Same` for what serde reads itself"
 )]
 pub trait ReadAs<'de, T>: Sized {
   /// Reads a value.
@@ -201,6 +203,155 @@ impl<'de, T: WideInteger> ReadAs<'de, T> for Text {
     }
 
     deserializer.deserialize_str(Integer(PhantomData))
+  }
+}
+
+/// A byte string in standard Base64 with `=` padding (RFC 4648 section 4).
+///
+/// Reading refuses anything outside exact standard padded Base64: URL-safe characters, whitespace,
+/// missing or misplaced `=` padding, and non-zero unused trailing bits in the final group.
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+#[derive(Clone, Copy, Debug)]
+pub enum Base64 {}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+const BASE64_ALPHABET: &[u8; 64] =
+  b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+fn encode_base64(bytes: &[u8]) -> Option<String> {
+  if bytes.is_empty() {
+    return Some(String::new());
+  }
+  let out_len = bytes.len().div_ceil(3).checked_mul(4)?;
+  let mut out = Vec::with_capacity(out_len);
+  for chunk in bytes.chunks(3) {
+    match chunk {
+      [b0, b1, b2] => {
+        out.push(BASE64_ALPHABET[usize::from(b0 >> 2)]);
+        out.push(BASE64_ALPHABET[usize::from(((b0 & 0x03) << 4) | (b1 >> 4))]);
+        out.push(BASE64_ALPHABET[usize::from(((b1 & 0x0f) << 2) | (b2 >> 6))]);
+        out.push(BASE64_ALPHABET[usize::from(b2 & 0x3f)]);
+      }
+      [b0, b1] => {
+        out.push(BASE64_ALPHABET[usize::from(b0 >> 2)]);
+        out.push(BASE64_ALPHABET[usize::from(((b0 & 0x03) << 4) | (b1 >> 4))]);
+        out.push(BASE64_ALPHABET[usize::from((b1 & 0x0f) << 2)]);
+        out.push(b'=');
+      }
+      [b0] => {
+        out.push(BASE64_ALPHABET[usize::from(b0 >> 2)]);
+        out.push(BASE64_ALPHABET[usize::from((b0 & 0x03) << 4)]);
+        out.push(b'=');
+        out.push(b'=');
+      }
+      _ => unreachable!("chunks(3) yields 1..=3 bytes"),
+    }
+  }
+  String::from_utf8(out).ok()
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+const fn decode_sextet(byte: u8) -> Option<u8> {
+  match byte {
+    b'A'..=b'Z' => Some(byte - b'A'),
+    b'a'..=b'z' => Some(byte - b'a' + 26),
+    b'0'..=b'9' => Some(byte - b'0' + 52),
+    b'+' => Some(62),
+    b'/' => Some(63),
+    _ => None,
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+fn decode_base64(text: &str) -> Option<Vec<u8>> {
+  let bytes = text.as_bytes();
+  if bytes.is_empty() {
+    return Some(Vec::new());
+  }
+  if !bytes.len().is_multiple_of(4) {
+    return None;
+  }
+  let (init, last) = bytes.split_at(bytes.len() - 4);
+  let [l0, l1, l2, l3] = *last else {
+    return None;
+  };
+  let pad = match (l2, l3) {
+    (b'=', b'=') => 2,
+    (_, b'=') => 1,
+    _ => 0,
+  };
+  let mut out = Vec::with_capacity((bytes.len() / 4) * 3 - pad);
+  for &[c0, c1, c2, c3] in init.as_chunks::<4>().0 {
+    let s0 = decode_sextet(c0)?;
+    let s1 = decode_sextet(c1)?;
+    let s2 = decode_sextet(c2)?;
+    let s3 = decode_sextet(c3)?;
+    out.push((s0 << 2) | (s1 >> 4));
+    out.push((s1 << 4) | (s2 >> 2));
+    out.push((s2 << 6) | s3);
+  }
+  let s0 = decode_sextet(l0)?;
+  let s1 = decode_sextet(l1)?;
+  match (l2, l3) {
+    (b'=', b'=') => {
+      if s1 & 0x0f != 0 {
+        return None;
+      }
+      out.push((s0 << 2) | (s1 >> 4));
+    }
+    (c, b'=') => {
+      let s2 = decode_sextet(c)?;
+      if s2 & 0x03 != 0 {
+        return None;
+      }
+      out.push((s0 << 2) | (s1 >> 4));
+      out.push((s1 << 4) | (s2 >> 2));
+    }
+    (b'=', _) => return None,
+    (c, d) => {
+      let s2 = decode_sextet(c)?;
+      let s3 = decode_sextet(d)?;
+      out.push((s0 << 2) | (s1 >> 4));
+      out.push((s1 << 4) | (s2 >> 2));
+      out.push((s2 << 6) | s3);
+    }
+  }
+  Some(out)
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+impl<T: AsRef<[u8]> + ?Sized> WriteAs<T> for Base64 {
+  fn write<S: Serializer>(value: &T, serializer: S) -> Result<S::Ok, S::Error> {
+    let encoded = encode_base64(value.as_ref())
+      .ok_or_else(|| serde::ser::Error::custom("byte string too large to encode as Base64"))?;
+    serializer.serialize_str(&encoded)
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+impl<'de, T: From<Vec<u8>>> ReadAs<'de, T> for Base64 {
+  fn read<D: Deserializer<'de>>(deserializer: D) -> Result<T, D::Error> {
+    struct Octets<T>(PhantomData<T>);
+
+    impl<T: From<Vec<u8>>> Visitor<'_> for Octets<T> {
+      type Value = T;
+
+      fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a Base64 string")
+      }
+
+      fn visit_str<E: de::Error>(self, text: &str) -> Result<T, E> {
+        decode_base64(text)
+          .map(T::from)
+          .ok_or_else(|| E::invalid_value(de::Unexpected::Str(text), &self))
+      }
+    }
+
+    deserializer.deserialize_str(Octets(PhantomData))
   }
 }
 
