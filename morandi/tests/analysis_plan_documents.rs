@@ -10,7 +10,7 @@ use morandi::{
     Analysis, Def, Diagnostic, DiagnosticKind, Layout, Limits, Lowering, Model, Namespace, Options,
     Package, PlaceId, Side, SourceFile, SourceId, Tier, TyId, TyKind, ValueKind, analyze,
     plan::{Below, Bound, Place, Site, When},
-    schema, validation,
+    schema, test_support, validation,
   },
   diagnostic::{Diagnose, DiagnoseExt, Location},
 };
@@ -2532,6 +2532,68 @@ fn what_is_said() {
     };
     assert_eq!(report.to_string(), message);
     assert_eq!(report.help(), Some(help), "{document}");
+  }
+}
+
+/// The interfaces of an object are told once, in however many spellings the object is written.
+#[test]
+fn an_object_in_many_spellings_has_its_interfaces_once() {
+  const PARAMETERS: usize = 6;
+  const INTERFACES: usize = 100;
+  // What a query adds to the turns that its schema takes alone.
+  let turns = |spellings: usize| {
+    let mut text = String::from("type X<");
+    for at in 0..PARAMETERS {
+      text.push_str(&format!("T{at} "));
+    }
+    text.push_str("> implements I0");
+    for at in 1..INTERFACES {
+      text.push_str(&format!(" & I{at}"));
+    }
+    text.push_str(" { id: i32");
+    for at in 0..PARAMETERS {
+      text.push_str(&format!(" f{at}: T{at}!"));
+    }
+    text.push_str(" }");
+    for at in 0..INTERFACES {
+      text.push_str(&format!(" interface I{at} {{ id: i32 }}"));
+    }
+    text.push_str(" type Query { i: I0");
+    // A `!` or none for each argument, which says nothing of any.
+    for at in 0..spellings {
+      let arguments: Vec<&str> = (0..PARAMETERS)
+        .map(|bit| if at >> bit & 1 == 0 { "i32" } else { "i32!" })
+        .collect();
+      text.push_str(&format!(" x{at}: X<{}>", arguments.join(" ")));
+    }
+    text.push_str(" }");
+    let of = |text: &str| {
+      let root: Package<&str> = Package::new("app", Layout::Flat, Tier::Std)
+        .with_files([SourceFile::new("app.graphqlx", text)]);
+      let analysis = analyze(&root, &[], &Limits::new(), &Options::new());
+      assert!(analysis.is_ok(), "{:#?}", analysis.diagnostics());
+      analysis
+    };
+    let alone = test_support::work(&of(&text));
+    text.push_str(" query Q { i { id } }");
+    let analysis = of(&text);
+    let model = analysis.model();
+    let q = named(model, Namespace::Operation, "query ^::app::Q");
+    let whole = q
+      .place()
+      .and_then(|root| model.place(root).cases().into_iter().next());
+    let sites = model.case(whole.expect("a plan")).sites();
+    let i = model.site(sites.into_iter().next().expect("a site"));
+    let below = model.place(*i.below().unwrap_place_ref()).cases();
+    let types = model
+      .case(below.into_iter().next().expect("a case"))
+      .types();
+    assert_eq!(types.len(), 1, "{types:?}");
+    test_support::work(&analysis) - alone
+  };
+  for spellings in [1, 64] {
+    let turns = turns(spellings);
+    assert!((100..120).contains(&turns), "{spellings}: {turns}");
   }
 }
 

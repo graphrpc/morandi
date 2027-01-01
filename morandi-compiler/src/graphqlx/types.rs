@@ -418,9 +418,9 @@ impl Types {
     }
   }
 
-  /// Counts one turn of a loop that reads values under a type: what a test holds to a multiple of
-  /// what a program writes, since a budget says what was paid for and not what was done. Nothing in
-  /// a build that ships.
+  /// Counts one turn of a loop that no budget pays for, or that reads values under a type: what a
+  /// test holds to a multiple of what a program writes, since a budget says what was paid for and not
+  /// what was done. Nothing in a build that ships.
   #[inline]
   pub(crate) fn tick(&mut self) {
     #[cfg(feature = "test-support")]

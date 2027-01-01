@@ -718,20 +718,25 @@ impl Select<'_, '_, '_, '_> {
       objects.extend(self.instantiations_of(DefKind::Object)?);
     }
     let mut pairs: Vec<(TyId, TyId)> = Vec::new();
+    // One object can be spelled in many ways, and its interfaces are copied for one of them.
+    let mut told: BTreeSet<TyId> = BTreeSet::new();
     for (def, object) in objects {
       let object = self.one(object)?;
+      if !told.insert(object) {
+        continue;
+      }
       self.learn_implemented(object, def)?;
       if let Some(written) = self.objects.implemented.get(&object) {
         if !written.whole {
           loose.push(Loose::Ty(object));
         }
-        let interfaces = written.interfaces.iter();
-        pairs.extend(interfaces.map(|&interface: &TyId| (interface, object)));
+        for &interface in &written.interfaces {
+          self.types.tick();
+          pairs.push((interface, object));
+        }
       }
     }
     pairs.sort_unstable();
-    // One object may be spelled in two ways.
-    pairs.dedup();
     for (interface, object) in pairs {
       self.objects.of.entry(interface).or_default().push(object);
     }
