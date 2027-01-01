@@ -20,7 +20,7 @@ use tokora::{
 
 use super::{
   GraphqlxContext, GraphqlxInput,
-  directive::eat_schema_directives,
+  directive::{eat_schema_directives, schema_directives_after_at},
   eat_keyword,
   generic::{Place, definition_name, eat_where_clause, extension_name, type_path},
   graphqlx_api, name_at_head, peek_keyword, refuse_empty, refuse_empty_document, refuse_leaf, take,
@@ -29,6 +29,7 @@ use super::{
   unexpected,
   value::{
     eat_string, refuse_expression_after, schema_default_value, schema_item_value_at, schema_value,
+    string_value,
   },
 };
 use crate::{
