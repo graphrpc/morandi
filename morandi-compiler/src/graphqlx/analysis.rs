@@ -19,7 +19,7 @@ use super::{
   implement, instantiate,
   limits::Limits,
   lower,
-  model::{Model, ModelBuilder, PackageKind, Places},
+  model::{Model, ModelBuilder, PackageKind, Places, Plan},
   options::Options,
   package::Package,
   parse::{self, Documents},
@@ -653,13 +653,13 @@ impl Analysis {
 ///   is `all-variable-uses-defined` where it is used, and so is one that a dependency's fragment
 ///   uses, which no operation there declares; and one that a fragment uses stands where the type
 ///   that the operation gives it fits, or it is `all-variable-usages-are-allowed`. What is refused
-///   in a fragment is said there, once, and what spreads it has no plan. Nor has what chooses a
-///   field from an object by way of an interface, where the object has none that can be read like
-///   that: none of the name, one whose type nobody knows, one with something to choose from where
-///   nothing is chosen, or the other way round, or one that does not take what it is given; and what
-///   a rule refuses, once every phase is through, loses its plan again, with what spreads it. All of
-///   it is within what is left of [`Limits::max_selection_steps`]: past it the definition is
-///   `resource-limit`, at its name, and nothing is planned.
+///   in a fragment is said there, once, and what spreads it has no plan; and what a rule refuses,
+///   once every phase is through, loses its plan again, with what spreads it. None has one where an
+///   error stands outside of the operations and the fragments, whoever says it and a syntax error
+///   wherever it stands, but for the two of
+///   [`schema::OF_A_LIBRARY`](super::schema::OF_A_LIBRARY), which only say that a library has no
+///   schema of its own. All of it is within what is left of [`Limits::max_selection_steps`]: past it
+///   the definition is `resource-limit`, at its name, and nothing is planned.
 /// - Gives every definition and every type the tier it requires, last, once every type is
 ///   interned: a built-in keeps its package's tag; a scalar a supplied package defines requires
 ///   its externs' greatest tier, `core` with none; an enum and a directive `core`; an object or an
@@ -882,7 +882,8 @@ impl Analysis {
 /// document unmarked: its `has_errors()` does not speak of the syntax error, which is in the
 /// diagnostics. While morandi's rules walk, a rule sees the phases' marks and no rule's: the rules'
 /// marks are applied once the walk has ended, so no rule sees another's, and the order the rules
-/// are composed in changes nothing. What a rule refuses of a document loses its plan then too.
+/// are composed in changes nothing. What a rule refuses in a document loses its plan then too, and
+/// every document does where a rule refuses the schema.
 ///
 /// # What it keeps
 ///
@@ -1458,8 +1459,9 @@ impl<T> FusedIterator for TreesIntoIter<T> {}
 /// `reporter`, made with the diagnostic ceiling of `limits`: the marks of the phases behind the plan
 /// applied, those before it being in `model`, `rules` walked over every supplied package and
 /// reporting into the same list, and the marks of the rules' errors applied once the walk has ended.
-/// What is `held_back` is then reported where nobody has refused it; and what was refused since the
-/// documents were planned loses its plan. The analysis records `limits` and `options`.
+/// What is `held_back` is then reported where nobody has refused it. Last, what was refused since the
+/// documents were planned loses its plan, or every one of them where the schema is refused. The
+/// analysis records `limits` and `options`.
 fn conclude<V: Visitor + ?Sized>(
   mut model: Model,
   sources: SourceMap,
@@ -1478,12 +1480,17 @@ fn conclude<V: Visitor + ?Sized>(
   model.mark(&marks);
   behind.append(&mut marks);
   held_back.tell(&model, &mut reporter);
+  let schema_refused = reporter.is_schema_refused();
   let (diagnostics, mut marks) = reporter.finish();
   model.mark(&marks);
   behind.append(&mut marks);
-  // By these alone: what was refused before had no plan, and what the plan itself refuses can be said
-  // in a fragment that is right.
-  model.withdraw_plans(model.planned_at(&Places::new(&behind)));
+  if schema_refused {
+    model.set_plan(Plan::default());
+  } else {
+    // By these alone: what was refused before had no plan, and what the plan itself refuses can be
+    // said in a fragment that is right.
+    model.withdraw_plans(model.planned_at(&Places::new(&behind)));
+  }
   model.forget_refusals();
   Analysis {
     model,

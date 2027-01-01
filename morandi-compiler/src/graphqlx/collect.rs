@@ -614,20 +614,22 @@ impl<'d> Walk<'d, '_> {
     placed: Placed,
   ) {
     let source = placed.source.get();
+    let extent = Location::new(source, *described.span());
     let (kind, name): (DefKind, &'d Name<S>) = match described.node() {
       ExecutableDefinition::Operation(OperationDefinition::Named(operation)) => {
         let keyword = operation.operation_type();
         match operation.name() {
           Some(name) => (DefKind::Operation, name.name()),
           None => {
-            self.unnamed(Location::new(source, *keyword.span()), keyword.as_str());
+            let at = Location::new(source, *keyword.span());
+            self.unnamed(extent, at, keyword.as_str());
             return;
           }
         }
       }
       // No layer answers a shorthand in a package's file. It has no name either.
       ExecutableDefinition::Operation(OperationDefinition::Shorthand(selections)) => {
-        self.unnamed(Location::new(source, *selections.span()), "query");
+        self.unnamed(extent, Location::new(source, *selections.span()), "query");
         return;
       }
       ExecutableDefinition::Fragment(fragment) => {
@@ -647,6 +649,8 @@ impl<'d> Walk<'d, '_> {
     }
     self.widths.executable(described.node());
     self.admit_written();
+    // Not before: where a limit is reached no definition behind it is read, in a schema either.
+    self.reporter.document(extent);
     let description: Option<(&'d [u8], Location)> =
       described
         .description()
@@ -658,14 +662,15 @@ impl<'d> Walk<'d, '_> {
       kind,
       name: spelling,
       location,
-      extent: Location::new(source, *described.span()),
+      extent,
       description,
       replaces: None,
     });
   }
 
-  /// Reports the operation at `at`, whose keyword is `keyword`, for having no name.
-  fn unnamed(&mut self, at: Location, keyword: &str) {
+  /// Reports the operation at `extent`, whose keyword is `keyword`, for having no name, at `at`.
+  fn unnamed(&mut self, extent: Location, at: Location, keyword: &str) {
+    self.reporter.document(extent);
     let kind = DiagnosticKind::UnnamedOperation;
     self.reporter.report(
       Diagnostic::builder(kind.code(), at)

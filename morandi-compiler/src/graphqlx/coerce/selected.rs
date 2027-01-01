@@ -191,10 +191,8 @@ pub(super) struct GivenTo {
 
 impl Coercion<'_, '_, '_> {
   /// Makes the values of what the operation or the fragment `def` selects, a selection at a time:
-  /// what its arguments are given, then its applications. Where nobody knows one of the values of
-  /// `def`, that is noted: they are all behind the first `before` of the model, those of its
-  /// directives and its variables among them.
-  pub(super) fn selections(&mut self, def: DefId, before: u32) {
+  /// what its arguments are given, then its applications.
+  pub(super) fn selections(&mut self, def: DefId) {
     let Some(index) = self.builder.executable_index(def) else {
       return;
     };
@@ -218,9 +216,6 @@ impl Coercion<'_, '_, '_> {
           self.application(application);
         }
       }
-    }
-    if self.builder.unresolved_behind(before) {
-      self.held_back.note_unknown(def);
     }
   }
 

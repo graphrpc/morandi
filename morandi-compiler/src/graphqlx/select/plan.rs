@@ -19,15 +19,13 @@
 //! Each is asked of what is known, so that one mistake hides no other, and is not told again as
 //! another: nothing is concluded from a field that is not there, from a type or a value that nobody
 //! knows, from an argument that a field takes none of or still needs, nor from a fragment that may
-//! not stand where it does. Planned is then each definition that is right, in which nothing was
-//! refused and every value is known, if all that it spreads is planned; but for one that chooses a
-//! field from an object by way of an interface, where the object has none that can be read like
-//! that: none of the name, one whose type nobody knows, one with something to choose from where
-//! nothing is chosen, or the other way round, or one that does not take what it is given. That is
-//! refused where the object is, and nobody knows what the answer holds.
+//! not stand where it does. Planned is then each definition in which nothing was refused, if all
+//! that it spreads is planned, and none where the schema is refused: where an error stands outside
+//! of the operations and the fragments, but for one that only says that a library has no schema of
+//! its own.
 //!
 //! The rules walk when every phase is through. What one of them refuses loses its plan then, and so
-//! does what spreads it.
+//! does what spreads it, or every one, by the same sentence.
 //!
 //! The types of what an answer holds are told apart as GraphQL tells them, here and below, and not
 //! as they are written: [`one`](super::one) says which are one.
@@ -148,27 +146,12 @@ pub(crate) fn plan(
   reporter: &mut Reporter,
   held_back: &mut HeldBack,
 ) {
-  let Documents {
-    kept,
-    spreads,
-    mut refused,
-  } = documents;
-  if refused.is_empty() {
+  let Documents { kept, spreads } = documents;
+  let count = spreads.of.len();
+  if count == 0 {
     return;
   }
-  // Whichever phase reported it, one that an error stands in is not planned.
   let errors = Places::new(reporter.marks());
-  for (index, refused) in refused.iter_mut().enumerate() {
-    let extent = builder.executable_extent(index);
-    *refused |= extent.is_some_and(|extent: Location| errors.any_in(extent));
-  }
-  // Nor is one with a value that nobody knows.
-  for &def in &held_back.unknown {
-    let index = builder.executable_index(def);
-    if let Some(slot) = index.and_then(|index: usize| refused.get_mut(index)) {
-      *slot = true;
-    }
-  }
   let (skip, include) = (
     binding(declarations, builder, CORE, DIRECTIVE, b"skip"),
     binding(declarations, builder, CORE, DIRECTIVE, b"include"),
@@ -184,7 +167,6 @@ pub(crate) fn plan(
     reporter,
     held_back,
   );
-  let count = refused.len();
   let mut planner = Planner {
     skip,
     include,
@@ -211,8 +193,8 @@ pub(crate) fn plan(
       continue;
     };
     let is_whole = |index: u32| whole.get(index as usize) == Some(&true);
-    let known = refused.get(index as usize) == Some(&false)
-      && spreads.of(index).iter().all(|edge| is_whole(edge.to));
+    let known =
+      planner.is_unmarked(index) && spreads.of(index).iter().all(|edge| is_whole(edge.to));
     match planner.judge(&executable, index, &spreads) {
       Ok(right) => {
         if let Some(slot) = whole.get_mut(index as usize) {
@@ -225,20 +207,16 @@ pub(crate) fn plan(
       }
     }
   }
-  // What an object has for a field of its interface is looked for here, and not before. Where nobody
-  // knows that, the definition is planned like the others and loses its plan once all of them are.
-  let mut lost: Vec<DefId> = Vec::new();
+  if planner.select.reporter.is_schema_refused() {
+    return;
+  }
   for (index, _) in whole.iter().enumerate().filter(|(_, whole)| **whole) {
     let Some(executable) = planner.select.builder.executable(index) else {
       continue;
     };
-    planner.select.known = true;
     if let Err(stop) = planner.define(&executable) {
       planner.select.stopped(executable.def, stop);
       return;
-    }
-    if !planner.select.known {
-      lost.push(executable.def);
     }
   }
   if let Err((def, stop)) = planner.items(&order).and_then(|()| planner.readers()) {
@@ -247,7 +225,6 @@ pub(crate) fn plan(
   }
   let plan = planner.plan;
   builder.set_plan(plan);
-  builder.withdraw_plans(lost);
 }
 
 /// A variable, and what it has to be.
@@ -855,6 +832,13 @@ impl Planner<'_, '_, '_, '_, '_> {
     Ok(reached)
   }
 
+  /// Whether no error stands in the operation or the fragment at `index` among them, whichever phase
+  /// reported it.
+  fn is_unmarked(&self, index: u32) -> bool {
+    let extent = self.select.builder.executable_extent(index as usize);
+    extent.is_some_and(|extent: Location| !self.errors.any_in(extent))
+  }
+
   /// Whether an error stands in what the selection `id` selects, or in what that is given.
   fn is_marked(&self, id: SelectionId) -> bool {
     let head = self.select.builder.selection_head(id);
@@ -1374,7 +1358,7 @@ impl Planner<'_, '_, '_, '_, '_> {
 
   /// The one field that `group`, the fields of one key, are, read by the fields of `object`, or
   /// else by those of the types that they are written on, of which each of `types` may have its
-  /// own: `None`, and the definition is not known, where nobody knows one of those.
+  /// own.
   fn merged(
     &mut self,
     group: &[Field],
@@ -1409,23 +1393,18 @@ impl Planner<'_, '_, '_, '_, '_> {
     let read = match object {
       _ if written.is_empty() => None,
       Some((object, def)) => {
-        let Some((member, own)) = self.own(object, def, first.name(), at)? else {
-          return Ok(None);
-        };
-        if !written.iter().any(|&(_, ty)| ty == own)
-          && !self.is_chosen_alike(own, !below.is_empty(), at)?
+        let own = self.own(object, def, first.name(), at)?;
+        // An object can have a number where its interface has a union of numbers and objects: then
+        // nothing is chosen from it.
+        if let Some((_, ty)) = own
+          && !below.is_empty()
         {
-          return Ok(None);
+          let held = self.select.held(ty)?.ty;
+          if self.select.chosen(held)? == Chosen::Nothing {
+            below.clear();
+          }
         }
-        // What it is given was made for the first of them.
-        let first = written.first().zip(group.first());
-        if let Some((&(by, _), first)) = first
-          && by != member
-          && !self.takes_alike(member, object, def, first.id, at)?
-        {
-          return Ok(None);
-        }
-        Some((member, self.select.one(own)?))
+        own
       }
       None => {
         let mut held: Vec<TyId> = Vec::with_capacity(written.len());
@@ -1448,14 +1427,9 @@ impl Planner<'_, '_, '_, '_, '_> {
         let Some(def) = self.select.object(of) else {
           continue;
         };
-        let Some((member, own)) = self.own(of, def, first.name(), at)? else {
-          return Ok(None);
-        };
-        let own = self.select.one(own)?;
-        if own != ty {
-          if !self.is_chosen_alike(own, !below.is_empty(), at)? {
-            return Ok(None);
-          }
+        if let Some((member, own)) = self.own(of, def, first.name(), at)?
+          && own != ty
+        {
           narrowed.push(Narrowed::new(of, member, own));
         }
       }
@@ -1471,10 +1445,9 @@ impl Planner<'_, '_, '_, '_, '_> {
     }))
   }
 
-  /// The field named `name` of `object`, an object type of `def`, and its type: `None`, and the
-  /// definition is not known, where it has none, which was refused where the object is, since an
-  /// interface that it writes has that field. Nor is the definition known where nobody knows the
-  /// type. `at` is where the field is chosen.
+  /// The field named `name` of `object`, an object type of `def`, and its type, in its one spelling.
+  /// It is there, since the schema is right: whoever chooses the name, at `at`, chooses it from the
+  /// object or from an interface of it.
   fn own(
     &mut self,
     object: TyId,
@@ -1482,69 +1455,13 @@ impl Planner<'_, '_, '_, '_, '_> {
     name: Sym,
     at: Location,
   ) -> Result<Option<(MemberId, TyId)>, Stop> {
-    let member = self.select.member(def, name)?;
-    let ty = match member {
-      Some(member) => self.select.member_type(member, object, def, at)?,
+    let Some(member) = self.select.member(def, name)? else {
+      return Ok(None);
+    };
+    Ok(match self.select.member_type(member, object, def, at)? {
+      Some(ty) => Some((member, self.select.one(ty)?)),
       None => None,
-    };
-    let own = member.zip(ty);
-    if own.is_none() {
-      self.select.pass_over(at);
-    }
-    Ok(own)
-  }
-
-  /// Whether a value of `ty`, an object's own type of a field that is chosen at `at` from a type
-  /// which has it otherwise, has something to choose from as it has to: where there are `braces`, and
-  /// nowhere else. The definition is not known where it is not so, and the field was refused where
-  /// the object is.
-  fn is_chosen_alike(&mut self, ty: TyId, braces: bool, at: Location) -> Result<bool, Stop> {
-    let (_, chosen) = self.select.chosen_of(ty)?;
-    let alike = match chosen {
-      Chosen::Something => braces,
-      Chosen::Nothing => !braces,
-      Chosen::Neither | Chosen::Refused => false,
-    };
-    if !alike {
-      self.select.pass_over(at);
-    }
-    Ok(alike)
-  }
-
-  /// Whether `member`, the own field of `object`, an object type of `def`, takes what the selection
-  /// `id`, which stands at `at`, gives an interface's field of the name: each argument, of the same
-  /// type. The definition is not known where it does not, and the field was refused where the object
-  /// is.
-  fn takes_alike(
-    &mut self,
-    member: MemberId,
-    object: TyId,
-    def: DefId,
-    id: SelectionId,
-    at: Location,
-  ) -> Result<bool, Stop> {
-    let given = self.select.builder.so_far().selection(id).arguments();
-    self.select.budget.pay_for(given.len())?;
-    let given: Vec<(Sym, Option<TyId>)> = given.map(|one| (one.sym(), one.ty())).collect();
-    if given.is_empty() {
-      return Ok(true);
-    }
-    let taken = self.select.taken(member)?;
-    for (name, ty) in given {
-      let own = match taken.get(&name) {
-        Some(&argument) => self.select.member_type(argument, object, def, at)?,
-        None => None,
-      };
-      let alike = match own.zip(ty) {
-        Some((own, ty)) => self.select.one(own)? == self.select.one(ty)?,
-        None => false,
-      };
-      if !alike {
-        self.select.pass_over(at);
-        return Ok(false);
-      }
-    }
-    Ok(true)
+    })
   }
 
   /// Says of each place that chooses one fragment and no more whether it reads as that fragment

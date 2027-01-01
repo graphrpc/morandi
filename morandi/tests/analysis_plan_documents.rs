@@ -13,7 +13,7 @@ use morandi::{
     plan::{Below, Bound, Place, Site, When},
     schema, test_support, validation,
   },
-  diagnostic::{Diagnose, DiagnoseExt, Location},
+  diagnostic::{Code, Diagnose, DiagnoseExt, Location},
 };
 
 const MERGING: &str = validation::FIELD_SELECTION_MERGING.as_str();
@@ -37,8 +37,9 @@ const UNKNOWN: &str = validation::FRAGMENT_SPREAD_TARGET_DEFINED.as_str();
 const DIRECTIVE: &str = validation::DIRECTIVES_ARE_DEFINED.as_str();
 const NO_OUTPUT: &str = schema::FIELD_TYPE_NOT_OUTPUT_TYPE.as_str();
 const ENTRY: &str = schema::INVALID_INTERFACE_FIELD_TYPE.as_str();
+const LACKING: &str = schema::MISSING_INTERFACE_FIELD_ARGUMENT.as_str();
+const NO_INPUT: &str = schema::ARGUMENT_TYPE_NOT_INPUT_TYPE.as_str();
 const ENTRIES: &str = schema::UNDEFINED_IMPLEMENTS_INTERFACE.as_str();
-const OBJECT: &str = schema::IMPLEMENTS_NON_INTERFACE.as_str();
 const MEMBER: &str = schema::UNDEFINED_UNION_MEMBER.as_str();
 const LIMIT: &str = DiagnosticKind::ResourceLimit.code().as_str();
 const MIXED: &str = DiagnosticKind::MixedUnion.code().as_str();
@@ -323,6 +324,25 @@ fn the_plan_of_small_documents() {
         [Customer]
           id -> id!
           name -> string!
+",
+    ),
+    (
+      "an object can have a scalar where its interface has a union, and nothing is chosen from it",
+      "interface Found { hit: Hit } type Count implements Found { hit: i32! } \
+       type Near implements Found { hit: Product } extend type Query { found: Found count: Count } \
+       fragment Name on Found { hit { ... on Product { name } } } \
+       query Q { found { ...Name } count { ...Name } }",
+      "\
+[Query]
+  found -> Found
+    [Found] = Name holds Name
+      hit -> Hit <Count: i32!, Near: Product>
+        [Hit (rest: Review)]
+        [on Product (Product, as Product)]
+          name -> string!
+  count -> Count
+    [Count] holds Name
+      hit -> i32!
 ",
     ),
     (
@@ -798,27 +818,6 @@ fn a_fragment_that_no_object_of_the_program_is_for() {
       }
     }
   }
-}
-
-/// The values of an object are of that object alone. Another that says it implements the object is
-/// refused for it, and is in no case of that one.
-#[test]
-fn an_object_is_of_no_other() {
-  let document = "interface Kept { id: id! } type Jar implements Kept { id: id! size: i32! } \
-     type Pot implements Kept & Jar { id: id! size: string! } \
-     extend type Query { kept: Kept } query Q { kept { id ... on Jar { size } } }";
-  let analysis = shop(document);
-  assert_eq!(reported(&analysis, document), [(OBJECT, "Jar")]);
-  let expected = "\
-[Query]
-  kept -> Kept
-    [Kept (rest: Pot)]
-      id -> id!
-    [on Jar (Jar, as Jar)]
-      id -> id!
-      size -> i32!
-";
-  assert_eq!(plan(&analysis), expected);
 }
 
 /// A page reads its parameter as `T!` alone, so `Page<Stock>` and `Page<Stock!>` are one type in
@@ -1531,15 +1530,7 @@ fn what_cannot_be_planned() {
   for (document, expected, planned) in rows {
     let analysis = shop(document);
     assert_eq!(reported(&analysis, document), *expected, "{document}");
-    let model = analysis.model();
-    let found: Vec<&str> = model
-      .defs()
-      .into_iter()
-      .map(|def| model.def(def))
-      .filter(|def| def.place().is_some())
-      .map(|def| def.name())
-      .collect();
-    assert_eq!(found, *planned, "{document}");
+    assert_eq!(self::planned(analysis.model()), *planned, "{document}");
   }
 }
 
@@ -1855,26 +1846,29 @@ fn one_mistake_hides_no_other() {
   }
 }
 
-/// A definition in which something was refused has no plan, whichever phase refused it and wherever
-/// that was said: at the schema's own mistake, at a name, or by a rule that comes later.
+/// The names of the definitions of `model` that have a plan.
+fn planned(model: &Model) -> Vec<&str> {
+  let defs = model.defs().into_iter().map(|def| model.def(def));
+  defs
+    .filter(|def| {
+      let has_place = def.place().is_some();
+      assert!(has_place || def.read_by().is_empty());
+      has_place
+    })
+    .map(|def| def.name())
+    .collect()
+}
+
+/// A definition in which something was refused has no plan, whichever phase refused it: at a name, or
+/// by a rule that comes later. What is right beside it has one.
 #[test]
 fn what_is_not_known_has_no_plan() {
-  for (text, limits, planned) in [
-    (
-      "type Query { a: A  ok: i32 } type A { b: Nope } query Q { a { b } } query R { ok }",
-      Limits::new(),
-      &["R"][..],
-    ),
-    (
-      "type Query { a(n: Nope): i32 } query Q { a(n: 1) } query R { a }",
-      Limits::new(),
-      &["R"],
-    ),
+  for (text, limits, expected) in [
     (
       "interface M @marker interface N { id: i32 } type Query { n: N } \
        query Q { n { id ... on M { id } } } query R { n { id } }",
       Limits::new(),
-      &["R"],
+      &["R"][..],
     ),
     (
       "type Query { ok: i32 } query Q { ok @nope } query R { ok }",
@@ -1891,174 +1885,28 @@ fn what_is_not_known_has_no_plan() {
       Limits::new(),
       &["R"],
     ),
-    // What an object has for a field that is chosen from its interface: none, or one of a type that
-    // nobody knows; where the object stands, and where the interface does.
-    (
-      "interface I { x: i32 } type Bad implements I { y: i32 } type Query { b: Bad } \
-       query Q { b { ... on I { x } } } query R { b { y } }",
-      Limits::new(),
-      &["R"],
-    ),
-    (
-      "interface I { x: i32 } type Bad implements I { x: Nope y: i32 } type Query { b: Bad } \
-       fragment F on I { __typename } query Q { b { ... on I { x } } } query R { b { y ...F } }",
-      Limits::new(),
-      &["F", "R"],
-    ),
-    (
-      "interface I { x: i32 } type Good implements I { x: i32 } type Bad implements I { y: i32 } \
-       type Query { i: I } fragment F on I { x } query Q { i { ...F } } \
-       query R { i { ... on Good { x } } }",
-      Limits::new(),
-      &["R"],
-    ),
-    (
-      "interface I { x: i32 } type Bad implements I { x: [Nope] } type Query { i: I } \
-       fragment F on I { x } fragment G on Query { i { ...F } } query Q { ...G } \
-       query R { i { __typename } }",
-      Limits::new(),
-      &["R"],
-    ),
-    // Nor one from which something is to be chosen where nothing can be, or nothing where something
-    // has to be.
-    (
-      "interface I { x: P } type P { a: i32 } type Bad implements I { x: i32 } \
-       type Query { b: Bad } query Q { b { ... on I { x { a } } } } query R { b { x } }",
-      Limits::new(),
-      &["R"],
-    ),
-    (
-      "interface I { x: i32 } type P { a: i32 } type Bad implements I { x: [P] } \
-       type Query { i: I b: Bad } query Q { i { x } } query R { b { x { a } } }",
-      Limits::new(),
-      &["R"],
-    ),
-    (
-      "interface I { x: i32 } input In { a: i32 } type Bad implements I { x: In } \
-       type Query { i: I } query Q { i { x } } query R { i { __typename } }",
-      Limits::new(),
-      &["R"],
-    ),
-    // Nor one that does not take what is given, or takes it as another.
-    (
-      "interface I { f(n: i32): i32 } type Bad implements I { f: i32 } type Query { b: Bad } \
-       query Q { b { ... on I { f(n: 1) } } } query R { b { f ... on I { again: f } } }",
-      Limits::new(),
-      &["R"],
-    ),
-    (
-      "interface I { f(n: i32): i32 } type Bad implements I { f(n: string): i32 } \
-       type Query { b: Bad } query Q { b { ... on I { f(n: 1) } } } query R { b { f(n: \"a\") } }",
-      Limits::new(),
-      &["R"],
-    ),
-    (
-      "interface I { f(n: i32): i32 } type Other = Nope type Bad implements I { f(n: Other): i32 } \
-       type Query { b: Bad } query Q { b { ... on I { f(n: 1) } } } query R { b { ... on I { f } } }",
-      Limits::new(),
-      &["R"],
-    ),
-    // Whether an `A` can be there: a fragment on it is whole, and what spreads it is not.
-    (
-      "interface N { id: i32 } type A implements Nope { x: i32 } type Query { n: N } \
-       query Q { n { id ... on A { x } } } query R { n { id } }",
-      Limits::new(),
-      &["R"],
-    ),
-    (
-      "interface N { id: i32 } type A implements Nope { x: i32 } type Query { n: N } \
-       fragment F on A { x } query Q { n { id ...F } } query R { n { id } }",
-      Limits::new(),
-      &["F", "R"],
-    ),
-    // What is given stands on a type that nobody knows, wherever it is given.
-    (
-      "input In { n: Nope m: i32 } type Query { a(i: In): i32 } \
-       query Q { a(i: { n: 1 }) } query R { a(i: { m: 1 }) }",
-      Limits::new(),
-      &["R"],
-    ),
-    (
-      "input In { n: Nope m: i32 } type Query { a(i: In): i32 } \
-       query Q($i: In = { n: 1 }) { a(i: $i) } query R($i: In = { m: 1 }) { a(i: $i) }",
-      Limits::new(),
-      &["R"],
-    ),
-    (
-      "directive @at(n: Nope) on QUERY type Query { ok: i32 } \
-       query Q @at(n: 1) { ok } query R { ok }",
-      Limits::new(),
-      &["R"],
-    ),
-    (
-      "directive @at(n: Nope) on VARIABLE_DEFINITION type Query { a(n: i32): i32 } \
-       query Q($n: i32 @at(n: 1)) { a(n: $n) } query R($n: i32) { a(n: $n) }",
-      Limits::new(),
-      &["R"],
-    ),
-    (
-      "directive @at(n: Nope) on FRAGMENT_SPREAD type Query { ok: i32 } \
-       fragment F on Query { ok } query Q { ...F @at(n: 1) } query R { ...F }",
-      Limits::new(),
-      &["F", "R"],
-    ),
-    // The mistake is in an alias, at which the definition itself has none.
-    (
-      "type Other = Nope type Query { a: Other  ok: i32 } query Q { a } query R { ok }",
-      Limits::new(),
-      &["R"],
-    ),
-    (
-      "type Other = Nope type Query { a(n: Other): i32 } query Q { a(n: 1) } query R { a }",
-      Limits::new(),
-      &["R"],
-    ),
-    (
-      "type Other = Nope type Query { ok: i32 } \
-       query Q { ok ... on Other { ok } } query R { ok }",
-      Limits::new(),
-      &["R"],
-    ),
-    (
-      "type Other = Nope type Query { ok: i32 } \
-       fragment F on Other { ok } query Q { ok ...F } query R { ok }",
-      Limits::new(),
-      &["R"],
-    ),
-    (
-      "type Other = Nope type Query { a(n: i32): i32 } \
-       query Q($n: Other) { a(n: $n) } query R { a }",
-      Limits::new(),
-      &["R"],
-    ),
-    (
-      "type Other = Nope type Query { a(n: i32): i32 } fragment F on Query { a(n: $n) } \
-       query Q($n: Other) { ...F } query R($n: i32) { ...F }",
-      Limits::new(),
-      &["F", "R"],
-    ),
-    (
-      "type Other = Nope directive @at(n: Other) on FIELD type Query { ok: i32 } \
-       query Q { ok @at(n: 1) } query R { ok }",
-      Limits::new(),
-      &["R"],
-    ),
     // A variable is of no type that can be given, and nothing uses it.
-    (
-      "type Other = Nope type Query { ok: i32 } query Q($n: Other) { ok } query R { ok }",
-      Limits::new(),
-      &["R"],
-    ),
     (
       "type Out { x: i32 } type Query { ok: i32 } query Q($n: [Out]) { ok } query R { ok }",
       Limits::new(),
       &["R"],
     ),
-    // The second of two of one name, which nothing names.
+    // The second of two of one name, which nothing names, and one that has the name of a type.
     (
       "type Query { ok: i32 } fragment F on Query { ok } fragment F on Query { a: ok }",
       Limits::new(),
       &["F"],
+    ),
+    (
+      "type Query { ok: i32 } fragment A on Query { ok } fragment Query on Query { ok }",
+      Limits::new(),
+      &["A"],
+    ),
+    // One without a name.
+    (
+      "type Query { ok: i32 } query { ok } query R { ok } subscription { ok }",
+      Limits::new(),
+      &["R"],
     ),
     // One whose selections are not in the model.
     (
@@ -2071,15 +1919,169 @@ fn what_is_not_known_has_no_plan() {
       .with_files([SourceFile::new("app.graphqlx", text)]);
     let analysis = analyze(&root, &[], &limits, &Options::new());
     assert!(!analysis.is_ok(), "{text}");
-    let model = analysis.model();
-    let found: Vec<&str> = model
-      .defs()
-      .into_iter()
-      .map(|def| model.def(def))
-      .filter(|def| def.place().is_some())
-      .map(|def| def.name())
+    let found = planned(analysis.model());
+    assert_eq!(found, expected, "{text}: {:#?}", analysis.diagnostics());
+  }
+}
+
+/// What is wrong outside of the documents; the text; that of a package that it depends on; the limits;
+/// and the codes of what is said.
+type Refused = (
+  &'static str,
+  &'static str,
+  &'static str,
+  Limits,
+  &'static [&'static str],
+);
+
+/// Where the schema is refused no document is planned, whoever refuses it and whether or not the
+/// document asks for what is wrong: nobody goes on from such a schema.
+#[test]
+fn a_schema_that_is_refused_has_no_plan() {
+  let rows: &[Refused] = &[
+    (
+      "a type that nobody knows",
+      "type Query { ok: i32 } type A { b: Nope }",
+      "",
+      Limits::new(),
+      &[UNDEFINED],
+    ),
+    (
+      "one behind an alias, that a document names too",
+      "type Query { ok: i32 take(n: Other): i32 } type Other = Nope \
+       query P($n: Other) { take(n: $n) }",
+      "",
+      Limits::new(),
+      &[UNDEFINED],
+    ),
+    (
+      "an object that does not take what its interface does",
+      "interface I { f(x: i32): i32 } type Bad implements I { f: i32 } \
+       type Query { ok: i32 item: I } fragment G on I { f(x: 1) } query P { item { ...G } }",
+      "",
+      Limits::new(),
+      &[LACKING],
+    ),
+    (
+      "an object that has a field of another object",
+      "type A { n: i32 } type B { n: i32 } interface I { child: A } \
+       type Bad implements I { child: B } type Query { ok: i32 bad: Bad } \
+       query P { bad { ... on I { child { ... on A { n } } } } }",
+      "",
+      Limits::new(),
+      &[ENTRY],
+    ),
+    (
+      "a field that takes what nobody can give, which a rule says",
+      "type Out { n: i32 } type Query { ok: i32 f(x: Out): i32 } query P { f(x: { n: 1 }) }",
+      "",
+      Limits::new(),
+      &[NO_INPUT],
+    ),
+    (
+      "a directive",
+      "type Query { ok: i32 } directive @at(n: Nope) on FIELD",
+      "",
+      Limits::new(),
+      &[UNDEFINED],
+    ),
+    (
+      "a constant",
+      "type Query { ok: i32 } const BAD: i32 = \"x\"",
+      "",
+      Limits::new(),
+      &[CONSTANT],
+    ),
+    (
+      "a type of another package",
+      "type Query { ok: i32 }",
+      "type Far { b: Nope }",
+      Limits::new(),
+      &[UNDEFINED],
+    ),
+    (
+      "a text that is none",
+      "type Query { ok: i32 }",
+      "type {",
+      Limits::new(),
+      &["morandi::syntax::unexpected-token"],
+    ),
+    (
+      "a document that is none, in a file of another package",
+      "type Query { ok: i32 }",
+      "type Far { b: i32 } fragment P on Far { b( }",
+      Limits::new(),
+      &["morandi::syntax::unexpected-token"],
+    ),
+    (
+      "a limit, at a type",
+      "type Query { ok: i32 a: [[i32]] }",
+      "",
+      Limits::new().with_max_type_wrappers(1),
+      &[LIMIT],
+    ),
+  ];
+  for (what, text, library, limits, expected) in rows {
+    let text = format!("{text} fragment F on Query {{ ok }} query Q {{ ...F }} query R {{ ok }}");
+    let library: Package<&str> = Package::new("lib", Layout::Flat, Tier::Std)
+      .with_files([SourceFile::new("lib.graphqlx", *library)]);
+    let root: Package<&str> = Package::new("app", Layout::Flat, Tier::Std)
+      .with_dependencies(["lib"])
+      .with_files([SourceFile::new("app.graphqlx", text.as_str())]);
+    let analysis = analyze(&root, &[library], limits, &Options::new());
+    let found: Vec<&str> = analysis
+      .diagnostics()
+      .iter()
+      .map(|report: &Diagnostic| report.code().as_str())
       .collect();
-    assert_eq!(found, planned, "{text}: {:#?}", analysis.diagnostics());
+    assert_eq!(found, *expected, "{what}: {:#?}", analysis.diagnostics());
+    assert_eq!(planned(analysis.model()), Vec::<&str>::new(), "{what}");
+  }
+}
+
+/// Past the most definitions nothing more is read, in a schema either: so nothing is planned, also
+/// where the first that is not read is a document, or a type that a document is the first to write.
+#[test]
+fn past_the_most_definitions_nothing_is_planned() {
+  let text = "type Page<T> { item: T } type Query { ok: i32 } query Q { ok } \
+              fragment F on Page<u8> { item }";
+  let root: Package<&str> = Package::new("app", Layout::Flat, Tier::Std)
+    .with_files([SourceFile::new("app.graphqlx", text)]);
+  let mut past: Vec<&str> = Vec::new();
+  for max in 0.. {
+    let limits = Limits::new().with_max_definitions(max);
+    let analysis = analyze(&root, &[], &limits, &Options::new());
+    let mut reports = analysis.diagnostics().iter();
+    let Some(report) = reports.find(|report: &&Diagnostic| report.code().as_str() == LIMIT) else {
+      assert_eq!(planned(analysis.model()), ["Q", "F"]);
+      break;
+    };
+    past.push(slice(text, report.primary()));
+    assert_eq!(planned(analysis.model()), Vec::<&str>::new(), "{max}");
+  }
+  past.dedup();
+  assert_eq!(past, ["Page", "Query", "i32", "Q", "F", "u8"]);
+}
+
+/// A library that is analyzed by itself has no schema. That alone refuses none, and its documents have
+/// their plans, but not beside another error.
+#[test]
+fn a_library_by_itself_has_its_plans() {
+  for (fields, other, expected) in [
+    ("a: i32", None, &["Part", "M"][..]),
+    ("a: i32 b: Nope", Some(schema::UNDEFINED_TYPE), &[]),
+  ] {
+    let text = format!(
+      "type Thing {{ {fields} }} extend schema {{ mutation: Change }} type Change {{ c: i32 }} \
+       fragment Part on Thing {{ a }} mutation M {{ c }}"
+    );
+    let root: Package<&str> = Package::new("lib", Layout::Flat, Tier::Std)
+      .with_files([SourceFile::new("lib.graphqlx", text.as_str())]);
+    let analysis = analyze(&root, &[], &Limits::new(), &Options::new());
+    let found: BTreeSet<Code> = analysis.diagnostics().iter().map(Diagnose::code).collect();
+    let told: BTreeSet<Code> = schema::OF_A_LIBRARY.iter().copied().chain(other).collect();
+    assert_eq!(found, told, "{text}");
+    assert_eq!(planned(analysis.model()), expected, "{text}");
   }
 }
 
@@ -2124,19 +2126,7 @@ fn what_a_rule_refuses_loses_its_plan() {
   for (document, expected, planned) in rows {
     let analysis = shop(document);
     assert_eq!(reported(&analysis, document), *expected, "{document}");
-    let model = analysis.model();
-    let found: Vec<&str> = model
-      .defs()
-      .into_iter()
-      .map(|def| model.def(def))
-      .filter(|def| {
-        let is_read = def.operation().is_none() && def.place().is_some();
-        assert_eq!(def.read_by().is_empty(), !is_read, "{document}");
-        def.place().is_some()
-      })
-      .map(|def| def.name())
-      .collect();
-    assert_eq!(found, *planned, "{document}");
+    assert_eq!(self::planned(analysis.model()), *planned, "{document}");
   }
 }
 
@@ -2185,7 +2175,8 @@ fn nothing_is_said_of_braces_that_are_not_read() {
 }
 
 /// What is given and nobody knows, since what it turns on was refused, is held against nothing: two
-/// such values are no conflict, and what gives one has no plan. The one mistake is said where it is.
+/// such values are no conflict. The one mistake is said where it is, and in a document it takes the
+/// plan of that one alone.
 #[test]
 fn a_value_that_nobody_knows_is_not_compared() {
   let codes = |text: &str, limits: &Limits| -> (Vec<&'static str>, Vec<String>) {
@@ -2193,16 +2184,12 @@ fn a_value_that_nobody_knows_is_not_compared() {
       .with_files([SourceFile::new("app.graphqlx", text)]);
     let analysis = analyze(&root, &[], limits, &Options::new());
     let reports = analysis.diagnostics().iter();
-    let model = analysis.model();
-    let planned = model.defs().into_iter().map(|def| model.def(def));
+    let planned = planned(analysis.model());
     (
       reports
         .map(|report: &Diagnostic| report.code().as_str())
         .collect(),
-      planned
-        .filter(|def| def.place().is_some())
-        .map(|def| String::from(def.name()))
-        .collect(),
+      planned.into_iter().map(String::from).collect(),
     )
   };
   for (text, code, planned) in [
@@ -2210,24 +2197,24 @@ fn a_value_that_nobody_knows_is_not_compared() {
       "const BAD: i32! = \"x\" type Query { a(n: i32): i32 } \
        query Q { a(n: BAD) a(n: BAD) } query R { a }",
       "morandi::graphqlx::invalid-constant-value",
-      &["R"][..],
+      &[][..],
     ),
     (
       "input I { s: i32 = \"x\" t: i32 } type Query { a(i: I): i32 } \
        query Q { a(i: { t: 1 }) a(i: { t: 1 }) } query R { a }",
       "morandi::schema::invalid-default-value",
-      &["R"],
+      &[],
     ),
     (
       "type P { x: i32 } type Query { a(n: P): i32 } \
        query Q($p: i32) { a(n: $p) a(n: $p) } query R { a }",
       "morandi::schema::argument-type-not-input-type",
-      &["R"],
+      &[],
     ),
     (
       "type Query { a(n: Nope): i32 } query Q { a(n: [1]) a(n: [1]) } query R { a }",
       "morandi::schema::undefined-type",
-      &["R"],
+      &[],
     ),
     (
       "type P { x: i32 } type Query { a(n: [i32]): i32 } \
@@ -2240,13 +2227,13 @@ fn a_value_that_nobody_knows_is_not_compared() {
       "const BAD: i32! = \"x\" type Query { a(n: i32): i32 } \
        query Q($p: i32 = BAD) { a(n: $p) } query R { a }",
       "morandi::graphqlx::invalid-constant-value",
-      &["R"],
+      &[],
     ),
     (
       "const BAD: i32! = \"x\" directive @d(n: i32) on QUERY type Query { a: i32 } \
        query Q @d(n: BAD) { a } query R { a }",
       "morandi::graphqlx::invalid-constant-value",
-      &["R"],
+      &[],
     ),
     // Whether what it stands on is there.
     (
@@ -2265,14 +2252,14 @@ fn a_value_that_nobody_knows_is_not_compared() {
       "type P { x: i32 } type Query { a(n: P): i32 } \
        fragment F on Query { a(n: $p) } query Q($p: i32) { ...F } query R { a }",
       "morandi::schema::argument-type-not-input-type",
-      &["R"],
+      &[],
     ),
     // What it falls back to is some value, whatever that is.
     (
       "const BAD: i32! = \"x\" type Query { a(n: i32!): i32 } \
        fragment F on Query { a(n: $p) } query Q($p: i32 = BAD) { ...F } query R { a(n: 1) }",
       "morandi::graphqlx::invalid-constant-value",
-      &["F", "R"],
+      &[],
     ),
   ] {
     let (found, have) = codes(text, &Limits::new());
@@ -2635,6 +2622,18 @@ fn steps(analysis: impl Fn(&Limits) -> Analysis) -> u32 {
     }
   }
   enough
+}
+
+/// Nothing is planned where the schema is refused, and no step is taken for it.
+#[test]
+fn a_schema_that_is_refused_costs_no_plan() {
+  let of = |ty: &str| {
+    let document =
+      format!("type Other {{ b: {ty} }} query Q {{ node {{ ... on Product {{ id name }} }} }}");
+    steps(|limits: &Limits| within(&document, limits))
+  };
+  let (right, wrong) = (of("i32"), of("Nope"));
+  assert!(wrong < right, "{wrong} and {right}");
 }
 
 /// What is compared of two values is paid for by its length, whichever of them is the longer: what

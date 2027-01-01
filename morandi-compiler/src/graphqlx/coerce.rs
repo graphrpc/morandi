@@ -813,7 +813,6 @@ pub(crate) fn coerce(
   }
   for index in 0..coercion.builder.def_count() {
     let def = DefId::new(index);
-    let before = coercion.builder.value_count();
     coercion.constant(def);
     // A generic definition's values that name its type parameters are recorded under it: a
     // type's, and those of the applications on a directive and on its arguments. A directive's
@@ -835,7 +834,7 @@ pub(crate) fn coerce(
       }
     }
     coercion.refusing = false;
-    coercion.selections(def, before);
+    coercion.selections(def);
     coercion.own_default(def);
   }
   coercion.owner = None;

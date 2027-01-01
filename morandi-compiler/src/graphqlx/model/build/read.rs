@@ -18,7 +18,7 @@ use crate::graphqlx::{
     table::{
       DefRow, ExecutableRow, ExternRow, KIND_ALIAS, KIND_LIST, KIND_NAMED, KIND_PARAM, MemberRow,
       PackageRow, SelectionArgumentRow, SelectionRow, TyRow, UNSET_TY, VALUE_ENUM, VALUE_NULL,
-      VALUE_STRING, VALUE_UNRESOLVED, VALUE_VARIABLE, ValueRow,
+      VALUE_STRING,
     },
   },
   package::Tier,
@@ -313,20 +313,6 @@ impl ModelBuilder {
   /// How many values the model holds.
   pub(crate) fn value_count(&self) -> u32 {
     dense(self.model.values.len())
-  }
-
-  /// Whether one of the values behind the first `count` is none that is known, or is of a type that
-  /// is not. A variable in a literal that is kept has no type, and is known all the same.
-  pub(crate) fn unresolved_behind(&self, count: u32) -> bool {
-    let values = self.model.values.get(count as usize..);
-    values
-      .unwrap_or_default()
-      .iter()
-      .any(|row: &ValueRow| match row.shape {
-        VALUE_UNRESOLVED => true,
-        VALUE_VARIABLE => false,
-        _ => matches!(self.ty_shape(row.ty), None | Some(Shape::Unresolved)),
-      })
   }
 
   /// The type occurrence `member`'s type is written as: none for an enum value.

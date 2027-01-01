@@ -162,7 +162,7 @@ impl Model {
   }
 
   /// Where the braces of `def` begin: `None` for a definition that has none, and for one that is not
-  /// planned, since something in it was refused, or in what it spreads.
+  /// planned, since something in it was refused, or in what it spreads, or the schema.
   pub(super) fn root_place(&self, def: DefId) -> Option<PlaceId> {
     self.plan.root(def)
   }

@@ -1,6 +1,7 @@
 //! The excerpt through which morandi's diagnostics quote a spelling: where it cuts, what it writes
 //! for bytes that are not UTF-8, and the most it writes. And the reporters: which of them notes
-//! where errors point, and how they count the syntax errors a parser did not lend.
+//! where errors point, how they count the syntax errors a parser did not lend, and which errors
+//! refuse the schema.
 
 use std::{
   format,
@@ -13,7 +14,7 @@ use tokora::{
   diagnostic::{Code, Location, Severity},
 };
 
-use super::{Diagnostic, EXCERPT_END, Excerpt, Reporter};
+use super::{Diagnostic, EXCERPT_END, Excerpt, Reporter, schema};
 
 /// The most bytes one excerpt writes, as `Excerpt` documents it: 64 of the spelling's bytes before
 /// the `…` and 67 after it, each written as at most the three bytes of a U+FFFD, and the `…`'s
@@ -288,6 +289,48 @@ fn a_syntax_error_is_counted_and_notes_no_mark() {
   let (diagnostics, marks) = consumer.finish();
   assert!(marks.is_empty());
   assert_eq!(diagnostics.error_count(), 1);
+}
+
+/// An error outside of the operations and the fragments refuses the schema, and a syntax error does
+/// wherever it stands, lent or only counted. A warning does not, nor an error in a document, nor one
+/// that only says that a library has no schema of its own.
+#[test]
+fn an_error_outside_of_the_documents_refuses_the_schema() {
+  let inside = Location::new(4, SimpleSpan::new(12, 20));
+  let across = Location::new(4, SimpleSpan::new(9, 12));
+  let warning = |at: Location| {
+    Diagnostic::builder(CODE, at)
+      .severity(Severity::Warning)
+      .build()
+  };
+  let refused = |tell: &dyn Fn(&mut Reporter)| {
+    let mut reporter = Reporter::new(8);
+    reporter.document(Location::new(4, SimpleSpan::new(10, 20)));
+    tell(&mut reporter);
+    reporter.is_schema_refused()
+  };
+  assert!(!refused(&|_| {}));
+  assert!(!refused(&|reporter| reporter.report(error(inside))));
+  assert!(refused(&|reporter| reporter.report(error(across))));
+  assert!(refused(
+    &|reporter| reporter.report(error(Location::entire(4)))
+  ));
+  assert!(refused(&|reporter| {
+    reporter.report(error(across));
+    reporter.report(error(inside));
+  }));
+  assert!(!refused(&|reporter| reporter.report(warning(across))));
+  for &code in schema::OF_A_LIBRARY {
+    let said = Diagnostic::builder(code, across).build();
+    assert!(
+      !refused(&|reporter| reporter.report(said.clone())),
+      "{code}"
+    );
+  }
+  assert!(refused(&|reporter| reporter.report_syntax(error(inside))));
+  assert!(!refused(&|reporter| reporter.report_syntax(warning(inside))));
+  assert!(refused(&|reporter| reporter.count_unlent(1)));
+  assert!(!refused(&|reporter| reporter.count_unlent(0)));
 }
 
 /// The syntax errors a parser found and did not lend are counted, have no diagnostic, so they

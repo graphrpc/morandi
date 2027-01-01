@@ -803,6 +803,17 @@ pub mod schema {
     INPUT_OBJECT_DEFAULT_VALUE_CYCLE,
   ];
 
+  /// What is said of a library that is analyzed by itself, as the root package, though nothing in it
+  /// is wrong: it has no schema of its own, so no query root, and nothing that its `extend schema`
+  /// extends. Who uses the library has the schema.
+  ///
+  /// Any other error that stands outside of the operations and the fragments refuses the schema, and
+  /// none of them has a [`place`](crate::graphqlx::Def::place) then.
+  pub const OF_A_LIBRARY: &[Code] = &[
+    MISSING_QUERY_ROOT_OPERATION_TYPE,
+    SCHEMA_EXTENSION_WITHOUT_SCHEMA,
+  ];
+
   /// Two definitions in one module give a type one name: the schema builder's `DuplicateTypeName`.
   pub const DUPLICATE_TYPE_NAME: Code = Code::new("morandi::schema::duplicate-type-name");
 

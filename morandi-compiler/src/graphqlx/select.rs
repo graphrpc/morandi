@@ -123,12 +123,8 @@ use spelling::Classes;
 pub(crate) struct Documents {
   /// What was asked of the types, and what is left of the budget.
   kept: Kept,
-  /// Which spreads which.
+  /// Which spreads which: nothing where nothing is to be asked.
   spreads: Spreads,
-  /// For each operation and each fragment, by its place among them, whether it cannot be planned
-  /// though no error stands in it: what it chooses from is not known, or it is on a circle. None
-  /// where nothing is to be asked.
-  refused: Vec<bool>,
 }
 
 /// What a phase over the documents keeps on the way, for the next.
@@ -190,26 +186,19 @@ pub(crate) fn select(
     reporter,
     held_back,
   );
-  let mut refused = vec![false; count];
-  for (index, refused) in refused.iter_mut().enumerate() {
+  for index in 0..count {
     let Some(executable) = select.builder.executable(index) else {
       return nothing();
     };
-    select.known = true;
-    let held = select.definition(&executable);
-    if let Err(stop) = held {
+    if let Err(stop) = select.definition(&executable) {
       select.stopped(executable.def, stop);
       if matches!(stop, Stop::Steps) {
         return nothing();
       }
     }
-    *refused = held.is_err() || !select.known;
   }
   let spreads = select.spreads();
-  for (index, refused) in (0..).zip(&mut refused) {
-    *refused |= !spreads.whole(index);
-  }
-  select.circles(&spreads, &mut refused);
+  select.circles(&spreads);
   let mut unused: Vec<MemberId> = Vec::new();
   let all = select.unused(&spreads, &mut unused);
   unused.sort_unstable();
@@ -227,12 +216,7 @@ pub(crate) fn select(
     called: select.called,
     lacking: select.lacking,
   };
-  let documents = Documents {
-    kept,
-    spreads,
-    refused,
-  };
-  (documents, unused)
+  (Documents { kept, spreads }, unused)
 }
 
 /// What is left of `Limits::max_selection_steps`. Whatever the phase looks at it takes from here,
@@ -343,9 +327,6 @@ pub(crate) struct HeldBack {
   conditions: Vec<Condition>,
   /// What would be said of the first thing that was passed over in silence.
   silent: Option<Diagnostic>,
-  /// The operations and the fragments of which nobody knows a value: what it turns on was refused,
-  /// there or elsewhere.
-  unknown: Vec<DefId>,
 }
 
 /// A condition on a type from which nothing can be chosen.
@@ -365,11 +346,6 @@ impl HeldBack {
   /// Notes that no value is made of the one that is given at `at`, and nothing is said of it.
   pub(crate) fn pass_over_value(&mut self, at: Location) {
     self.silent.get_or_insert_with(|| say::no_value(at));
-  }
-
-  /// Notes that nobody knows a value of `def`, an operation or a fragment.
-  pub(crate) fn note_unknown(&mut self, def: DefId) {
-    self.unknown.push(def);
   }
 
   /// Notes the condition `written`, and what is said of it.
@@ -430,9 +406,6 @@ struct Select<'s, 'd, 'x, 'p> {
   objects: Objects,
   /// The one spelling of each type that was asked for: two that GraphQL has once are one.
   ones: Ones,
-  /// Whether all that the definition at hand chooses from is known: what was passed over is not, nor
-  /// is a root that was refused at a place outside of the definition.
-  known: bool,
   /// Which types are one but for the `!` of a type argument.
   classes: Classes,
   /// What each module that asked calls a type: `None` where no path there means it.
@@ -583,7 +556,6 @@ impl<'s, 'd, 'x, 'p> Select<'s, 'd, 'x, 'p> {
       fits,
       objects,
       ones,
-      known: true,
       classes: Classes::default(),
       called,
       places: BTreeMap::new(),
@@ -616,7 +588,6 @@ impl Select<'_, '_, '_, '_> {
       }
     };
     let Some(on) = on else {
-      self.known = false;
       return Ok(());
     };
     let first = Braces {
@@ -667,10 +638,8 @@ impl Select<'_, '_, '_, '_> {
     root
   }
 
-  /// Passes over what is at `at`, in silence. What the definition at hand chooses from is not known
-  /// then.
+  /// Passes over what is at `at`, in silence.
   fn pass_over(&mut self, at: Location) {
-    self.known = false;
     self.held_back.pass_over(at);
   }
 
@@ -685,7 +654,6 @@ impl Select<'_, '_, '_, '_> {
   /// end, where nobody has refused what is written.
   fn condition(&mut self, condition: TypeExprId) -> Result<Option<TyId>, Stop> {
     let Some(occurrence) = self.builder.occurrence(condition) else {
-      self.known = false;
       return Ok(None);
     };
     let at = occurrence.location;
@@ -699,7 +667,6 @@ impl Select<'_, '_, '_, '_> {
         Chosen::Refused => say::no_choice(at),
       },
     };
-    self.known = false;
     self.held_back.note(condition, report);
     Ok(None)
   }
@@ -1058,8 +1025,6 @@ impl Select<'_, '_, '_, '_> {
         self.no_argument(member, def, one, &taken, &given);
       }
     }
-    // What is chosen does not turn on the type of one that is not given.
-    let known = self.known;
     for (name, argument) in taken {
       if !given.contains(&name)
         && !self.values.defaults.contains_key(&argument)
@@ -1070,7 +1035,6 @@ impl Select<'_, '_, '_, '_> {
         self.lacking.insert(id);
       }
     }
-    self.known = known;
     Ok(())
   }
 
@@ -1083,19 +1047,6 @@ impl Select<'_, '_, '_, '_> {
     field: SelectedField,
     ty: TyId,
   ) -> Result<Option<TyId>, Stop> {
-    let (held, chosen) = self.chosen_of(ty)?;
-    match (chosen, selection.braces) {
-      (Chosen::Something, Some(_)) => return Ok(Some(held.ty)),
-      (Chosen::Something, None) => self.no_braces(selection, field, held)?,
-      (Chosen::Nothing, Some(at)) => self.leaf_braces(field, ty, at),
-      (Chosen::Nothing, None) => {}
-      (Chosen::Neither | Chosen::Refused, _) => self.pass_over(selection.location),
-    }
-    Ok(None)
-  }
-
-  /// What a field of type `ty` holds, and what can be chosen from it.
-  fn chosen_of(&mut self, ty: TyId) -> Result<(Held, Chosen), Stop> {
     let held = self.held(ty)?;
     // One that no field can have is refused by the rule on what a member is of: where the field is
     // declared or, where type arguments make it so, at the type that they are written in.
@@ -1104,7 +1055,14 @@ impl Select<'_, '_, '_, '_> {
     } else {
       Chosen::Refused
     };
-    Ok((held, chosen))
+    match (chosen, selection.braces) {
+      (Chosen::Something, Some(_)) => return Ok(Some(held.ty)),
+      (Chosen::Something, None) => self.no_braces(selection, field, held)?,
+      (Chosen::Nothing, Some(at)) => self.leaf_braces(field, ty, at),
+      (Chosen::Nothing, None) => {}
+      (Chosen::Neither | Chosen::Refused, _) => self.pass_over(selection.location),
+    }
+    Ok(None)
   }
 
   /// What `ty` holds under its lists, its sets, its maps, whose values count, and `NonZero`: each of
@@ -1347,8 +1305,7 @@ impl Select<'_, '_, '_, '_> {
 
   /// Reports the fragments that all come back to one another by `spreads`, once for all of them,
   /// by whichever spreads: also by one that can bring nothing where it stands, as GraphQL has it.
-  /// Each of them is marked in `refused`.
-  fn circles(&mut self, spreads: &Spreads, refused: &mut [bool]) {
+  fn circles(&mut self, spreads: &Spreads) {
     if spreads.edges.is_empty() {
       return;
     }
@@ -1362,7 +1319,6 @@ impl Select<'_, '_, '_, '_> {
     // how each fragment was reached.
     let mut reached: Vec<Option<Edge>> = vec![None; count];
     let mut said: Vec<Vec<Edge>> = Vec::new();
-    let mut circular: Vec<bool> = vec![false; count];
     for least in 0..dense(count) {
       if of(least) != Some(least) {
         continue;
@@ -1398,12 +1354,6 @@ impl Select<'_, '_, '_, '_> {
       }
       way.reverse();
       said.push(way);
-      if let Some(circular) = circular.get_mut(least as usize) {
-        *circular = true;
-      }
-    }
-    for (group, refused) in group.iter().zip(refused) {
-      *refused |= circular.get(*group as usize) == Some(&true);
     }
     for way in said {
       self.spreads_itself(&way);
