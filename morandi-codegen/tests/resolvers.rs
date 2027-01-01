@@ -1654,12 +1654,87 @@ fn reserved_morandi_prefix_is_refused_in_attribute_arguments_and_derived_names()
 
 /// Extracts the text inside `///` doc comments from `file`.
 fn doc_comments(file: &str) -> String {
-  file
-    .lines()
-    .filter_map(|line| line.trim_start().strip_prefix("///"))
-    .map(|line| line.strip_prefix(' ').unwrap_or(line))
-    .collect::<Vec<_>>()
-    .join("\n")
+  fn push_attrs(attrs: &[syn::Attribute], out: &mut Vec<String>) {
+    for attr in attrs {
+      match &attr.meta {
+        syn::Meta::NameValue(nv) if nv.path.is_ident("doc") => {
+          if let syn::Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Str(s),
+            ..
+          }) = &nv.value
+          {
+            let text = s.value();
+            out.push(text.strip_prefix(' ').unwrap_or(&text).to_owned());
+          }
+        }
+        syn::Meta::List(list) if list.path.is_ident("cfg_attr") => {
+          let Ok(args) = list.parse_args_with(
+            syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+          ) else {
+            continue;
+          };
+          if let Some(syn::Meta::NameValue(nv)) = args.iter().nth(1)
+            && nv.path.is_ident("doc")
+            && let syn::Expr::Lit(syn::ExprLit {
+              lit: syn::Lit::Str(s),
+              ..
+            }) = &nv.value
+          {
+            out.push(s.value());
+          }
+        }
+        _ => {}
+      }
+    }
+  }
+  fn walk_items(items: &[syn::Item], out: &mut Vec<String>) {
+    for item in items {
+      match item {
+        syn::Item::Mod(m) => {
+          push_attrs(&m.attrs, out);
+          if let Some((_, inner)) = &m.content {
+            walk_items(inner, out);
+          }
+        }
+        syn::Item::Trait(t) => {
+          push_attrs(&t.attrs, out);
+          for member in &t.items {
+            if let syn::TraitItem::Fn(f) = member {
+              push_attrs(&f.attrs, out);
+            }
+          }
+        }
+        syn::Item::Struct(s) => {
+          push_attrs(&s.attrs, out);
+          for field in &s.fields {
+            push_attrs(&field.attrs, out);
+          }
+        }
+        syn::Item::Enum(e) => {
+          push_attrs(&e.attrs, out);
+          for variant in &e.variants {
+            push_attrs(&variant.attrs, out);
+          }
+        }
+        syn::Item::Impl(imp) => {
+          push_attrs(&imp.attrs, out);
+          for member in &imp.items {
+            if let syn::ImplItem::Fn(f) = member {
+              push_attrs(&f.attrs, out);
+            }
+          }
+        }
+        syn::Item::Fn(f) => push_attrs(&f.attrs, out),
+        syn::Item::Type(t) => push_attrs(&t.attrs, out),
+        syn::Item::Const(c) => push_attrs(&c.attrs, out),
+        _ => {}
+      }
+    }
+  }
+  let parsed = syn::parse_file(file).expect("generated file parses");
+  let mut out = Vec::new();
+  walk_items(&parsed.items, &mut out);
+  out.join("\n")
 }
 
 #[test]
