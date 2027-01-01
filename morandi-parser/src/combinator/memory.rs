@@ -31,8 +31,31 @@ pub(crate) fn make_room<'inp, C: Context<'inp>, T>(
   Ok(())
 }
 
-/// A list that begins with `first` and most often ends there, as the segments of a path do.
-#[cfg(feature = "graphqlx")]
+/// As [`make_room`], reserving room for one element alone on the first allocation.
+///
+/// For lists that almost always carry a single item, such as argument lists, reserving exact
+/// capacity on the first element avoids `Vec`'s four-element initial allocation while still growing
+/// amortized from the second element onward.
+#[inline(always)]
+pub(crate) fn make_room_short<'inp, C: Context<'inp>, T>(
+  inp: &mut Input<'inp, C>,
+  list: &mut Vec<T, C::Alloc>,
+) -> PResult<'inp, (), C> {
+  if list.len() == list.capacity() {
+    let reserved = if list.capacity() == 0 {
+      list.try_reserve_exact(1)
+    } else {
+      list.try_reserve(1)
+    };
+    if reserved.is_err() {
+      return Err(inp.out_of_memory());
+    }
+  }
+  Ok(())
+}
+
+/// A list that begins with `first` and most often ends there, as a directive run or the segments of
+/// a path do.
 #[inline(always)]
 pub(crate) fn list_of<'inp, C: Context<'inp>, T>(
   inp: &mut Input<'inp, C>,

@@ -16,7 +16,7 @@ use super::{
   value::{const_value, refuse_expression_after, schema_value, value},
 };
 use crate::{
-  combinator::{Enclosed, enclosed, list},
+  combinator::{Enclosed, enclosed_short, list},
   graphqlx::{
     ast::{Argument, Arguments, ConstArgument, ConstArguments},
     error::Expectation,
@@ -87,7 +87,7 @@ where
 pub(super) fn committed_arguments<'inp, C: GraphqlxContext<'inp>>(
   inp: &mut GraphqlxInput<'inp, C>,
 ) -> PResult<'inp, Arguments<C::Slice, SimpleSpan, C::Alloc>, C> {
-  let Enclosed { span, elements, .. } = enclosed::<C, Paren, _>(inp, |inp, _, arguments| {
+  let Enclosed { span, elements, .. } = enclosed_short::<C, Paren, _>(inp, |inp, _, arguments| {
     arguments.push(argument(inp)?);
     Ok(true)
   })?;
@@ -103,7 +103,7 @@ pub(super) fn committed_const_arguments<'inp, C, const SCHEMA: bool>(
 where
   C: GraphqlxContext<'inp>,
 {
-  let Enclosed { span, elements, .. } = enclosed::<C, Paren, _>(inp, |inp, _, arguments| {
+  let Enclosed { span, elements, .. } = enclosed_short::<C, Paren, _>(inp, |inp, _, arguments| {
     if SCHEMA {
       refuse_expression_after(inp)?;
     }
