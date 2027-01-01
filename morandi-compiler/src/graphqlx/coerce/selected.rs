@@ -38,7 +38,7 @@ use crate::graphqlx::{
 };
 
 use super::{
-  Asks, Coercion, Mode, Reading, SchemaCode, Site, Why,
+  Asks, Coercion, Ident, MemberIdent, Mode, Reading, SchemaCode, Site, Why,
   classify::{At, Class, Forbid, GivenField},
 };
 
@@ -317,6 +317,13 @@ impl Coercion<'_, '_, '_> {
       opens: false,
     };
     self.reads_as_null(root).ok()
+  }
+
+  /// What tells the variable `row` of the variables from another: its name, which is one of the
+  /// operation that the request asks.
+  pub(super) fn variable_ident(&self, row: u32) -> Option<MemberIdent> {
+    let variable = self.raw.variables.get(row as usize)?;
+    Some(MemberIdent::of(Ident::Variable(variable.name)))
   }
 
   /// What the variable `row` of the variables is, in the model.

@@ -306,6 +306,99 @@ fn what_does_not_fit_is_refused() {
   }
 }
 
+/// A variable is one value, whatever that is: a set that has it twice holds an element twice, and a
+/// map that has it as two keys a key. Of two variables, and of one beside what is written, nobody
+/// knows it. It is said as it is of a value that is written twice, at the later.
+#[test]
+fn a_collection_holds_a_variable_once() {
+  let many: Vec<String> = (0..70).map(|at| format!("$v{at}")).collect();
+  let declared: Vec<String> = many.iter().map(|one| format!("{one}: string!")).collect();
+  let (many, declared) = (many.join(", "), declared.join(", "));
+  for (document, twice) in [
+    (
+      String::from("query Q($a: string!) { mark(stars: 1, tags: set!{ $a, $a }) }"),
+      Some("$a"),
+    ),
+    (
+      String::from(
+        "query Q($a: string!, $b: string!) { \
+         mark(stars: 1, prices: map!{ $a => 1, $b => 1, $a => 2 }) }",
+      ),
+      Some("$a"),
+    ),
+    // One of a fragment, which the operation declares.
+    (
+      String::from("fragment F on Query { mark(stars: 1, tags: set!{ \"a\", $a, $a }) }"),
+      Some("$a"),
+    ),
+    (
+      format!("query Q({declared}) {{ mark(stars: 1, tags: set!{{ {many}, $v7 }}) }}"),
+      Some("$v7"),
+    ),
+    (
+      format!("query Q({declared}) {{ mark(stars: 1, tags: set!{{ {many} }}) }}"),
+      None,
+    ),
+    (
+      String::from(
+        "query Q($a: string!, $b: string!, $n: i32!) { mark(stars: 1, \
+         tags: set!{ $a, $b, \"$a\", \"a\" }, prices: map!{ $a => $n, $b => $n, \"a\" => $n }) }",
+      ),
+      None,
+    ),
+  ] {
+    let analysis = shop(&document);
+    let found: Vec<(&str, usize, usize)> = analysis
+      .diagnostics()
+      .iter()
+      .map(|report: &Diagnostic| {
+        let start = |at: Location| at.span().expect("a place in the file").start();
+        let first = report.labels_iter().next().expect("a label at the first");
+        (
+          report.code().as_str(),
+          start(report.primary()),
+          start(first.location()),
+        )
+      })
+      .collect();
+    let expected: Vec<(&str, usize, usize)> = twice
+      .into_iter()
+      .map(|name: &str| {
+        // Behind the variables that the operation declares.
+        let body = document.find("mark").expect("the field");
+        let places = document[body..].match_indices(name);
+        let places: Vec<usize> = places
+          .map(|(at, _)| body + at)
+          .filter(|&at| !document[at + name.len()..].starts_with(|c: char| c.is_ascii_digit()))
+          .collect();
+        (
+          COLLECTION,
+          *places.last().expect("the later"),
+          *places.first().expect("the first"),
+        )
+      })
+      .collect();
+    assert_eq!(found, expected, "{document}");
+  }
+  // In a union it says as little of the member as what is written, and is as little of one.
+  for members in ["HashSet<string> | i32", "HashSet<string> | HashSet<i32>"] {
+    let said = |twice: &str| {
+      let document = format!(
+        "union Tags = {members} extend type Query {{ tagged(by: Tags): i32 }} \
+         query Q($a: string!) {{ mark(stars: 1, tags: set!{{ $a }}) tagged(by: set!{{ {twice} }}) }}"
+      );
+      let analysis = shop(&document);
+      reported(&analysis, &document)
+        .into_iter()
+        .map(|(code, _)| code)
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(said("$a, \"b\""), [""; 0], "{members}");
+    assert_eq!(said("$a, $a"), said("\"a\", \"a\""), "{members}");
+    assert_eq!(said("$a, $a").len(), 1, "{members}");
+  }
+}
+
 /// A union takes a variable of its own type; what an object holds says its member, a variable in it
 /// among the rest; and one of a member's type is of that type alone.
 #[test]

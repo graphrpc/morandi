@@ -181,9 +181,9 @@ pub enum DiagnosticKind {
   /// keeps an extern one's literal that is no collection literal as written. Either is
   /// unresolved, and nothing it holds is a value of its own. Or a set literal that holds
   /// one element twice, or a map literal that holds one key twice, two being one when their
-  /// coerced values are, `1` and `0x1` one integer and `"4"` and `4` one `id`: reported at the
-  /// later occurrence, with a label at the first, where the literal is written; the literal keeps
-  /// everything it holds.
+  /// coerced values are, `1` and `0x1` one integer and `"4"` and `4` one `id`, and when they are
+  /// one variable: reported at the later occurrence, with a label at the first, where the literal
+  /// is written; the literal keeps everything it holds.
   CollectionLiteral,
   /// A constant's value does not fit the type the constant declares. Reported at the value, whose
   /// value row is unresolved.

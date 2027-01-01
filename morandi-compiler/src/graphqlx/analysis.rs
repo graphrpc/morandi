@@ -466,8 +466,8 @@ impl Analysis {
 ///   collection of its shape is expected, is `collection-literal`, except that under
 ///   [`Options::extern_collections_as_written`] an extern collection, one its own package binds
 ///   with `@extern`, keeps any literal that is no collection literal and not `null` as written; an
-///   element or a key written twice is `collection-literal` too, told by its coerced value, at the
-///   later occurrence. `TypeRef` takes a path,
+///   element or a key written twice is `collection-literal` too, told by its coerced value, or as
+///   the same variable, at the later occurrence. `TypeRef` takes a path,
 ///   resolved as a type where it is written, that names a definition of any kind. A union takes a
 ///   value of one of its flattened members: the member the type written before it says; else the
 ///   one it fits exactly, a literal by its own type, a list, a set or a map element by element, an
