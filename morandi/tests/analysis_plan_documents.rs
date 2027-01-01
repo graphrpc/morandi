@@ -7,8 +7,9 @@ use std::collections::BTreeSet;
 
 use morandi::{
   analysis::graphqlx::{
-    Analysis, Def, Diagnostic, DiagnosticKind, Layout, Limits, Lowering, Model, Namespace, Options,
-    Package, PlaceId, Side, SourceFile, SourceId, Tier, TyId, TyKind, ValueKind, analyze,
+    Analysis, Def, Diagnostic, DiagnosticKind, IntegerProvider, Layout, Limits, Lowering, Model,
+    Namespace, Options, Package, PlaceId, Side, SourceFile, SourceId, Tier, TyId, TyKind,
+    ValueKind, analyze,
     plan::{Below, Bound, Place, Site, When},
     schema, test_support, validation,
   },
@@ -2535,6 +2536,62 @@ fn what_is_said() {
   }
 }
 
+/// The fewest steps within which `analysis` says nothing of a limit.
+fn steps(analysis: impl Fn(&Limits) -> Analysis) -> u32 {
+  let fits = |max: u32| {
+    let analysis = analysis(&Limits::new().with_max_selection_steps(max));
+    let mut reports = analysis.diagnostics().iter();
+    !reports.any(|report: &Diagnostic| report.code().as_str() == LIMIT)
+  };
+  let (mut few, mut enough) = (0, 1 << 20);
+  assert!(fits(enough));
+  while enough - few > 1 {
+    let half = few + (enough - few) / 2;
+    if fits(half) {
+      enough = half;
+    } else {
+      few = half;
+    }
+  }
+  enough
+}
+
+/// What is compared of two values is paid for by its length, whichever of them is the longer: what
+/// stands between the tokens of a literal too, the names in one, and the octets of a number.
+#[test]
+fn what_is_compared_is_paid_for_by_its_length() {
+  let two = |one: &str, other: &str| {
+    let document = format!("query Q {{ any(of: {one}) any(of: {other}) }}");
+    steps(|limits: &Limits| within(&document, limits))
+  };
+  let few = two("[1, 2]", "[1  2]");
+  let wide = format!("[1, 2{}]", " ".repeat(64_000));
+  let (first, second) = (two(&wide, "[1, 2]"), two("[1, 2]", &wide));
+  assert!(first >= few + 1_000, "{few} and {first}");
+  assert_eq!(first, second);
+  // These are two values, and are held against each other as they are written besides.
+  let few = two("{ a: 1 }", "{ b: 1 }");
+  let long = format!("{{ {}: 1 }}", "b".repeat(64_000));
+  let (first, second) = (two(&long, "{ a: 1 }"), two("{ a: 1 }", &long));
+  assert!(first >= few + 2_000, "{few} and {first}");
+  assert!(second >= few + 2_000, "{few} and {second}");
+
+  let numbers = |digits: usize| {
+    let number = "9".repeat(digits);
+    let text =
+      format!("type Query {{ f(n: u65536): i32 }} query Q {{ f(n: {number}) f(n: {number}) }}");
+    steps(|limits: &Limits| {
+      let root: Package<&str> = Package::new("app", Layout::Flat, Tier::Std)
+        .with_integers(IntegerProvider::numo())
+        .with_files([SourceFile::new("app.graphqlx", text.as_str())]);
+      analyze(&root, &[], limits, &Options::new())
+    })
+  };
+  // Of 2 000 digits are 831 octets.
+  let (few, many) = (numbers(1), numbers(2_000));
+  assert!(many >= few + 12, "{few} and {many}");
+}
+
 /// The interfaces of an object are told once, in however many spellings the object is written.
 #[test]
 fn an_object_in_many_spellings_has_its_interfaces_once() {
@@ -2615,21 +2672,8 @@ fn the_conditions_of_a_way_are_paid_for() {
       ));
     }
     document.push_str(&format!("fragment F{count} on Query {{ node {{ id }} }}\n"));
-    let fits = |max: u32| {
-      let limits = Limits::new().with_max_selection_steps(max);
-      within(&document, &limits).is_ok()
-    };
-    let (mut few, mut enough) = (0, 1 << 20);
-    assert!(fits(enough), "{document}");
-    while enough - few > 1 {
-      let half = few + (enough - few) / 2;
-      if fits(half) {
-        enough = half;
-      } else {
-        few = half;
-      }
-    }
-    enough
+    assert!(shop(&document).is_ok(), "{document}");
+    steps(|limits: &Limits| within(&document, limits))
   };
   let (few, many) = (needed(24), needed(48));
   assert!(many > 5 * few, "{few} and {many}");

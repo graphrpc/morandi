@@ -464,10 +464,14 @@ impl Planner<'_, '_, '_, '_, '_> {
           if values.len() != others.len() {
             return Ok(false);
           }
-          let others: BTreeMap<&[u8], u32> = raw.names(first_other, b.source).zip(others).collect();
+          let mut by_name: BTreeMap<&[u8], u32> = BTreeMap::new();
+          for (name, value) in raw.names(first_other, b.source).zip(others) {
+            budget.pay_for(name.len() / TEXT_STEP)?;
+            by_name.insert(name, value);
+          }
           for (name, value) in raw.names(first, a.source).zip(values) {
             budget.pay_for(name.len() / TEXT_STEP)?;
-            let Some(&other) = others.get(name) else {
+            let Some(&other) = by_name.get(name) else {
               return Ok(false);
             };
             pending.push((value, other));

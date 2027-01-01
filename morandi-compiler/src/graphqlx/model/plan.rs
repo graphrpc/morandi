@@ -688,6 +688,7 @@ fn same_value<E>(
       }
       (ValueKind::Variable(one), ValueKind::Variable(other)) => one.name() == other.name(),
       (ValueKind::Int(one), ValueKind::Int(other)) => {
+        text(one.magnitude().len())?;
         one.is_negative() == other.is_negative() && one.magnitude() == other.magnitude()
       }
       (ValueKind::Float(one), ValueKind::Float(other)) => {
@@ -702,7 +703,8 @@ fn same_value<E>(
         one == other
       }
       (ValueKind::Literal(one), ValueKind::Literal(other)) => {
-        text(one.text().len())?;
+        // Two of one value can be of any two lengths, by what stands between their tokens.
+        text(one.text().len().saturating_add(other.text().len()))?;
         one.kind() == other.kind() && same_tokens(one.text(), other.text())
       }
       (ValueKind::Unresolved, _) | (_, ValueKind::Unresolved) => {
