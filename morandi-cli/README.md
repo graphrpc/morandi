@@ -83,7 +83,8 @@ root = "app"
 | `waive` | none | codes of morandi's that do not stop the run |
 | `base-form` | `"package"` | `"file"` for GraphQL |
 | `[output.base-names]`: `package`, `file`, `rust`, `default-directive`, `default-literal` | the library's | the names of the base's package, file and definitions |
-| `scope`, `vitrina`, `tier` | the library's | the scope marker's name, the path to vitrina, the tree's tier |
+| `scope`, `vitrina`, `packvec`, `tier` | the library's | the scope marker's name, the paths to vitrina and to packvec, the tree's tier |
+| `text-params` | off | the path of a trait: `new`, `set_x` and `with_x` take an `impl` of it for a `String` and an `ID` of the schema, as `"::morandi_resolver::IntoText"` |
 | `[output.derives]`: `structs`, `unit-enums`, `value-enums` | the library's | lists of derive paths |
 | `accessors` | none | the families of accessors that are written beside what every type has, each by its name, such as `["set", "vec"]`, or `["all"]` |
 | `[output.interfaces]`: `ext-trait`, `value-enum`, `ext-suffix`, `value-suffix` | the library's | what an interface is written as |
