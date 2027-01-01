@@ -11,7 +11,7 @@
 //! within half an `f64` step of the midpoint of two `f32`s would round to the wrong one. Its range
 //! in `f32` is whether its `f32` is finite.
 
-use std::vec::Vec;
+use std::{format, vec::Vec};
 
 use morandi_lexer::{DecimalFloat, NORMALIZED_FLOAT_LEN, normalize_decimal_float};
 
@@ -163,6 +163,72 @@ pub(super) fn decimal_cost(significant: u64) -> u64 {
   let chunks = significant.div_ceil(9);
   let limbs = significant.saturating_mul(3322) / 32_000 + 2;
   chunks.saturating_mul(limbs)
+}
+
+/// The most bytes that an integer's digits are written in, its sign among them, `bytes` being the
+/// length of its magnitude.
+pub(super) fn decimal_len(bytes: usize) -> u64 {
+  // In `u64` whatever a `usize` holds, so that what it costs is the same on every target.
+  (bytes as u64).saturating_mul(8).saturating_mul(30_103) / 100_000 + 2
+}
+
+/// The steps it costs to write a magnitude of `bytes` bytes in decimal: none when it is a `u128`,
+/// and otherwise what [`decimal_cost`] says of the digits it has, the way back being as long.
+pub(super) fn digits_cost(bytes: usize) -> u64 {
+  if bytes <= 16 {
+    return 0;
+  }
+  decimal_cost(decimal_len(bytes))
+}
+
+/// Appends to `out` the digits in decimal of the integer whose magnitude is `magnitude`,
+/// little-endian, below zero when `negative`.
+pub(super) fn write_decimal(negative: bool, magnitude: &[u8], out: &mut Vec<u8>) {
+  let groups = nines(magnitude);
+  let Some((first, rest)) = groups.split_last() else {
+    out.push(b'0');
+    return;
+  };
+  if negative {
+    out.push(b'-');
+  }
+  out.extend_from_slice(format!("{first}").as_bytes());
+  for group in rest.iter().rev() {
+    out.extend_from_slice(format!("{group:09}").as_bytes());
+  }
+}
+
+/// The digits of `magnitude`, little-endian, nine in each group, the last nine first; none for
+/// zero. It divides again and again, which for the widest integer there is, of 65536 bits, is two
+/// million small steps.
+pub(crate) fn nines(magnitude: &[u8]) -> Vec<u32> {
+  const GROUP: u64 = 1_000_000_000;
+  let mut limbs: Vec<u32> = magnitude
+    .chunks(4)
+    .map(|octets: &[u8]| {
+      let mut limb = [0u8; 4];
+      limb[..octets.len()].copy_from_slice(octets);
+      u32::from_le_bytes(limb)
+    })
+    .collect();
+  let mut groups: Vec<u32> = Vec::new();
+  while limbs.last() == Some(&0) {
+    limbs.pop();
+  }
+  while !limbs.is_empty() {
+    let mut left: u64 = 0;
+    for limb in limbs.iter_mut().rev() {
+      let value = (left << 32) | u64::from(*limb);
+      // What is left is below the divisor, so the quotient has 32 bits at most.
+      *limb = (value / GROUP) as u32;
+      left = value % GROUP;
+    }
+    groups.push(left as u32);
+    while limbs.last() == Some(&0) {
+      limbs.pop();
+    }
+  }
+  groups
 }
 
 /// Appends to `out` the magnitude of `text`, an integer literal of `radix` that [`scan`] read with

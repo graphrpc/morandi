@@ -73,7 +73,7 @@ use tokora::{
 
 use super::{
   builtin::{CORE, DIRECTIVE, TYPE, available, intrinsic, spelled, written},
-  code::{DiagnosticKind, schema},
+  code::{DiagnosticKind, schema, validation},
   collect::refused,
   declare::{Binding, Child, Declarations, ModuleEntry},
   diagnostic::{Diagnostic, Excerpt, Message, Reporter},
@@ -85,6 +85,10 @@ use super::{
   set::{PackageView, ROOT},
   source::SourceMap,
 };
+
+/// What a search for a near miss is offered in place of a name that is given already, and is not to be
+/// proposed again: it still spends one of the budget's comparisons.
+pub(crate) const GIVEN: &[u8] = &[];
 
 /// Every module's scope, and what resolves a path written in one.
 pub(crate) struct Scopes<'x> {
@@ -253,8 +257,54 @@ pub(crate) enum Position {
   UnionMember,
   /// A root operation's type: `morandi::schema::undefined-root-operation-type`.
   RootOperation,
+  /// The type that a fragment or an inline fragment is on:
+  /// `morandi::validation::fragment-spread-type-existence`.
+  Condition,
+  /// A type within the one that a fragment or an inline fragment is on, with the same code.
+  InCondition,
+  /// A variable's type, or one within it: `morandi::validation::variables-are-input-types`.
+  Variable,
   /// A place GraphQL does not have: `morandi::graphqlx::unresolved-path` however the path is written.
   Other,
+}
+
+impl Position {
+  /// Where what a type that stands here nests is written: a list's element, and a type argument.
+  pub(crate) const fn nested(self) -> Self {
+    match self {
+      Self::Condition | Self::InCondition => Self::InCondition,
+      Self::Variable => self,
+      _ => Self::Type,
+    }
+  }
+}
+
+/// Which names of the type namespace a suggestion may write.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kinds {
+  /// Whatever there is.
+  Any,
+  /// A type, and what a path goes on from.
+  Types,
+  /// What a fragment may be on: an object, an interface or a union.
+  Composite,
+  /// A type of what is given: none that only an answer has.
+  Given,
+  /// A module or a package, which alone a path goes on from.
+  Modules,
+}
+
+impl Kinds {
+  /// Those that may stand where `wanted` is wanted at `position`.
+  const fn of(wanted: Wanted, position: Position) -> Self {
+    match (wanted, position) {
+      (Wanted::Type, Position::Condition) => Self::Composite,
+      (Wanted::Type, Position::Variable) => Self::Given,
+      (Wanted::Type, _) => Self::Types,
+      (Wanted::Module, _) => Self::Modules,
+      (Wanted::TypeOrConstant | Wanted::Directive, _) => Self::Any,
+    }
+  }
 }
 
 /// One question to the resolver: where a path is written, and what is wanted of it.
@@ -487,6 +537,18 @@ pub(crate) struct ParentLevels {
   pub(crate) count: usize,
   /// Where it is written.
   pub(crate) at: Location,
+}
+
+/// The most bytes that a path may have where a help writes it, each `::` among them. A longer one
+/// would be copied into each report that names it, and nobody reads it there.
+const PATH_SHOWN: usize = 128;
+
+/// How a module names a type.
+pub(crate) enum Spelled {
+  /// By this path.
+  Path(String),
+  /// By a path that is too long for a help.
+  Longer,
 }
 
 /// One segment of a path: its spelling and where it is written.
@@ -1211,6 +1273,31 @@ impl Scopes<'_> {
       )
   }
 
+  /// Whether a suggestion of `kinds` may write the name of `target`.
+  fn may_stand(&self, names: &ModelBuilder, target: Target, kinds: Kinds) -> bool {
+    let def = match target {
+      Target::Def(def) => def,
+      Target::Module(_) => return !matches!(kinds, Kinds::Composite | Kinds::Given),
+      Target::NonZero(_) => return !matches!(kinds, Kinds::Composite | Kinds::Modules),
+    };
+    match kinds {
+      Kinds::Any => true,
+      Kinds::Types => !self.no_type(names, def),
+      Kinds::Composite => matches!(
+        names.def_kind(def),
+        Some(DefKind::Object | DefKind::Interface | DefKind::Union)
+      ),
+      Kinds::Given => {
+        !self.no_type(names, def)
+          && !matches!(
+            names.def_kind(def),
+            Some(DefKind::Object | DefKind::Interface)
+          )
+      }
+      Kinds::Modules => false,
+    }
+  }
+
   /// Whether the package at `package` may have `def`: any definition but a primitive whose width
   /// neither `core` nor the package's integer provider gives.
   fn usable(&self, def: DefId, package: usize) -> Result<(), Why<'static>> {
@@ -1515,7 +1602,7 @@ impl Scopes<'_> {
       text: message,
       help,
     } = self.explain(names, module, position, failure);
-    let help = match self.suggest(names, module, failure, params) {
+    let help = match self.suggest(names, module, position, failure, params) {
       Some(suggestion) => Cow::Owned(format!("did you mean {suggestion}? {help}")),
       None => help,
     };
@@ -1913,7 +2000,7 @@ impl Scopes<'_> {
   /// at all for a name that is not searched for.
   ///
   /// Lowering asks it what an unknown argument of a directive application may have meant, among
-  /// the directive's arguments.
+  /// the directive's arguments. One that is not to be proposed is offered as [`GIVEN`].
   pub(crate) fn nearest<'c>(
     &self,
     wanted: &'c [u8],
@@ -1931,12 +2018,118 @@ impl Scopes<'_> {
     search.found()
   }
 
+  /// How many steps [`spelled`](Self::spelled) takes for `def` in the module `from`: one for each
+  /// glob there, which may bring the name; and for each name on the path one, and one more for each
+  /// 64 bytes of it.
+  pub(crate) fn spelling_steps(&self, names: &ModelBuilder, from: ModuleId, def: DefId) -> usize {
+    let globs = GlobKey {
+      module: from,
+      target: ModuleId::new(0),
+    }..=GlobKey {
+      module: from,
+      target: ModuleId::new(u32::MAX),
+    };
+    let globs = self.globs.range(globs).count();
+    globs.saturating_add(self.path_steps(names, def))
+  }
+
+  /// How many steps [`place`](Self::place) takes for `def`: for each name on its path one, and one
+  /// more for each 64 bytes of it.
+  pub(crate) fn path_steps(&self, names: &ModelBuilder, def: DefId) -> usize {
+    let names = self.path_of(names, def).into_iter();
+    names.fold(0, |steps: usize, name: &[u8]| {
+      steps.saturating_add(1).saturating_add(name.len() / 64)
+    })
+  }
+
+  /// The names on the path of `def` from the root of its package, which comes first: the package,
+  /// the modules, and `def`.
+  fn path_of<'n>(&'n self, names: &'n ModelBuilder, def: DefId) -> Vec<&'n [u8]> {
+    let mut path = vec![names.def_name(def)];
+    let mut at = names.def_module(def);
+    while let Some(module) = at.and_then(|at: ModuleId| self.modules.get(at.get() as usize)) {
+      path.push(match module.name {
+        Some(name) => names.spelling(name),
+        None => self.packages[module.package].name,
+      });
+      at = module.parent;
+    }
+    path.reverse();
+    path
+  }
+
+  /// Where `def` stands, for a message about one that no path names, or one too long to be written:
+  /// the package, the modules and its name, and of a long text both ends.
+  pub(crate) fn place(&self, names: &ModelBuilder, def: DefId) -> String {
+    format!("{}", Excerpt(&self.path_of(names, def).join(&b"::"[..])))
+  }
+
+  /// How a path that stands in the module `from` names `def`, a type: by its name alone where that
+  /// means it there; else from `~`, its package's root module, or from `^::` and a package that the
+  /// one of `from` may reach. `None` for one that no path there names: one of a package that is out
+  /// of reach, or one that was refused its name.
+  pub(crate) fn spelled(
+    &self,
+    names: &ModelBuilder,
+    from: ModuleId,
+    def: DefId,
+  ) -> Option<Spelled> {
+    let segment = |name| Segment {
+      name,
+      at: Location::entire(0),
+    };
+    let request = Request {
+      module: from,
+      source: SourceId::new(0),
+      wanted: Wanted::Type,
+      position: Position::Other,
+      params: &[],
+    };
+    let means = |root: Root, segments: &[Segment<'_>]| {
+      self.resolve_segments_silent(names, &request, root, segments) == Resolved::Def(def)
+    };
+    // The package comes first, and `def` last.
+    let path: Vec<Segment<'_>> = self.path_of(names, def).into_iter().map(segment).collect();
+    let own = names
+      .def_module(def)
+      .map(|module: ModuleId| self.package_of(module));
+    let (root, sign, segments) = if means(Root::Relative, path.last_chunk::<1>()?) {
+      (Root::Relative, "", path.last_chunk::<1>()?.as_slice())
+    } else if own == Some(self.package_of(from)) {
+      (Root::Package, "~::", path.get(1..)?)
+    } else {
+      (Root::Dependency, "^::", path.as_slice())
+    };
+    if !means(root, segments) {
+      return None;
+    }
+    let between = "::".len().saturating_mul(segments.len().saturating_sub(1));
+    let bytes = segments.iter().fold(
+      sign.len().saturating_add(between),
+      |bytes: usize, segment: &Segment<'_>| bytes.saturating_add(segment.name.len()),
+    );
+    if bytes > PATH_SHOWN {
+      return Some(Spelled::Longer);
+    }
+    let mut out = String::from(sign);
+    for (index, segment) in segments.iter().enumerate() {
+      if index > 0 {
+        out.push_str("::");
+      }
+      out.push_str(&format!("{}", Excerpt(segment.name)));
+    }
+    Some(Spelled::Path(out))
+  }
+
   /// The near miss of `failure`'s name, written in `module` where `params` are the generic
   /// parameters in scope, quoted as a message quotes it: the nearest name visible there, of the
   /// namespace wanted, when one is within reach and the budget lasts.
   ///
-  /// A first segment's candidates are its scope's names: the generic parameters where a type or a
-  /// module is wanted, the module's declarations, child modules, explicit `use` bindings and
+  /// Only a name of a kind that may stand at `position` is one, as [`Kinds`] says: of what a path
+  /// goes on from, a module or a package alone.
+  ///
+  /// A first segment's candidates are its scope's names: the generic parameters where a type is
+  /// wanted, the module's declarations, child modules, explicit `use` bindings and
   /// globs, the prelude, and the packages its package may reach where a module is wanted. A later
   /// segment's are the declarations and the child modules of the module before it; a package's
   /// after `^::`, the packages its package may reach. Once the budget is spent, nothing is looked
@@ -1945,6 +2138,7 @@ impl Scopes<'_> {
     &self,
     names: &ModelBuilder,
     module: ModuleId,
+    position: Position,
     failure: &Failure<'_>,
     params: &[ParamName<'_>],
   ) -> Option<String> {
@@ -1959,7 +2153,7 @@ impl Scopes<'_> {
     // directive alone is wanted, and bare in a `use` item's path, which names either namespace.
     let quoting = match failure.why {
       Why::NotInScope(ModuleWanted { module, wanted }) => {
-        if wanted != Wanted::Directive {
+        if !matches!(wanted, Wanted::Directive | Wanted::Module) {
           for &ParamName { spelling, .. } in params {
             if !search.open() {
               break;
@@ -1968,30 +2162,29 @@ impl Scopes<'_> {
           }
         }
         let packages = wanted == Wanted::Module;
-        let types_alone = wanted == Wanted::Type && self.has_others;
         self.offer_scope(
           &mut search,
           names,
           module,
           wanted.namespace(),
           packages,
-          types_alone,
+          Kinds::of(wanted, position),
         );
         wanted
       }
       Why::NothingInScope(module) => {
-        self.offer_scope(&mut search, names, module, TYPE, true, false);
-        self.offer_scope(&mut search, names, module, DIRECTIVE, false, false);
+        self.offer_scope(&mut search, names, module, TYPE, true, Kinds::Any);
+        self.offer_scope(&mut search, names, module, DIRECTIVE, false, Kinds::Any);
         Wanted::Module
       }
       Why::NotIn(NotInModule { module, wanted, .. }) => {
-        let types_alone = wanted == Wanted::Type && self.has_others;
-        self.offer_declared(&mut search, names, module, wanted.namespace(), types_alone);
+        let kinds = Kinds::of(wanted, position);
+        self.offer_declared(&mut search, names, module, wanted.namespace(), kinds);
         wanted
       }
       Why::NotDeclared(ModuleWithin { module, .. }) => {
-        self.offer_declared(&mut search, names, module, TYPE, false);
-        self.offer_declared(&mut search, names, module, DIRECTIVE, false);
+        self.offer_declared(&mut search, names, module, TYPE, Kinds::Any);
+        self.offer_declared(&mut search, names, module, DIRECTIVE, Kinds::Any);
         Wanted::Module
       }
       Why::UnknownPackage => {
@@ -2014,9 +2207,9 @@ impl Scopes<'_> {
     module: ModuleId,
     namespace: u8,
     packages: bool,
-    types_alone: bool,
+    kinds: Kinds,
   ) {
-    self.offer_declared(search, names, module, namespace, types_alone);
+    self.offer_declared(search, names, module, namespace, kinds);
     let from = ExplicitKey {
       module,
       namespace,
@@ -2035,7 +2228,7 @@ impl Scopes<'_> {
       if !search.open() {
         return;
       }
-      if types_alone && matches!(bound.target, Target::Def(def) if self.no_type(names, def)) {
+      if !self.may_stand(names, bound.target, kinds) {
         search.visit(&self.near);
         continue;
       }
@@ -2055,13 +2248,13 @@ impl Scopes<'_> {
       if !search.open() {
         return;
       }
-      self.offer_declared(search, names, target, namespace, types_alone);
+      self.offer_declared(search, names, target, namespace, kinds);
     }
     for &root in self.roots.iter().take(ROOT) {
       if !search.open() {
         return;
       }
-      self.offer_bindings(search, names, root, namespace, types_alone);
+      self.offer_bindings(search, names, root, namespace, kinds);
     }
     if packages && namespace == TYPE {
       self.offer_packages(search, self.package_of(module));
@@ -2069,17 +2262,17 @@ impl Scopes<'_> {
   }
 
   /// Offers `search` what `module` declares in `namespace`, its child modules included in the type
-  /// namespace.
+  /// namespace, where `kinds` may be one.
   fn offer_declared<'c>(
     &'c self,
     search: &mut near::Search<'c>,
     names: &'c ModelBuilder,
     module: ModuleId,
     namespace: u8,
-    types_alone: bool,
+    kinds: Kinds,
   ) {
-    self.offer_bindings(search, names, module, namespace, types_alone);
-    if namespace != TYPE {
+    self.offer_bindings(search, names, module, namespace, kinds);
+    if namespace != TYPE || matches!(kinds, Kinds::Composite | Kinds::Given) {
       return;
     }
     let from = self
@@ -2103,7 +2296,7 @@ impl Scopes<'_> {
     names: &'c ModelBuilder,
     module: ModuleId,
     namespace: u8,
-    types_alone: bool,
+    kinds: Kinds,
   ) {
     let from = self.bindings.partition_point(|binding: &Binding| {
       (binding.module, binding.namespace) < (module, namespace)
@@ -2115,7 +2308,7 @@ impl Scopes<'_> {
       if !search.open() {
         return;
       }
-      if types_alone && self.no_type(names, binding.def) {
+      if !self.may_stand(names, Target::Def(binding.def), kinds) {
         search.visit(&self.near);
         continue;
       }
@@ -2660,6 +2853,10 @@ fn graphql(position: Position) -> Option<(Code, &'static str)> {
       schema::UNDEFINED_ROOT_OPERATION_TYPE,
       "undefined root operation type",
     )),
+    Position::Condition | Position::InCondition => {
+      Some((validation::FRAGMENT_SPREAD_TYPE_EXISTENCE, "undefined type"))
+    }
+    Position::Variable => Some((validation::VARIABLES_ARE_INPUT_TYPES, "undefined type")),
     Position::Other => None,
   }
 }
