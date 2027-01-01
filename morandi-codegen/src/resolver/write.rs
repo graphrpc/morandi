@@ -951,7 +951,7 @@ fn method(
   )];
   if let Some(text) = field.description() {
     lines.push(String::new());
-    lines.extend(docs::rustdoc(text.text()));
+    lines.extend(docs::lines(text.text()));
   }
   Some(Method {
     signature,

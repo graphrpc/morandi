@@ -12,7 +12,7 @@ use vitrina_codegen::{EnumModel, ItemModel, VariantModel, ViewImpl};
 
 use crate::{
   DiagnosticKind, GenCx, Item, Items,
-  docs::{attribute, of_definition, rustdoc},
+  docs::{attribute, lines as doc_lines, of_definition},
   interfaces::{
     Entry, Instance,
     getters::{Getter, answer, read},
@@ -109,7 +109,7 @@ pub(crate) fn default_interface(cx: &mut GenCx<'_, '_>, def: Def<'_>) -> Items {
       continue;
     };
     let member = model.member(getter.field);
-    let docs = member.description().map(|text| rustdoc(text.text()));
+    let docs = member.description().map(|text| doc_lines(text.text()));
     let docs = lines(docs.unwrap_or_default());
     let deprecated = deprecated_attr(model, member);
     let (method, ty) = (&getter.method, &answer.ty);

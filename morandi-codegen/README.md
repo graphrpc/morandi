@@ -297,6 +297,7 @@ Under serde's derive alone, a nullable field with a default reads a missing key 
 
 Each item made for a definition ends its docs with where the schema defines it, as in
 ``Defined at `schema.graphqlx:12:3`.`` (`CodegenOptions::with_defined_at`).
+Schema descriptions are handed to rustdoc as written, so HTML in a description renders as HTML in the generated page, as in any Markdown viewer of a schema.
 
 The build helper also writes `<file_name>.spans.json` beside the file
 (`CodegenOptions::with_span_table`): for each item, field, variant and method, its lines, its bytes
