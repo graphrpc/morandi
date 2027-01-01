@@ -242,7 +242,7 @@ fn written<'a>(model: &'a Model, selections: impl Iterator<Item = Selection<'a>>
           ty(model, field.ty())
         )
       }
-      SelectionKind::Spread => String::from("..."),
+      SelectionKind::Spread(_) => String::from("..."),
       SelectionKind::Inline(None) => String::from("... on"),
       SelectionKind::Inline(Some(condition)) => {
         format!("... on {}", ty(model, model.type_expr(condition).ty()))
@@ -481,7 +481,7 @@ fn a_fragment_is_on_an_object_an_interface_or_a_union() {
   // arguments too. One that holds both is refused where it is declared, and that alone is said; one
   // that nobody refuses there, since its type arguments make it so or since a member names its type
   // parameter, is refused here.
-  let types = "type Query { x: i32 } input A { a: i32 } input B { b: i32 } type O { o: i32 } \
+  let types = "type Query { o: O } input A { a: i32 } input B { b: i32 } type O { o: i32 } \
                union U = A | B union Or<T> = T | i32 union With<T> = O | T \
                union Both<K, V> = K | V union Deep<T> = With<T> | i32 \
                type Box<T> { x: T } union Open<T> = Box<T> | A ";
@@ -505,7 +505,7 @@ fn a_fragment_is_on_an_object_an_interface_or_a_union() {
   ] {
     for selected in [
       format!("fragment F on {on} {{ __typename }}"),
-      format!("query Q {{ ... on {on} {{ __typename }} }}"),
+      format!("query Q {{ o {{ ... on {on} {{ __typename }} }} }}"),
     ] {
       let document = format!("{types}enum Colour {{ RED }} {selected}");
       let expected: &[(&str, &str)] = if refused { &[(COMPOSITE, on)] } else { &[] };
@@ -608,7 +608,7 @@ fn a_fragment_is_on_an_object_an_interface_or_a_union() {
   // nothing of what is chosen from it.
   for document in [
     "interface Sold @marker fragment F on Node { ... on Sold { nope } }",
-    "interface Sold @marker fragment F on Sold { nope }",
+    "interface Sold @marker fragment F on Sold { nope } query Q { product(id: \"1\") { ...F } }",
     "interface Sold @marker extend type Query { sold: Sold } query Q { sold { nope } }",
     "interface Sold @marker extend type Query { sold: Sold } query Q { sold }",
   ] {
@@ -1119,23 +1119,25 @@ fn a_step_is_paid_for_each_thing_that_is_looked_at() {
       "type Query { p: P<i32> } type P<T> { xs: [T] } query Q { p { xs } }",
       (1 + 2 + 1) + (1 + 2 + 2 + 2),
     ),
-    // Two members for each name that the union has not, though neither has a field, and for the help
-    // the same two again, and once where the union's members are found.
+    // The union's two members are flattened, and then each is looked at, once: no object is among
+    // them, whatever name the union has not. The help looks at the two again for each name.
     (
       "scalar A scalar B union U = A | B type Query { u: U } query Q { u { x y z } }",
-      (1 + 2 + 1) + 3 * (1 + 2 + 2) + 2,
+      (1 + 2 + 1) + (2 + 2) + 3 * (1 + 2),
     ),
+    // Both are objects: each has two things to read, once, and is looked at for each name.
     (
-      "scalar A scalar B union U = A | B type Query { u: U } query Q { u { x } }",
-      (1 + 2 + 1) + (1 + 2 + 2) + 2,
+      "type A { a: i32 } type B { b: i32 } union U = A | B type Query { u: U } \
+       query Q { u { x y z } }",
+      (1 + 2 + 1) + (2 + 2) + (2 + 2) + 3 * (1 + 2 + 2),
     ),
   ];
   for &(text, expected) in rows {
     assert_eq!(steps(text), expected, "{text}");
   }
   // A type has the arguments that its parameters' defaults fill too, though nobody writes them:
-  // `v` is of a union with ten, which its non-null form is made of and which is judged by them; and
-  // of each other such type the same.
+  // `v` is of a union with ten, which its non-null form is made of, which is judged by them, and
+  // which its nullable form, that is chosen from, is made of; and of each other such type the same.
   let filled = |of: &str| {
     let defaults: String = (0..9).map(|at| format!(", P{at} = i32")).collect();
     format!(
@@ -1144,14 +1146,14 @@ fn a_step_is_paid_for_each_thing_that_is_looked_at() {
     )
   };
   let one = steps(&filled("fragment F on Box<U<A>> { v { __typename } }"));
-  assert_eq!(one, (1 + 2 + 1 + 10) + (1 + 10) + 1);
+  assert_eq!(one, (1 + 2 + 1 + 10) + (1 + 10) + 10 + 1);
   let two = steps(&filled(
     "fragment F on Box<U<A>> { v { __typename } } fragment G on Box<U<B>> { v { __typename } }",
   ));
-  assert_eq!(two - one, (1 + 1 + 10) + (1 + 10) + 1);
-  // One that is written with its `!` has no other form to be made.
+  assert_eq!(two - one, (1 + 1 + 10) + (1 + 10) + 10 + 1);
+  // One that is written with its `!` is its own non-null form.
   let whole = steps(&filled("fragment F on Box<U<A>!> { v { __typename } }"));
-  assert_eq!(whole, (1 + 2 + 1) + (1 + 10) + 1);
+  assert_eq!(whole, (1 + 2 + 1) + (1 + 10) + 10 + 1);
   // The first help on an interface looks at every definition for the objects that write it, and at
   // what each object is made of and writes; each help after it at those objects alone.
   let types = "interface I { a: i32 } type A implements I { a: i32 b: i32 } type Query { i: I } ";
@@ -1306,7 +1308,10 @@ fn a_help_names_what_the_document_can_write() {
     one("B")
   );
   // A generic one is not named: nothing says of which type arguments it would be.
-  let text = format!("{types}type B<T> implements I<string> {{ some: string other: T }}");
+  let text = format!(
+    "{types}type B<T> implements I<string> {{ some: string other: T }} \
+     extend type Query {{ written: B<i32> }}"
+  );
   assert_eq!(helped(&alone(&text, &Limits::new())), None);
   // More than two are not counted.
   let text = format!(

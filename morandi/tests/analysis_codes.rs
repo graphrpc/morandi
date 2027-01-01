@@ -487,6 +487,21 @@ const SHARED_VALIDATION: &[(Code, Rule, &str)] = &[
     "fragment F on Int { a }",
   ),
   (
+    validation::FRAGMENT_SPREAD_TARGET_DEFINED,
+    Rule::FragmentSpreadTargetDefined,
+    "query Q { ...F }",
+  ),
+  (
+    validation::FRAGMENT_SPREADS_MUST_NOT_FORM_CYCLES,
+    Rule::FragmentSpreadsMustNotFormCycles,
+    "fragment F on Query { ...F }",
+  ),
+  (
+    validation::FRAGMENT_SPREAD_IS_POSSIBLE,
+    Rule::FragmentSpreadIsPossible,
+    "type A { a: Int } query Q { ... on A { a } }",
+  ),
+  (
     validation::VALUES_OF_CORRECT_TYPE,
     Rule::ValuesOfCorrectType,
     "query Q($a: Int = true) { a }",
