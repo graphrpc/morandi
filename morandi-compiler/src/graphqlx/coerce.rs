@@ -583,6 +583,8 @@ use reading::{Reading, TreeEnv, TreeRead};
 use selected::{GivenTo, Misfit};
 use spelling::Growth;
 
+pub(crate) use selected::{Allowed, Words, allowed};
+
 /// The width an integer is read in where a float is expected: an integer longer than one of this
 /// many bits is no finite float.
 const FLOAT_BITS: u32 = 1024;
@@ -605,9 +607,9 @@ const INTERFACE_HELP: &str = "a value of an interface is an object type that imp
 /// are `declarations`, whose scopes are `scopes` and whose sources `sources` numbers, with the type
 /// services and limits of `types`, reporting into `reporter`: each member's default, each
 /// application's arguments and what each selection gives, in the model's walk; then the checks at
-/// each instantiation; then `between`, once; and last whether each type has a default. `between` is
-/// what makes the last of the model's types: each is asked, whoever made it. What a selection gives
-/// and nothing is made of is noted in `held_back`.
+/// each instantiation; then `between`, once, with the values as they were read; and last whether
+/// each type has a default. `between` is what makes the last of the model's types: each is asked,
+/// whoever made it. What a selection gives and nothing is made of is noted in `held_back`.
 #[allow(
   clippy::too_many_arguments,
   reason = "each is a phase's own answer or a store the phases share"
@@ -621,7 +623,7 @@ pub(crate) fn coerce(
   builder: &mut ModelBuilder,
   reporter: &mut Reporter,
   held_back: &mut HeldBack,
-  between: impl FnOnce(&mut Types, &mut ModelBuilder, &mut Reporter),
+  between: impl FnOnce(&mut Types, &mut ModelBuilder, &mut Reporter, &mut HeldBack, &RawValues<'_>),
 ) {
   let builtins = Builtins {
     non_zero: binding(declarations, builder, CORE, TYPE, b"NonZero"),
@@ -810,6 +812,7 @@ pub(crate) fn coerce(
   }
   for index in 0..coercion.builder.def_count() {
     let def = DefId::new(index);
+    let before = coercion.builder.value_count();
     coercion.constant(def);
     // A generic definition's values that name its type parameters are recorded under it: a
     // type's, and those of the applications on a directive and on its arguments. A directive's
@@ -831,7 +834,7 @@ pub(crate) fn coerce(
       }
     }
     coercion.refusing = false;
-    coercion.selections(def);
+    coercion.selections(def, before);
     coercion.own_default(def);
   }
   coercion.owner = None;
@@ -857,6 +860,8 @@ pub(crate) fn coerce(
     &mut *coercion.types,
     &mut *coercion.builder,
     &mut *coercion.reporter,
+    &mut *coercion.held_back,
+    &coercion.raw,
   );
   coercion.mark_defaults();
   #[cfg(feature = "test-support")]
@@ -6101,6 +6106,7 @@ impl<'p> Coercion<'_, 'p, '_> {
       );
       return;
     }
+    let asked = at;
     // One kept as it is written keeps the type written before it with it. A list that stands around a
     // lone value is none of that type: the row inside takes it.
     let at = self.form_at(making, tree);
@@ -6128,6 +6134,7 @@ impl<'p> Coercion<'_, 'p, '_> {
         self.path(id, raw.kind);
       }
       Class::Variable(row) => {
+        self.note_wanted(asked, row);
         if let Some(variable) = self.variable_ref(row) {
           self.builder.set_variable(id, variable);
         }

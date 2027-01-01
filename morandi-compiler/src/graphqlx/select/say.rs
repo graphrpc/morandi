@@ -15,19 +15,22 @@ use tokora::diagnostic::Location;
 
 use crate::graphqlx::{
   code::{DiagnosticKind, validation},
+  coerce::{Allowed, Words},
   diagnostic::{Diagnostic, Excerpt, Message, Reporter, generic_root},
-  id::{DefId, MemberId, Sym, TyId, TypeExprId},
+  id::{ApplicationId, DefId, MemberId, SelectionId, Sym, TyId, TypeExprId, dense},
   model::{
     AliasTypeExpr, Collection, DefKind, Model, ModelBuilder, NamedTypeExpr, RootOperation,
-    Selected, SelectedField, Shape, TypeExprKind, Written,
+    Selected, SelectedField, SelectionKind, Shape, TypeExprKind, Written,
   },
+  raw::{RawTree, RawVariable, Wanted},
   resolve,
   rules::has_schema,
   types::{Limit, Spent, Stop, shown, shown_by, unions::Flattened},
 };
 
 use super::{
-  Around, Braces, Condition, Edge, Held, HeldBack, Named, Select, Supplied, spelling::Spelling,
+  Around, Braces, Condition, Edge, Held, HeldBack, Named, Select, Supplied, plan::Conflict,
+  spelling::Spelling,
 };
 
 /// How many fields of a type a help lists.
@@ -35,6 +38,9 @@ pub(super) const FIELDS_SHOWN: usize = 6;
 
 /// How many types a help names, when more than that would do.
 const TYPES_SHOWN: usize = 2;
+
+/// How many arguments of a field a message writes.
+const ARGUMENTS_SHOWN: usize = 4;
 
 /// How many fragments between a message names.
 const FRAGMENTS_SHOWN: usize = 4;
@@ -216,7 +222,7 @@ impl Select<'_, '_, '_, '_> {
       Some(Having { help, names }) => {
         // Another type of the same name has one: each goes by its path then.
         if names.contains(&on) {
-          on = self.by_path(braces.on)?;
+          on = self.by_path(braces.on, false)?;
         }
         Some(help)
       }
@@ -321,20 +327,39 @@ impl Select<'_, '_, '_, '_> {
     })
   }
 
-  /// `ty` as a message names it beside another type of the same name: each definition in it by the
-  /// path that means it where the definition at hand stands, or else by where it stands itself.
-  fn by_path(&mut self, ty: TyId) -> Result<String, Stop> {
+  /// The types `one` and `other` as a message names them beside each other, each with its own `!`
+  /// where `whole` asks for it: by their names, or by their paths where those read alike.
+  fn beside(&mut self, one: TyId, other: TyId, whole: bool) -> Result<(String, String), Stop> {
+    let (here, there) = (
+      shown(self.builder, one, whole),
+      shown(self.builder, other, whole),
+    );
+    if here != there {
+      return Ok((here, there));
+    }
+    Ok((self.by_path(one, whole)?, self.by_path(other, whole)?))
+  }
+
+  /// `ty` as a message names it beside another type of the same name, with its own `!` where `whole`
+  /// asks for it: each definition in it by the path that means it where the definition at hand
+  /// stands, or else by where it stands itself.
+  fn by_path(&mut self, ty: TyId, whole: bool) -> Result<String, Stop> {
     self
-      .by_path_within(self.within, ty)
+      .by_path_within(self.within, ty, whole)
       .map(|(path, _): (String, bool)| path)
   }
 
-  /// `ty` with each definition in it by the path that means it where the definition `within` stands,
-  /// or else by where it stands itself; and whether it can be written so there: each has such a path,
-  /// and nothing of the type is cut off.
-  fn by_path_within(&mut self, within: DefId, ty: TyId) -> Result<(String, bool), Stop> {
+  /// `ty`, with its own `!` where `whole` asks for it, and with each definition in it by the path
+  /// that means it where the definition `within` stands, or else by where it stands itself; and
+  /// whether it can be written so there: each has such a path, and nothing of the type is cut off.
+  fn by_path_within(
+    &mut self,
+    within: DefId,
+    ty: TyId,
+    whole: bool,
+  ) -> Result<(String, bool), Stop> {
     let mut defs: BTreeSet<DefId> = BTreeSet::new();
-    shown_by(self.builder, ty, false, |def: DefId| {
+    shown_by(self.builder, ty, whole, |def: DefId| {
       defs.insert(def);
       String::new()
     });
@@ -351,10 +376,10 @@ impl Select<'_, '_, '_, '_> {
       };
       paths.insert(def, path);
     }
-    let (path, whole) = shown_by(self.builder, ty, false, |def: DefId| {
+    let (path, uncut) = shown_by(self.builder, ty, whole, |def: DefId| {
       paths.get(&def).cloned().unwrap_or_default()
     });
-    Ok((path, all && whole))
+    Ok((path, all && uncut))
   }
 
   /// Where `def` stands, as a message names it that can write no path of it: found once, and paid for
@@ -382,17 +407,12 @@ impl Select<'_, '_, '_, '_> {
     fragment: Option<DefId>,
     spelling: Option<Spelling>,
   ) -> Result<(), Stop> {
-    let (mut here, mut there) = (
-      shown(self.builder, on, false),
-      shown(self.builder, ty, false),
-    );
-    if here == there {
-      (here, there) = (self.by_path(on)?, self.by_path(ty)?);
-    }
+    let (here, there) = self.beside(on, ty, false)?;
     let instead = match spelling.and_then(|spelling: Spelling| spelling.instead) {
       // It is written where the type is: in the braces at hand, or where the fragment stands.
       Some(instead) => {
-        let (path, written) = self.by_path_within(fragment.unwrap_or(self.within), instead)?;
+        let within = fragment.unwrap_or(self.within);
+        let (path, written) = self.by_path_within(within, instead, false)?;
         written.then_some(path)
       }
       None => None,
@@ -640,6 +660,222 @@ impl Select<'_, '_, '_, '_> {
         .help("remove the braces: the value comes whole")
         .build(),
     );
+  }
+
+  /// Two fields of one key cannot be one, as `conflict` says.
+  pub(super) fn two_answers(&mut self, conflict: Conflict) -> Result<(), Stop> {
+    let Conflict {
+      here: at,
+      there: other_at,
+      shapes,
+    } = conflict;
+    let model = self.builder.so_far();
+    let (own, its) = (model.selection(at).kind(), model.selection(other_at).kind());
+    let (SelectionKind::Field(own), SelectionKind::Field(its)) = (own, its) else {
+      return Ok(());
+    };
+    let (one, two) = if shapes {
+      self.beside(own.ty(), its.ty(), true)?
+    } else {
+      (self.asked(at, own), self.asked(other_at, its))
+    };
+    let model = self.builder.so_far();
+    let (here, there) = (model.selection(at), model.selection(other_at));
+    let key = Excerpt(self.builder.spelling(own.key()));
+    let by = if there.owner() == here.owner() {
+      String::new()
+    } else {
+      format!(
+        ", by `...{}`",
+        Excerpt(self.builder.def_name(there.owner()))
+      )
+    };
+    // Two can read alike all the same: what differs is cut off, or is a constant's value.
+    let (message, label, other) = match (shapes, one == two) {
+      (true, false) => (
+        format!("`{key}` would be of two types here: `{one}` and `{two}`"),
+        format!("of the type `{one}`"),
+        format!("and of the type `{two}`{by}"),
+      ),
+      (true, true) => (
+        format!("`{key}` would be of two types here, both called `{one}`"),
+        format!("of the type `{one}`"),
+        format!("and of another type `{two}`{by}"),
+      ),
+      (false, false) => (
+        format!("`{key}` would have two answers here: `{one}` and `{two}`"),
+        format!("asked as `{one}`"),
+        format!("and as `{two}`{by}"),
+      ),
+      (false, true) => (
+        format!("`{key}` would have two answers here: `{one}` is given two values"),
+        format!("asked as `{one}`"),
+        format!("and as `{two}` with another value{by}"),
+      ),
+    };
+    self.reporter.report(
+      Diagnostic::builder(validation::FIELD_SELECTION_MERGING, here.location())
+        .message(message)
+        .primary_label(label)
+        .label(there.location(), other)
+        .help("give one of them another name, before a `:`")
+        .build(),
+    );
+    Ok(())
+  }
+
+  /// The field `field`, which the selection `id` is, with its arguments as they are written.
+  fn asked(&self, id: SelectionId, field: SelectedField) -> String {
+    let selection = self.builder.so_far().selection(id);
+    let mut out = format!("{}", Excerpt(self.builder.spelling(field.name())));
+    let count = selection.arguments().len();
+    if count == 0 {
+      return out;
+    }
+    out.push('(');
+    for (index, argument) in selection.arguments().enumerate() {
+      if index == ARGUMENTS_SHOWN {
+        out.push_str(", ..");
+        break;
+      }
+      if index > 0 {
+        out.push_str(", ");
+      }
+      let tree = self.values.given(id, dense(index));
+      let written = tree
+        .and_then(|tree: &RawTree| {
+          let node = self.values.nodes.get(tree.root as usize)?;
+          Some(self.values.text(tree.source, node.span))
+        })
+        .unwrap_or_default();
+      out.push_str(&format!(
+        "{}: {}",
+        Excerpt(self.builder.spelling(argument.sym())),
+        Excerpt(written)
+      ));
+    }
+    out.push(')');
+    out
+  }
+
+  /// The subscription `def` has not one field at its root, but `count`, or `__typename` alone:
+  /// `over` is one too many.
+  pub(super) fn not_one(&mut self, def: DefId, over: Option<SelectionId>, count: usize) {
+    let builder = &*self.builder;
+    let at = match over {
+      Some(field) => builder.so_far().selection(field).location(),
+      None => builder.def_location(def),
+    };
+    let name = Excerpt(builder.def_name(def));
+    let (asks, help) = match count {
+      0 => (
+        String::from("no field of the root, and each event answers one"),
+        "ask a field of the subscription root",
+      ),
+      1 => (
+        String::from("no field that an event answers"),
+        "ask a field of the subscription root: `__typename` is the same in each event",
+      ),
+      _ => (
+        format!("{count} fields of the root, and each event answers one"),
+        "write a subscription for each",
+      ),
+    };
+    self.reporter.report(
+      Diagnostic::builder(validation::SINGLE_ROOT_FIELD, at)
+        .message(format!("the subscription `{name}` asks {asks}"))
+        .primary_label("one field is asked at a subscription's root")
+        .help(help)
+        .build(),
+    );
+  }
+
+  /// The `@skip` or `@include` that `application` is stands at the root of the subscription `def`.
+  pub(super) fn under_condition(&mut self, def: DefId, application: ApplicationId) {
+    let application = self.builder.so_far().application(application);
+    let message = format!(
+      "a condition stands at the root of the subscription `{}`",
+      Excerpt(self.builder.def_name(def))
+    );
+    let at = application.location();
+    self.reporter.report(
+      Diagnostic::builder(validation::SINGLE_ROOT_FIELD, at)
+        .message(message)
+        .primary_label("the field that events answer is settled before a variable has a value")
+        .help("take it out: whoever subscribes chooses which subscription to ask")
+        .build(),
+    );
+  }
+
+  /// The operation `def` does not declare `variable`, which it uses, or a fragment that it reaches.
+  pub(super) fn not_declared(&mut self, def: DefId, variable: &RawVariable) {
+    let builder = &*self.builder;
+    let name = Excerpt(builder.spelling(variable.name));
+    let operation = Excerpt(builder.def_name(def));
+    let mut report = Diagnostic::builder(validation::ALL_VARIABLE_USES_DEFINED, variable.at)
+      .primary_label("not declared");
+    report = if variable.def == def {
+      report.message(format!("`{operation}` declares no variable `${name}`"))
+    } else {
+      report
+        .message(format!(
+          "`{}` uses `${name}`, and `{operation}`, which spreads it, declares no such variable",
+          Excerpt(builder.def_name(variable.def))
+        ))
+        .label(builder.def_location(def), "this operation spreads it")
+    };
+    let help = match variable.wanted {
+      Some(wanted) => format!(
+        "declare it at the operation: `{}` is wanted here",
+        wanted.shown(builder)
+      ),
+      None => String::from("declare it at the operation"),
+    };
+    self.reporter.report(report.help(help).build());
+  }
+
+  /// A fragment of a library uses `variable`, which nothing there declares.
+  pub(super) fn of_nobody(&mut self, variable: &RawVariable) {
+    let builder = &*self.builder;
+    self.reporter.report(
+      Diagnostic::builder(validation::ALL_VARIABLE_USES_DEFINED, variable.at)
+        .message(format!(
+          "`{}`, a fragment of a library, takes `${}` from whichever operation spreads it",
+          Excerpt(builder.def_name(variable.def)),
+          Excerpt(builder.spelling(variable.name))
+        ))
+        .primary_label("not declared")
+        .help(
+          "an operation of another package has a variable of that name by chance: write the value, \
+           or the fragment beside the operation",
+        )
+        .build(),
+    );
+  }
+
+  /// The variable `own` of the operation `def`, of the type `ty`, does not fit where a fragment
+  /// uses it, as `used` says, and `wanted` is wanted: `answer` says why.
+  pub(super) fn does_not_fit(
+    &mut self,
+    def: DefId,
+    own: MemberId,
+    used: &RawVariable,
+    ty: TyId,
+    wanted: &Wanted,
+    answer: Allowed,
+  ) {
+    let builder = &*self.builder;
+    let name = Excerpt(builder.spelling(used.name));
+    let called = format!("`${name}` of `{}`", Excerpt(builder.def_name(def)));
+    let words = Words::of(builder, ty, wanted);
+    let said = words.said(&called, matches!(answer, Allowed::NotNull));
+    let mut report = Diagnostic::builder(validation::ALL_VARIABLE_USAGES_ARE_ALLOWED, used.at)
+      .message(said.message)
+      .primary_label(said.label);
+    if let Some(at) = builder.member_location(own) {
+      report = report.label(at, said.declared);
+    }
+    self.reporter.report(report.help(said.help).build());
   }
 
   /// `stop` kept the phase from holding all that `def` selects against types.

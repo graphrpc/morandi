@@ -1120,7 +1120,9 @@ pub mod validation {
   pub const ALL: &[Code] = &[
     OPERATION_TYPE_EXISTENCE,
     OPERATION_NAME_UNIQUENESS,
+    SINGLE_ROOT_FIELD,
     FIELD_SELECTIONS,
+    FIELD_SELECTION_MERGING,
     LEAF_FIELD_SELECTIONS,
     ARGUMENT_NAMES,
     ARGUMENT_UNIQUENESS,
@@ -1140,6 +1142,7 @@ pub mod validation {
     DIRECTIVES_ARE_UNIQUE_PER_LOCATION,
     VARIABLE_UNIQUENESS,
     VARIABLES_ARE_INPUT_TYPES,
+    ALL_VARIABLE_USES_DEFINED,
     ALL_VARIABLES_USED,
     ALL_VARIABLE_USAGES_ARE_ALLOWED,
     NO_SCHEMA_INTROSPECTION,
@@ -1201,9 +1204,19 @@ pub mod validation {
   pub const OPERATION_NAME_UNIQUENESS: Code =
     Code::new("morandi::validation::operation-name-uniqueness");
 
+  /// A subscription asks more than one field of its root, or none, or `__typename`, or something
+  /// there under a `@skip` or an `@include`: the validator's `SingleRootField`.
+  pub const SINGLE_ROOT_FIELD: Code = Code::new("morandi::validation::single-root-field");
+
   /// A field that is selected is none of the type it is selected from: the validator's
   /// `FieldSelections`. The braces behind a map choose from its values.
   pub const FIELD_SELECTIONS: Code = Code::new("morandi::validation::field-selections");
+
+  /// Two fields under one key cannot be one: the validator's `FieldSelectionMerging`, over the
+  /// types as the schema writes them. Two arguments are one where they are written alike, as there,
+  /// and where their values are one: for a list `1` and `[1]`, which the validator tells apart.
+  pub const FIELD_SELECTION_MERGING: Code =
+    Code::new("morandi::validation::field-selection-merging");
 
   /// A field whose value something is to be chosen from has no braces, or one whose value comes
   /// whole has some: the validator's `LeafFieldSelections`.
@@ -1291,6 +1304,11 @@ pub mod validation {
   /// A variable's type is no input type, or names no type: the validator's `VariablesAreInputTypes`.
   pub const VARIABLES_ARE_INPUT_TYPES: Code =
     Code::new("morandi::validation::variables-are-input-types");
+
+  /// An operation uses a variable that it does not declare, or a fragment that it reaches does: the
+  /// validator's `AllVariableUsesDefined`. A fragment of a library may use none.
+  pub const ALL_VARIABLE_USES_DEFINED: Code =
+    Code::new("morandi::validation::all-variable-uses-defined");
 
   /// An operation declares a variable that neither it nor a fragment that it reaches uses: the
   /// validator's `AllVariablesUsed`.

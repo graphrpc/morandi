@@ -17,8 +17,9 @@
 //!   input object is such a place, whatever its type says, since it takes no `null`.
 //!
 //! Which type a variable of a fragment has, only the operation that spreads the fragment knows: one
-//! that the fragment does not declare is a row like any other. Nothing here says which member of a
-//! union it would be of, so among a union's members each fits it.
+//! that the fragment does not declare is a row like any other, and what it has to fit is noted, for
+//! the plan of the operations to judge. Nothing here says which member of a union it would be of,
+//! so among a union's members each fits it.
 //!
 //! Each list and each type argument that is looked at to say whether a type fits is a step of
 //! `Limits::max_value_steps`, paid before. A variable of the very type that is expected takes none.
@@ -144,8 +145,10 @@ pub(super) struct GivenTo {
 
 impl Coercion<'_, '_, '_> {
   /// Makes the values of what the operation or the fragment `def` selects, a selection at a time:
-  /// what its arguments are given, then its applications.
-  pub(super) fn selections(&mut self, def: DefId) {
+  /// what its arguments are given, then its applications. Where nobody knows one of the values of
+  /// `def`, that is noted: they are all behind the first `before` of the model, those of its
+  /// directives and its variables among them.
+  pub(super) fn selections(&mut self, def: DefId, before: u32) {
     let Some(index) = self.builder.executable_index(def) else {
       return;
     };
@@ -169,6 +172,9 @@ impl Coercion<'_, '_, '_> {
           self.application(application);
         }
       }
+    }
+    if self.builder.unresolved_behind(before) {
+      self.held_back.note_unknown(def);
     }
   }
 
@@ -264,6 +270,20 @@ impl Coercion<'_, '_, '_> {
       ty,
       leans: given.is_some_and(|given: MemberId| self.raw.defaults.contains_key(&given)),
       alone,
+    }
+  }
+
+  /// Notes what the variable `row` of the variables, the node of `at`, has to fit, when the
+  /// definition that writes it does not declare it.
+  pub(super) fn note_wanted(&mut self, at: At, row: u32) {
+    let Some(ty) = at.ty else {
+      return;
+    };
+    let wanted = self.wanted(at, ty);
+    if let Some(variable) = self.raw.variables.get_mut(row as usize)
+      && variable.declared.is_none()
+    {
+      variable.wanted = Some(wanted);
     }
   }
 

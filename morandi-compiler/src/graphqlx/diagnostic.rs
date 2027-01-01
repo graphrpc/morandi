@@ -635,6 +635,12 @@ impl Reporter {
     self.collector.errors
   }
 
+  /// Where the errors reported since the marks were last taken point, which stay with the reporter:
+  /// none, when it is not marking.
+  pub(crate) fn marks(&self) -> &[Location] {
+    &self.marks
+  }
+
   /// Where the errors reported since the marks were last taken point, in the order they were
   /// reported: none, when the reporter is not marking.
   pub(crate) fn take_marks(&mut self) -> Vec<Location> {

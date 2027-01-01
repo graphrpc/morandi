@@ -24,6 +24,7 @@
 //! whole value is written. The budget travels with the trees: lowering spends it on the literals it
 //! reads, and coercion goes on spending it on the values it makes that no literal writes.
 
+use core::iter::successors;
 use std::{
   collections::{BTreeMap, BTreeSet},
   vec::Vec,
@@ -296,6 +297,11 @@ pub(crate) struct RawVariable {
   /// The variable of that definition that it is: `None` when the definition declares none of the
   /// name.
   pub(crate) declared: Option<MemberId>,
+  /// Where it is written.
+  pub(crate) at: Location,
+  /// What it has to fit there, once coercion has come to one that is not `declared`: the operation
+  /// that declares it is held to that.
+  pub(crate) wanted: Option<Wanted>,
 }
 
 /// What a variable has to fit where it is written.
@@ -564,6 +570,36 @@ impl<'p> RawValues<'p> {
   pub(crate) fn text(&self, source: u32, span: SimpleSpan) -> &'p [u8] {
     let file: &'p [u8] = self.texts.get(source as usize).copied().unwrap_or_default();
     file.get(span.start()..span.end()).unwrap_or_default()
+  }
+
+  /// What the selected field `selection` is given at `index` among its arguments.
+  pub(crate) fn given(&self, selection: SelectionId, index: u32) -> Option<&RawTree> {
+    let at = self
+      .selected
+      .binary_search_by_key(&(selection, index), |given: &RawSelected| {
+        (given.selection, given.index)
+      })
+      .ok()?;
+    self.trees.get(self.selected.get(at)?.tree as usize)
+  }
+
+  /// The nodes that the node at `at` holds, in the order in which they are written.
+  pub(crate) fn held(&self, at: u32) -> impl Iterator<Item = u32> + '_ {
+    let end = self.nodes.get(at as usize).map_or(at, |node| node.after);
+    let first = at.saturating_add(1);
+    successors((first < end).then_some(first), move |&one: &u32| {
+      let after = self.nodes.get(one as usize)?.after;
+      (one < after && after < end).then_some(after)
+    })
+  }
+
+  /// The names from the row `first` of the fields on, of an object in the source `source`, as they
+  /// are written.
+  pub(crate) fn names(&self, first: u32, source: u32) -> impl Iterator<Item = &'p [u8]> + '_ {
+    let fields = self.fields.get(first as usize..).unwrap_or_default();
+    fields
+      .iter()
+      .map(move |field: &RawField| self.text(source, field.at))
   }
 
   /// The segments of `path`, each with where it is written: none for a run past the table, which

@@ -12,7 +12,7 @@ use morandi_parser::graphqlx::ast::{
   Argument, ConstArgument, ConstDirective, ConstInputValue, Directive, EnumValue, FloatValue,
   InputValue, IntValue, Name, TypePath,
 };
-use tokora::{SimpleSpan, span::AsSpan};
+use tokora::{SimpleSpan, diagnostic::Location, span::AsSpan};
 
 use crate::graphqlx::{
   id::dense,
@@ -164,6 +164,8 @@ impl Lowering<'_, '_, '_> {
             def: site.owner?,
             name,
             declared: self.variables.get(&name).copied(),
+            at: Location::new(source, span),
+            wanted: None,
           }))
         }
         InputValue::Boolean(boolean) => RawKind::Boolean(boolean.value()),
