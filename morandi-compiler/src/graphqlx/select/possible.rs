@@ -641,10 +641,12 @@ impl Select<'_, '_, '_, '_> {
     let mut whole = true;
     for entry in entries {
       let written = self.builder.occurrence(entry).and_then(|entry| entry.ty);
-      whole = whole && written.is_some_and(|ty: TyId| self.is_interface(ty));
-      if let Some(written) = written
-        && let Some(interface) = self.under(written, object, def)?
-      {
+      // What is no interface is refused where it is written, and nothing is of it.
+      let Some(written) = written.filter(|&ty: &TyId| self.is_interface(ty)) else {
+        whole = false;
+        continue;
+      };
+      if let Some(interface) = self.under(written, object, def)? {
         let interface = self.nullable(interface)?;
         interfaces.push(self.one(interface)?);
       }

@@ -37,6 +37,7 @@ const DIRECTIVE: &str = validation::DIRECTIVES_ARE_DEFINED.as_str();
 const NO_OUTPUT: &str = schema::FIELD_TYPE_NOT_OUTPUT_TYPE.as_str();
 const ENTRY: &str = schema::INVALID_INTERFACE_FIELD_TYPE.as_str();
 const ENTRIES: &str = schema::UNDEFINED_IMPLEMENTS_INTERFACE.as_str();
+const OBJECT: &str = schema::IMPLEMENTS_NON_INTERFACE.as_str();
 const MEMBER: &str = schema::UNDEFINED_UNION_MEMBER.as_str();
 const LIMIT: &str = DiagnosticKind::ResourceLimit.code().as_str();
 const MIXED: &str = DiagnosticKind::MixedUnion.code().as_str();
@@ -781,6 +782,27 @@ fn a_fragment_that_no_object_of_the_program_is_for() {
       }
     }
   }
+}
+
+/// The values of an object are of that object alone. Another that says it implements the object is
+/// refused for it, and is in no case of that one.
+#[test]
+fn an_object_is_of_no_other() {
+  let document = "interface Kept { id: id! } type Jar implements Kept { id: id! size: i32! } \
+     type Pot implements Kept & Jar { id: id! size: string! } \
+     extend type Query { kept: Kept } query Q { kept { id ... on Jar { size } } }";
+  let analysis = shop(document);
+  assert_eq!(reported(&analysis, document), [(OBJECT, "Jar")]);
+  let expected = "\
+[Query]
+  kept -> Kept
+    [Kept (rest: Pot)]
+      id -> id!
+    [on Jar (Jar, as Jar)]
+      id -> id!
+      size -> i32!
+";
+  assert_eq!(plan(&analysis), expected);
 }
 
 /// A page reads its parameter as `T!` alone, so `Page<Stock>` and `Page<Stock!>` are one type in
