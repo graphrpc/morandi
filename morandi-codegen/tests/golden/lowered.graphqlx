@@ -1,0 +1,69 @@
+use ^::codegen::rust
+
+type Key = u64
+
+type Record {
+  a: i64!
+  b: u64
+  c: [i128!]!
+  d: [u64]
+  e: Int!
+  f: u32!
+  g: Key!
+  ratio: f64!
+  label: string!
+  note: String
+  counts: HashMap<string, Int!>!
+  byId: HashMap<u64, [i64!]!>
+  nested: HashMap<string, HashMap<string, u64!>!>!
+  wideSet: HashSet<u64>!
+  textSet: HashSet<string>!
+}
+
+interface Scored {
+  scores: HashMap<Int, Int!>!
+}
+
+type Scores implements Scored {
+  scores: HashMap<Int, Int!>!
+  wide: i128!
+}
+
+type Note {
+  text: String!
+}
+
+union Hit = Scores | Note
+
+input Opts {
+  first: i64! = 10
+  max: u64 = 5
+  plain: Int! = 1
+  by: HashMap<string, i64!>
+  note: String
+}
+
+input Bounded<T = Int> {
+  l: HashMap<u64, T> = map!{1 => 1} @rust(default: "::core::option::Option::None")
+  plain: [T] = [1] @rust(default: "::core::option::Option::None")
+}
+
+input Patch {
+  limit: u64 @rust(presence: true)
+  bio: String @rust(presence: true)
+}
+
+input Pick @oneOf {
+  id: u64
+  name: String
+}
+
+input ByName {
+  name: String!
+}
+
+union Filter = u64 | ByName
+
+type Query {
+  find(id: u64!, first: i64! = 10, by: HashMap<string, u64!>): Record
+}
