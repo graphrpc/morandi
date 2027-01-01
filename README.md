@@ -5,12 +5,12 @@
 <h1>morandi</h1>
 
 <p>
-  <a href="https://github.com/graphrpc/morandi"><img alt="GitHub" src="https://img.shields.io/badge/github-graphrpc%2Fmorandi-8E7B96?style=flat&logo=github&logoColor=FADBE4&labelColor=665768" height="24"></a>
-  <a href="https://crates.io/crates/morandi"><img alt="Crates.io" src="https://img.shields.io/crates/v/morandi?style=flat&logo=rust&logoColor=FADBE4&label=crates.io&labelColor=665768&color=D198AE" height="24"></a>
-  <a href="https://docs.rs/morandi"><img alt="Docs.rs" src="https://img.shields.io/docsrs/morandi?style=flat&logo=docsdotrs&logoColor=FADBE4&label=docs.rs&labelColor=665768&color=8FA6C2" height="24"></a>
-  <a href="https://github.com/graphrpc/morandi/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/graphrpc/morandi/ci.yml?branch=main&style=flat&logo=githubactions&logoColor=FADBE4&label=ci&labelColor=665768" height="24"></a>
-  <a href="https://app.codecov.io/gh/graphrpc/morandi"><img alt="Coverage" src="https://img.shields.io/codecov/c/github/graphrpc/morandi?style=flat&logo=codecov&logoColor=CBEAD9&label=coverage&labelColor=665768" height="24"></a>
-  <a href="#license"><img alt="License" src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-9E8D99?style=flat&labelColor=665768" height="24"></a>
+  <a href="https://github.com/graphrpc/morandi"><img alt="GitHub" src="https://img.shields.io/badge/github-graphrpc%2Fmorandi-8E7B96?style=flat&logo=github&logoColor=FADBE4&labelColor=665768" height="28"></a>
+  <a href="https://crates.io/crates/morandi"><img alt="Crates.io" src="https://img.shields.io/crates/v/morandi?style=flat&logo=rust&logoColor=FADBE4&label=crates.io&labelColor=665768&color=D198AE" height="28"></a>
+  <a href="https://docs.rs/morandi"><img alt="Docs.rs" src="https://img.shields.io/docsrs/morandi?style=flat&logo=docsdotrs&logoColor=FADBE4&label=docs.rs&labelColor=665768&color=8FA6C2" height="28"></a>
+  <a href="https://github.com/graphrpc/morandi/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/graphrpc/morandi/ci.yml?branch=main&style=flat&logo=githubactions&logoColor=FADBE4&label=ci&labelColor=665768" height="28"></a>
+  <a href="https://app.codecov.io/gh/graphrpc/morandi"><img alt="Coverage" src="https://img.shields.io/codecov/c/github/graphrpc/morandi?style=flat&logo=codecov&logoColor=CBEAD9&label=coverage&labelColor=665768" height="28"></a>
+  <a href="#license"><img alt="License" src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-9E8D99?style=flat&labelColor=665768" height="28"></a>
 </p>
 
 **A GraphQL and GraphQLx toolkit for Rust: parse, check, run, and serve — each part by itself.**
