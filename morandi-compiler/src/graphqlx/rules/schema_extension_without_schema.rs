@@ -13,7 +13,21 @@
 //!
 //! The rule reads the public model and nothing else.
 
-use crate::graphqlx::{Contribution, Cx, Diagnostic, Root, RootOperation, Visitor, code::schema};
+use crate::graphqlx::{
+  Contribution, Cx, Diagnostic, Model, Root, RootOperation, SourceMap, Visitor, code::schema,
+};
+
+/// Whether the root package of `model` has a schema to extend: it writes a schema definition, or its
+/// query root is presumed.
+pub(crate) fn has_schema(model: &Model, sources: &SourceMap) -> bool {
+  let root = Some(model.root_package());
+  let schema = model.schema();
+  let presumed = matches!(schema.root(RootOperation::Query), Some(Root::Presumed(_)));
+  presumed
+    || schema.contributions().any(|part: Contribution<'_>| {
+      !part.is_extension() && sources.written_by(part.location()) == root
+    })
+}
 
 /// Reports each schema extension the root package writes when it defines no schema to extend.
 ///
@@ -31,21 +45,12 @@ impl Visitor for SchemaExtensionWithoutSchema {
   fn schema(&mut self, cx: &mut Cx<'_>) {
     let model = cx.model();
     let sources = cx.sources();
-    let root = model.root_package();
-    let roots = model.schema();
-    if matches!(roots.root(RootOperation::Query), Some(Root::Presumed(_))) {
+    if has_schema(model, sources) {
       return;
     }
-    let ours =
-      |part: &Contribution<'_>| -> bool { sources.written_by(part.location()) == Some(root) };
-    if roots
-      .contributions()
-      .any(|part: Contribution<'_>| !part.is_extension() && ours(&part))
-    {
-      return;
-    }
-    for part in roots.contributions() {
-      if !part.is_extension() || part.has_errors() || !ours(&part) {
+    let root = Some(model.root_package());
+    for part in model.schema().contributions() {
+      if !part.is_extension() || part.has_errors() || sources.written_by(part.location()) != root {
         continue;
       }
       cx.report(

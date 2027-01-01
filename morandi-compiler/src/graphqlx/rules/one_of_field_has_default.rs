@@ -14,11 +14,10 @@
 use std::format;
 
 use crate::graphqlx::{
-  Contribution, Cx, DefId, Diagnostic, MemberId, MemberKind, Visitor, code::schema,
-  diagnostic::Excerpt,
+  Cx, DefId, Diagnostic, MemberId, MemberKind, Visitor, code::schema, diagnostic::Excerpt,
 };
 
-use super::one_of;
+use super::{one_of, silent_here};
 
 /// Reports each field of a OneOf input object that declares a default value.
 ///
@@ -54,9 +53,7 @@ impl Visitor for OneOfFieldHasDefault {
     let field = model.member(member);
     if field.kind() != MemberKind::InputField
       || field.default().is_none()
-      || cx
-        .contribution()
-        .is_some_and(|part: Contribution<'_>| part.has_errors())
+      || silent_here(cx, cx.model().member(member).location())
     {
       return;
     }

@@ -162,8 +162,8 @@ pub enum DiagnosticKind {
   /// primitive a `NonZero` holds when that is not an unsuffixed `i32`; a float, or an integer
   /// where a float is expected, out of `f32`'s range, or a suffixed `f64` out of `f64`'s range;
   /// and an element of a `bytes` list out of a byte's range, 0 to 255. Unsuffixed `i32`, `Int`,
-  /// `id`'s integers, `NonZero<i32>`, `f64` and `Float` keep GraphQL's own code, the one of the
-  /// place the value is written in. Reported at the literal, whose value is unresolved, or for a
+  /// `NonZero<i32>`, `f64` and `Float` keep GraphQL's own code, the one of the place the value is
+  /// written in. Reported at the literal, whose value is unresolved, or for a
   /// `bytes` element at the element, the list being the one unresolved value; the help gives the
   /// type's range as a formula.
   WidthOverflow,
@@ -1118,16 +1118,102 @@ pub mod validation {
 
   /// Every shared code of this family the analysis reports, in declaration order.
   pub const ALL: &[Code] = &[
+    OPERATION_TYPE_EXISTENCE,
     OPERATION_NAME_UNIQUENESS,
+    FIELD_SELECTIONS,
+    LEAF_FIELD_SELECTIONS,
+    ARGUMENT_NAMES,
+    ARGUMENT_UNIQUENESS,
+    REQUIRED_ARGUMENTS,
     FRAGMENT_NAME_UNIQUENESS,
+    FRAGMENT_SPREAD_TYPE_EXISTENCE,
+    FRAGMENTS_ON_COMPOSITE_TYPES,
+    VALUES_OF_CORRECT_TYPE,
+    INPUT_OBJECT_FIELD_NAMES,
+    INPUT_OBJECT_FIELD_UNIQUENESS,
+    INPUT_OBJECT_REQUIRED_FIELDS,
+    DIRECTIVES_ARE_DEFINED,
+    DIRECTIVES_ARE_IN_VALID_LOCATIONS,
+    DIRECTIVES_ARE_UNIQUE_PER_LOCATION,
     VARIABLE_UNIQUENESS,
     VARIABLES_ARE_INPUT_TYPES,
+    NO_SCHEMA_INTROSPECTION,
   ];
+
+  /// The code in an operation or a fragment of what is the schema builder's in a schema: the one
+  /// place that says so, which every report goes through.
+  const IN_DOCUMENTS: &[(Code, Code)] = &[
+    (super::schema::UNDEFINED_DIRECTIVE, DIRECTIVES_ARE_DEFINED),
+    (
+      super::schema::UNSUPPORTED_DIRECTIVE_LOCATION,
+      DIRECTIVES_ARE_IN_VALID_LOCATIONS,
+    ),
+    (
+      super::schema::DUPLICATE_DIRECTIVE_USE,
+      DIRECTIVES_ARE_UNIQUE_PER_LOCATION,
+    ),
+    (
+      super::schema::DUPLICATE_DIRECTIVE_ARGUMENT_USE,
+      ARGUMENT_UNIQUENESS,
+    ),
+    (super::schema::UNDEFINED_DIRECTIVE_ARGUMENT, ARGUMENT_NAMES),
+    (
+      super::schema::MISSING_REQUIRED_DIRECTIVE_ARGUMENT,
+      REQUIRED_ARGUMENTS,
+    ),
+    (
+      super::schema::INVALID_DIRECTIVE_ARGUMENT_VALUE,
+      VALUES_OF_CORRECT_TYPE,
+    ),
+    (super::schema::INVALID_DEFAULT_VALUE, VALUES_OF_CORRECT_TYPE),
+    (
+      super::schema::UNDEFINED_INPUT_OBJECT_FIELD,
+      INPUT_OBJECT_FIELD_NAMES,
+    ),
+    (
+      super::schema::MISSING_REQUIRED_INPUT_OBJECT_FIELD,
+      INPUT_OBJECT_REQUIRED_FIELDS,
+    ),
+  ];
+
+  /// The code of what `code` reports, where it stands in an operation or a fragment: the
+  /// validator's for the same rule, or `None` where `code` has none there but itself.
+  pub(crate) fn in_document(code: Code) -> Option<Code> {
+    IN_DOCUMENTS
+      .iter()
+      .find(|&&(schema, _): &&(Code, Code)| schema == code)
+      .map(|&(_, document): &(Code, Code)| document)
+  }
+
+  /// An operation asks a root that the schema has not: the validator's `OperationTypeExistence`. A
+  /// query root that is missing is the schema's mistake alone,
+  /// [`MISSING_QUERY_ROOT_OPERATION_TYPE`](super::schema::MISSING_QUERY_ROOT_OPERATION_TYPE).
+  pub const OPERATION_TYPE_EXISTENCE: Code =
+    Code::new("morandi::validation::operation-type-existence");
 
   /// Two operations of one module have one name: the validator's `OperationNameUniqueness`, over a
   /// module in place of a document.
   pub const OPERATION_NAME_UNIQUENESS: Code =
     Code::new("morandi::validation::operation-name-uniqueness");
+
+  /// A field that is selected is none of the type it is selected from: the validator's
+  /// `FieldSelections`. The braces behind a map choose from its values.
+  pub const FIELD_SELECTIONS: Code = Code::new("morandi::validation::field-selections");
+
+  /// A field whose value something is to be chosen from has no braces, or one whose value comes
+  /// whole has some: the validator's `LeafFieldSelections`.
+  pub const LEAF_FIELD_SELECTIONS: Code = Code::new("morandi::validation::leaf-field-selections");
+
+  /// A field, or a directive, is given an argument that it does not take: the validator's
+  /// `ArgumentNames`.
+  pub const ARGUMENT_NAMES: Code = Code::new("morandi::validation::argument-names");
+
+  /// A field, or a directive, is given one argument twice: the validator's `ArgumentUniqueness`.
+  pub const ARGUMENT_UNIQUENESS: Code = Code::new("morandi::validation::argument-uniqueness");
+
+  /// A field, or a directive, is not given an argument that is non-null and has no default, or is
+  /// given `null` for it: the validator's `RequiredArguments`.
+  pub const REQUIRED_ARGUMENTS: Code = Code::new("morandi::validation::required-arguments");
 
   /// Two fragments of one module have one name: the validator's `FragmentNameUniqueness`, over a
   /// module in place of a document. A fragment with the name of a type is
@@ -1135,13 +1221,62 @@ pub mod validation {
   pub const FRAGMENT_NAME_UNIQUENESS: Code =
     Code::new("morandi::validation::fragment-name-uniqueness");
 
+  /// The type that a fragment, or an inline fragment, is on names no type: the validator's
+  /// `FragmentSpreadTypeExistence`. So does one in its type arguments, which GraphQL has not.
+  pub const FRAGMENT_SPREAD_TYPE_EXISTENCE: Code =
+    Code::new("morandi::validation::fragment-spread-type-existence");
+
+  /// A fragment, or an inline fragment, is on a type that nothing can be chosen from: the
+  /// validator's `FragmentsOnCompositeTypes`.
+  pub const FRAGMENTS_ON_COMPOSITE_TYPES: Code =
+    Code::new("morandi::validation::fragments-on-composite-types");
+
+  /// A value is none of the type expected where it is written: the validator's
+  /// `ValuesOfCorrectType`. A number out of the range of a width that GraphQL has not, and the other
+  /// mistakes that only GraphQLx knows, have codes of its own.
+  pub const VALUES_OF_CORRECT_TYPE: Code = Code::new("morandi::validation::values-of-correct-type");
+
+  /// An object literal gives a field that its input object does not declare: the validator's
+  /// `InputObjectFieldNames`.
+  pub const INPUT_OBJECT_FIELD_NAMES: Code =
+    Code::new("morandi::validation::input-object-field-names");
+
+  /// An object literal gives one field twice, whatever is expected where it is written: the
+  /// validator's `InputObjectFieldUniqueness`. A value of a schema is held to it too, since the
+  /// schema builder has no code for it.
+  pub const INPUT_OBJECT_FIELD_UNIQUENESS: Code =
+    Code::new("morandi::validation::input-object-field-uniqueness");
+
+  /// An object literal leaves out a field that is non-null and has no default, or gives `null` for
+  /// it: the validator's `InputObjectRequiredFields`.
+  pub const INPUT_OBJECT_REQUIRED_FIELDS: Code =
+    Code::new("morandi::validation::input-object-required-fields");
+
+  /// The name behind an `@` is no directive's: the validator's `DirectivesAreDefined`.
+  pub const DIRECTIVES_ARE_DEFINED: Code = Code::new("morandi::validation::directives-are-defined");
+
+  /// A directive is applied where its definition does not list: the validator's
+  /// `DirectivesAreInValidLocations`.
+  pub const DIRECTIVES_ARE_IN_VALID_LOCATIONS: Code =
+    Code::new("morandi::validation::directives-are-in-valid-locations");
+
+  /// A directive that is not `repeatable` is applied twice to one place: the validator's
+  /// `DirectivesAreUniquePerLocation`.
+  pub const DIRECTIVES_ARE_UNIQUE_PER_LOCATION: Code =
+    Code::new("morandi::validation::directives-are-unique-per-location");
+
   /// An operation or a fragment declares two variables of one name: the validator's
   /// `VariableUniqueness`.
   pub const VARIABLE_UNIQUENESS: Code = Code::new("morandi::validation::variable-uniqueness");
 
-  /// A variable's type is no input type: the validator's `VariablesAreInputTypes`.
+  /// A variable's type is no input type, or names no type: the validator's `VariablesAreInputTypes`.
   pub const VARIABLES_ARE_INPUT_TYPES: Code =
     Code::new("morandi::validation::variables-are-input-types");
+
+  /// A document asks for `__schema` or `__type`: the validator's `NoSchemaIntrospection`, which a
+  /// server can ask for and the analysis always holds.
+  pub const NO_SCHEMA_INTROSPECTION: Code =
+    Code::new("morandi::validation::no-schema-introspection");
 }
 
 #[cfg(test)]

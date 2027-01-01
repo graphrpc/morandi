@@ -27,6 +27,8 @@ use crate::graphqlx::{
   PackageId, PackageKind, Resolution, Visitor, code::schema, diagnostic::Excerpt,
 };
 
+use super::silent;
+
 /// Reports each application of a directive that is not repeatable which an earlier application of
 /// its location applies.
 ///
@@ -55,7 +57,7 @@ struct Applied {
   id: ApplicationId,
   /// The directive it resolved to, or `None` when it did not resolve.
   directive: Option<DefId>,
-  /// Whether a phase reported an error within the contribution that wrote it.
+  /// Whether the rule says nothing of it, since a phase reported an error there.
   refused: bool,
 }
 
@@ -71,18 +73,25 @@ enum Holder {
 }
 
 impl DuplicateDirectiveUse {
-  /// Appends `applications`, of `model`, which a contribution whose errors `refused` says wrote,
-  /// to the location being judged.
-  fn push(&mut self, model: &Model, applications: &[ApplicationId], refused: bool) {
+  /// Appends `applications`, of `model`, which `part` wrote, a contribution to `def` or to the
+  /// schema, to the location being judged.
+  fn push(
+    &mut self,
+    model: &Model,
+    applications: &[ApplicationId],
+    def: Option<DefId>,
+    part: &Contribution<'_>,
+  ) {
     for id in applications {
-      let directive = match model.application(*id).directive() {
+      let application = model.application(*id);
+      let directive = match application.directive() {
         Resolution::Resolved(directive) => Some(directive),
         Resolution::Unresolved => None,
       };
       self.applied.push(Applied {
         id: *id,
         directive,
-        refused,
+        refused: silent(model, def, part, application.path_location()),
       });
     }
   }
@@ -97,19 +106,18 @@ impl Visitor for DuplicateDirectiveUse {
     let model = cx.model();
     self.applied.clear();
     for part in model.def(def).contributions() {
-      self.push(model, part.applications(), part.has_errors());
+      self.push(model, part.applications(), Some(def), &part);
     }
     judge(cx, &self.applied, Holder::Def(def));
   }
 
   fn enter_member(&mut self, cx: &mut Cx<'_>, member: MemberId) {
     let model = cx.model();
-    // A member's applications are all its contribution's.
-    let refused = cx
-      .contribution()
-      .is_some_and(|part: Contribution<'_>| part.has_errors());
     self.applied.clear();
-    self.push(model, model.member(member).applications(), refused);
+    // A member's applications are all its contribution's.
+    if let Some(part) = cx.contribution() {
+      self.push(model, model.member(member).applications(), cx.def(), &part);
+    }
     judge(cx, &self.applied, Holder::Member(member));
   }
 
@@ -117,7 +125,7 @@ impl Visitor for DuplicateDirectiveUse {
     let model = cx.model();
     self.applied.clear();
     for part in model.schema().contributions() {
-      self.push(model, part.applications(), part.has_errors());
+      self.push(model, part.applications(), None, &part);
     }
     judge(cx, &self.applied, Holder::Schema);
   }

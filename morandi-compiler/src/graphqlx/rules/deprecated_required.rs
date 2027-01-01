@@ -60,16 +60,15 @@ use std::{collections::BTreeMap, format};
 use tokora::diagnostic::{Code, Location};
 
 use crate::graphqlx::{
-  AliasTypeExpr, ApplicationId, Collection, Contribution, Cx, DefId, Diagnostic, MemberId,
-  MemberKind, Model, NamedTy, NamedTypeExpr, Resolution, TyId, TyKind, TypeExprId, TypeExprKind,
-  Visitor,
+  AliasTypeExpr, ApplicationId, Collection, Cx, DefId, Diagnostic, MemberId, MemberKind, Model,
+  NamedTy, NamedTypeExpr, Resolution, TyId, TyKind, TypeExprId, TypeExprKind, Visitor,
   code::schema,
   diagnostic::Excerpt,
   id::dense,
   positions::{Derived, DerivedFill, Fill, Mistake, Place, Positions, Taking, parameter, taking},
 };
 
-use super::{Silence, supplied};
+use super::{Silence, silent_here, supplied};
 
 /// What GraphQL tells the author of a required argument that is deprecated.
 const ARGUMENT_HELP: &str = "to deprecate a required argument, first make it optional — give it a \
@@ -193,10 +192,7 @@ impl Visitor for DeprecatedRequired {
     }) else {
       return;
     };
-    if cx
-      .contribution()
-      .is_some_and(|part: Contribution<'_>| part.has_errors())
-    {
+    if silent_here(cx, cx.model().member(member).location()) {
       return;
     }
     let name = Excerpt(written.name().as_bytes());
@@ -240,7 +236,10 @@ impl Visitor for DeprecatedRequired {
   }
 
   fn type_expr(&mut self, cx: &mut Cx<'_>, ty: TypeExprId) {
-    if self.silence.silenced(cx) {
+    if self
+      .silence
+      .silenced(cx, cx.model().type_expr(ty).location())
+    {
       return;
     }
     let model = cx.model();
@@ -297,10 +296,7 @@ impl Visitor for DeprecatedRequired {
   }
 
   fn application(&mut self, cx: &mut Cx<'_>, application: ApplicationId) {
-    if cx
-      .contribution()
-      .is_some_and(|part: Contribution<'_>| part.has_errors())
-    {
+    if silent_here(cx, cx.model().application(application).path_location()) {
       return;
     }
     let model = cx.model();

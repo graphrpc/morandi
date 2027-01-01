@@ -548,6 +548,7 @@ fn occurrences(builder: &ModelBuilder, def: DefId, into: &mut Vec<TypeExprId>) {
     into.push(constant_ty);
   }
   into.extend(builder.def_condition(def));
+  into.extend(builder.def_inline_conditions(def));
   into.extend_from_slice(builder.def_implements(def));
   for index in 0..builder.type_param_count(def) {
     if let Some(WrittenParam {
