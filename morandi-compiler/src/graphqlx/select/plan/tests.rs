@@ -135,3 +135,19 @@ fn the_variables_of_a_way_are_paid_for() {
     assert_eq!(cost(sets, look), expected, "{what}");
   }
 }
+
+/// Two long sets are joined in one pass, however their variables lie to one another: to put each of
+/// the first ones of these in its place among the others would take minutes.
+#[test]
+#[cfg_attr(miri, ignore = "the sets are long")]
+fn two_long_sets_are_joined_in_one_pass() {
+  const MANY: u32 = 1_000_000;
+  let all = asks(2 * MANY, 0);
+  let (before, behind) = all.split_at(MANY as usize);
+  let (mut ways, budget) = (Ways::new(), Budget::new(u32::MAX));
+  let at = ways.keep(&budget, behind.to_vec()).ok();
+  let at = at.expect("the budget is large");
+  let both = ways.with(&budget, at, before).ok().flatten();
+  let both = both.expect("none has to be both");
+  assert!(ways.of(both) == all, "each is there, in its place");
+}

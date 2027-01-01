@@ -301,20 +301,35 @@ impl Ways {
     Ok(at)
   }
 
-  /// The set at `at` with `asks`: `None` when one variable had to be both.
+  /// The set at `at` with `asks`, sorted, in one pass over both: `None` when one variable had to be
+  /// both.
   fn with(&mut self, budget: &Budget, at: u32, asks: &[Asks]) -> Result<Option<u32>, Stop> {
     if asks.is_empty() {
       return Ok(Some(at));
     }
-    budget.pay_for(self.of(at).len().saturating_add(asks.len()))?;
-    let mut set = self.of(at).to_vec();
-    for one in asks {
-      match set.binary_search_by_key(&one.name, |has: &Asks| has.name) {
-        Ok(place) if set.get(place) == Some(one) => {}
-        Ok(_) => return Ok(None),
-        Err(place) => set.insert(place, *one),
+    let (mut ours, mut theirs) = (self.of(at), asks);
+    let count = ours.len().saturating_add(theirs.len());
+    budget.pay_for(count)?;
+    let mut set: Vec<Asks> = Vec::with_capacity(count);
+    while let (Some((one, rest)), Some((other, others))) =
+      (ours.split_first(), theirs.split_first())
+    {
+      let order = one.name.cmp(&other.name);
+      if order.is_eq() && one.value != other.value {
+        return Ok(None);
+      }
+      if order.is_le() {
+        set.push(*one);
+        ours = rest;
+      } else {
+        set.push(*other);
+      }
+      if order.is_ge() {
+        theirs = others;
       }
     }
+    set.extend_from_slice(ours);
+    set.extend_from_slice(theirs);
     self.keep(budget, set).map(Some)
   }
 
