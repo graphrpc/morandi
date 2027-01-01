@@ -800,6 +800,200 @@ pub const EXEMPTIONS: &[Exemption] = &[
              error that answers, a dialect `Error`, is dropped at materialisation by design. \
              Phase E of issue 126 closed with that recorded rather than reversed.",
   },
+  // ── `graphql-http-proto` (`morandi::http`): transport, CORS, upload/download, and auth verdicts
+  Exemption {
+    path: "morandi::http::CorsError",
+    kind: Kind::Verdict,
+    element: None,
+    issue: None,
+    reason: "Why `CorsPolicy::new` refused an operator's CORS configuration (such as wildcard \
+             origin combined with credentials). It reports a server-configuration constraint with \
+             no GraphQL document or source span behind it, so `Diagnose::primary` has no location \
+             to report.",
+  },
+  Exemption {
+    path: "morandi::http::DownloadError",
+    kind: Kind::Verdict,
+    element: None,
+    issue: None,
+    reason: "Application-reported HTTP download failure (`NotFound`, `Forbidden`, `Failed`) \
+             mapped directly to an HTTP status code when opening or streaming a download target. \
+             It is a transport outcome unrelated to any GraphQL document or span.",
+  },
+  Exemption {
+    path: "morandi::http::Full",
+    kind: Kind::Verdict,
+    element: None,
+    issue: None,
+    reason: "Memory-budget refusal returned when a connection or server cannot reserve additional \
+             in-flight buffer bytes. Like `proto::Full`, it reports a runtime resource ceiling \
+             with no GraphQL document or source span behind it.",
+  },
+  Exemption {
+    path: "morandi::http::HeaderNameError",
+    kind: Kind::Verdict,
+    element: None,
+    issue: None,
+    reason: "Why `HeaderName::new` rejected an operator-configured HTTP header name under RFC \
+             9110 §5.6.2 token rules. It is a server-configuration validation verdict with no \
+             GraphQL document or source span behind it.",
+  },
+  Exemption {
+    path: "morandi::http::InvalidChallenge",
+    kind: Kind::Verdict,
+    element: None,
+    issue: None,
+    reason: "Why `Challenge::new` rejected an HTTP `WWW-Authenticate` challenge value supplied by \
+             the application's authentication hook. It reports an HTTP header framing refusal \
+             with no GraphQL document or source span behind it.",
+  },
+  Exemption {
+    path: "morandi::http::OriginError",
+    kind: Kind::Verdict,
+    element: None,
+    issue: None,
+    reason: "Why `Origin::new` rejected an operator-configured HTTP `Origin` value under RFC 6454 \
+             syntax rules. It is a server-configuration validation verdict with no GraphQL \
+             document or source span behind it.",
+  },
+  Exemption {
+    path: "morandi::http::ResponseHeaderError",
+    kind: Kind::Verdict,
+    element: None,
+    issue: None,
+    reason: "Why an application's attempt to add an HTTP response header was refused (invalid \
+             name/value, reserved header, header ceiling reached, response already sent, or \
+             streamed transport). Like `proto::SetExtensionsError`, it reports a call or budget \
+             outcome with no GraphQL document span.",
+  },
+  Exemption {
+    path: "morandi::http::RoutePathError",
+    kind: Kind::Verdict,
+    element: None,
+    issue: None,
+    reason: "Why `RoutePath::new` rejected a configured HTTP route path under RFC 3986 \
+             origin-form path rules. It is a server-configuration validation verdict with no \
+             GraphQL document or source span behind it.",
+  },
+  Exemption {
+    path: "morandi::http::SpoolError",
+    kind: Kind::Verdict,
+    element: None,
+    issue: None,
+    reason: "Driver-reported multipart upload spool failure (`Full` quota exhausted or `Failed` \
+             storage I/O) fed back into the HTTP connection machine. It is a transport storage \
+             outcome with no GraphQL document or source span.",
+  },
+  Exemption {
+    path: "morandi::http::UploadError",
+    kind: Kind::Verdict,
+    element: None,
+    issue: None,
+    reason: "Multipart upload framing, size-limit, spool, or reader-ownership failure terminating \
+             an upload stream. It describes HTTP multipart transport and spool state rather than a \
+             diagnostic at a position in a GraphQL document.",
+  },
+  // ── `morandi-cli`: sidecar span-table verification verdict ───────────────────────────────────
+  Exemption {
+    path: "morandi_cli::table::Problem",
+    kind: Kind::Verdict,
+    element: None,
+    issue: None,
+    reason: "Why `morandi_cli::table::beside` refused to trust a JSON span-table file beside a \
+             generated Rust file (unreadable file/JSON, digest mismatch, or altered line endings). \
+             It is a CLI filesystem verdict rather than a GraphQL document diagnostic.",
+  },
+  // ── `morandi-client`: wire error entry deserialised from a GraphQL server response ───────────
+  Exemption {
+    path: "morandi_client::Error",
+    kind: Kind::NotDiagnostic,
+    element: None,
+    issue: None,
+    reason: "A deserialised draft §7.1.2 wire error object received inside a remote GraphQL \
+             server's JSON response (`message`, `locations`, `path`, `extensions`). Like \
+             `proto::RequestError`, it is a wire carrier for server-authored text rather than a \
+             local diagnostic with a `morandi` code and byte span.",
+  },
+  // ── `morandi-codegen`: build-script verdict and Rust syntax fragment refusal ─────────────────
+  Exemption {
+    path: "morandi_codegen::build::Failed",
+    kind: Kind::Verdict,
+    element: None,
+    issue: None,
+    reason: "The outcome returned by build-script helpers (`write`, `write_into`, `prepare`, \
+             `write_graphql`) after rendering all analysis, lowering, or codegen diagnostics into \
+             a displayable report or hitting an I/O failure. The underlying diagnostics already \
+             answer `Diagnose` before rendering.",
+  },
+  Exemption {
+    path: "morandi_codegen::fragment::Refused",
+    kind: Kind::Verdict,
+    element: None,
+    issue: None,
+    reason: "Why `morandi_codegen::fragment::parse` rejected a caller-supplied Rust syntax \
+             fragment (over byte limit, `syn::Error`, or bare Rust 2024 keyword). Its subject is \
+             Rust code-generation syntax rather than a GraphQL or GraphQLx source document.",
+  },
+  // ── `morandi-reactor`: async server configuration verdict ────────────────────────────────────
+  Exemption {
+    path: "morandi_reactor::OptionsError",
+    kind: Kind::Verdict,
+    element: None,
+    issue: None,
+    reason: "Why `morandi_reactor::Options::resolve` rejected a server configuration (zero \
+             refusing timeout, memory cap below input buffer, or inconsistent upload spool caps). \
+             It is a server-configuration verdict with no GraphQL document behind it.",
+  },
+  // ── `morandi-resolver`: resolver runtime failure and GraphQL program-setup verdicts ──────────
+  Exemption {
+    path: "morandi_resolver::Failure",
+    kind: Kind::NotDiagnostic,
+    element: None,
+    issue: None,
+    reason: "An application-level resolver or input-decoding failure carrying a client-facing \
+             message, optional extension code, and internal cause chain. Like `proto::session::\
+             FieldError`, it carries transport-independent application error data rather than a \
+             GraphQL document diagnostic with a source span.",
+  },
+  Exemption {
+    path: "morandi_resolver::Mismatches",
+    kind: Kind::Verdict,
+    element: None,
+    issue: None,
+    reason: "The list of human-readable disagreements reported when `Answers::check` compares a \
+             Rust resolver table against a built GraphQL `Schema`. It describes Rust-vs-schema \
+             wiring mismatches rather than a diagnostic at a GraphQL document span.",
+  },
+  Exemption {
+    path: "morandi_resolver::graphql::PrepareError",
+    kind: Kind::Verdict,
+    element: None,
+    issue: None,
+    reason: "The outcome of `Program::prepare` when an executable GraphQL document fails parsing \
+             or validation, wrapping the ready-to-send draft §7.1.3 error `Response` assembled \
+             from the underlying `Diagnose` errors. It is a wire-response wrapper rather than an \
+             individual diagnostic.",
+  },
+  Exemption {
+    path: "morandi_resolver::graphql::ProgramError",
+    kind: Kind::Verdict,
+    element: None,
+    issue: None,
+    reason: "The sum of the two stages at which `Program::of` or `Program::of_depth` can refuse \
+             (`Schema(SchemaError)` or `Answers(Mismatches)`). Like `validator::schema::\
+             IntrospectionError`, it is a convenience door's return sum rather than an individual \
+             diagnostic.",
+  },
+  Exemption {
+    path: "morandi_resolver::graphql::SchemaError",
+    kind: Kind::Verdict,
+    element: None,
+    issue: None,
+    reason: "The outcome of `morandi_resolver::graphql::schema` holding the already-formatted \
+             line/column summary of every syntax or schema-build error produced while building a \
+             program's schema. Like `morandi_codegen::build::Failed`, it is a rendered verdict \
+             whose underlying parser and schema errors already answer `Diagnose`.",
+  },
 ];
 
 /// Refuses a table that would let a type through without an argument.

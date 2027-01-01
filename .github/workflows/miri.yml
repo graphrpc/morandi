@@ -148,21 +148,24 @@ name: Miri
 
 # ── WHAT THIS MATRIX DOES NOT COVER, AND WHY IT IS STATED HERE ──────────────────────────────
 #
-# No cell in this file builds any of the 64 integration targets in `morandi/tests/`, on any target,
-# under either aliasing model: a cell selects one member of `ci/miri_scope.py`'s `MIRI_PACKAGES`,
-# and the umbrella `morandi` is not one. Of the members' own nine targets the cells build three,
-# and 41 of the tests inside the targets and libraries the guard declares are skipped — 37 in
-# what the cells build, and 4 in `morandi/tests/`, which `--selftest` alone holds to the table. All
-# of it is derived and all of it is printed by `ci/miri_scope.py`: per cell at its end, and for
-# `morandi/tests/`, the fixture `--selftest` partitions, before every cell starts:
+# No cell in this file builds any of the 129 integration targets in `morandi/tests/`, on any
+# target, under either aliasing model: a cell selects one member of `ci/miri_scope.py`'s
+# `MIRI_PACKAGES`, and the remaining seven publishable crates are recorded in `MIRI_NOT_SELECTED`
+# (six carry no production `unsafe` of their own, and `morandi-resolver` is interpreted under both
+# aliasing models plus its defect plants by `.github/workflows/resolver.yml`). Of the selected
+# members' own ten targets the cells build three, and 37 of the tests inside the targets and
+# libraries the guard declares are skipped. All of it is derived and all of it is printed by
+# `ci/miri_scope.py`: per cell at its end, and for `morandi/tests/`, the fixture `--selftest`
+# partitions, before every cell starts:
 #
-#   64  `morandi/tests/`, outside every cell. 44 are `#![cfg(feature = "rowan_0_17")]` — the entire
+#  129  `morandi/tests/`, outside every cell. 45 are `#![cfg(feature = "rowan_0_17")]` — the entire
 #       lossless CST tower. `rowan` itself has undefined behaviour reachable from its ordinary
 #       public API, live in every published version including `0.17.0` (2026-08-02), reported
 #       upstream since 2021 and unfixed. `ci/miri_sb.sh` and `ci/miri_tb.sh` carry the two sites,
 #       the reproduction and the upstream references; #73 and #77 carry the decision. The other
-#       20 are not rowan-gated, and what keeps them out is that no cell selects `morandi`:
-#       issue 228 owns that.
+#       84 are not rowan-gated, and stay outside this matrix because `morandi` is a thin re-export
+#       umbrella with no production `unsafe` of its own (`MIRI_NOT_SELECTED["morandi"]`), whose
+#       underlying crates are already interpreted by their own cells.
 #    7  of the members' own targets, excluded by their cell's partition: `morandi-parser`'s two
 #       rowan-gated `deep_projection` targets, its two behind `materialized-numbers`, which it
 #       does not default to, and `enum_attribute_parity`, a source census that excludes itself
@@ -170,13 +173,8 @@ name: Miri
 #       `introspection`) and `schema_error_allocation` (`not(miri)`).
 #       Excluded / compiled per cell: morandi-lexer 0/0, morandi-parser 5/1, morandi-compiler 2/0,
 #       morandi-proto 0/2.
-#   41  individual tests, not targets, and not all of them in `morandi/tests/`:
+#   37  individual tests, not targets, all inside what the cells build:
 #
-#       * the two corpus sweeps in each of `tests/syntactic_span_extent.rs` and
-#         `tests/syntactic_x_span_extent.rs`. These are why this workflow had never produced a
-#         verdict on any 64-bit target — `trivia_injection_leaves_every_span_on_its_own_tokens`
-#         spent 5h40m inside itself on CI run 31318425279 and hit the six-hour job ceiling without
-#         returning. The four witnesses in each file still run here.
 #       * `morandi-proto`'s `response::tests::a_deep_path_costs_its_depth_in_links_and_not_its_
 #         square` (a COST gate at depth 1 024) and
 #         `response::tests::rendering_a_response_does_not_reach_the_native_stack` (a native-stack
@@ -274,11 +272,11 @@ name: Miri
 # in `ci/miri_scope.py` carries that and the one thing it leaves different: two DEPENDENCIES'
 # features, not any member's own. `rowan` is off in every cell.
 #
-# `--verify-exclusions` runs in ONE cell: `miri-sb-x86_64-unknown-linux-gnu-morandi-compiler`. It is
-# a native host build of the four members plus the excluded one, `morandi`, so it answers the same
-# on every target, member and model, and it was most of what each cell of that
-# run spent before its first test — 5 to 6 minutes on Linux and 18 to 24 on macOS. The `include:`
-# entry below is the designation.
+# `--verify-exclusions` runs in ONE cell: `miri-sb-x86_64-unknown-linux-gnu-morandi-compiler`. It
+# mechanically checks every `MIRI_NOT_SELECTED` entry (`rustc -F unsafe-code` metadata checks for
+# `no-unsafe` crates and workflow verification for `own-workflow`), so it answers the same on every
+# target, member and model without repeating the checks across all 32 cells. The `include:` entry
+# below is the designation.
 #
 # THE CEILING IS ON THE MIRI STEP, NOT THE JOB, because the two end differently. A job past its
 # `timeout-minutes` is CANCELLED, which is how all eight cells of that run ended at the 360-minute
@@ -416,7 +414,7 @@ jobs:
           - aarch64-apple-darwin
         # One member per cell, and exactly `ci/miri_scope.py`'s `MIRI_PACKAGES`: `--package`
         # refuses any other name, so this list cannot select a member the guard does not account
-        # for. `morandi` is not here for the reason `MIRI_NOT_SELECTED` records.
+        # for. The other publishable crates are accounted for in `MIRI_NOT_SELECTED`.
         package:
           - morandi-lexer
           - morandi-parser
@@ -514,7 +512,7 @@ jobs:
           - aarch64-apple-darwin
         # One member per cell, and exactly `ci/miri_scope.py`'s `MIRI_PACKAGES`: `--package`
         # refuses any other name, so this list cannot select a member the guard does not account
-        # for. `morandi` is not here for the reason `MIRI_NOT_SELECTED` records.
+        # for. The other publishable crates are accounted for in `MIRI_NOT_SELECTED`.
         package:
           - morandi-lexer
           - morandi-parser

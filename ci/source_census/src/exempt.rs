@@ -1006,7 +1006,686 @@ pub const EXEMPTIONS: &[Exemption] = &[
              document. It mirrors `Build::enum_value` and `Build::custom_scalar`; test 4 does not \
              acquit it because `EnumLeaf<'a>` carries no source type parameter.",
   },
+  // ── `graphql-http-proto` (`morandi::http`): HTTP metadata and download byte chunks ───────────
+  Exemption {
+    module: "morandi::http::action",
+    entry: "Representation::with_header",
+    param: "name",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: HTTP_HEADER_NAME,
+  },
+  Exemption {
+    module: "morandi::http::connection",
+    entry: "Connection::handle_download_data",
+    param: "data",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: "An opaque binary chunk of a download representation body passed from the driver's \
+             download source into the HTTP response stream, not a GraphQL source document. \
+             `Bytes` is the transport crate's zero-copy buffer representation for outbound wire \
+             chunks; test 4 convicts it because `Connection` carries no document source parameter.",
+  },
+  Exemption {
+    module: "morandi::http::cors",
+    entry: "HeaderName::new",
+    param: "name",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: HTTP_HEADER_NAME,
+  },
+  Exemption {
+    module: "morandi::http::cors",
+    entry: "Origin::new",
+    param: "origin",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: "An HTTP `Origin` configuration value (`scheme://host[:port]`, RFC 6454) validated \
+             when constructing a server's `CorsPolicy`, not a GraphQL document. Test 4 convicts \
+             it because `Origin` is a plain configuration value with no source type parameter.",
+  },
+  Exemption {
+    module: "morandi::http::fulmar::head",
+    entry: "RequestHead::header",
+    param: "name",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: HTTP_HEADER_NAME,
+  },
+  Exemption {
+    module: "morandi::http::fulmar::head",
+    entry: "RequestHead::headers",
+    param: "name",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: HTTP_HEADER_NAME,
+  },
+  Exemption {
+    module: "morandi::http::options",
+    entry: "RoutePath::new",
+    param: "path",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: "An HTTP origin-form absolute route path (RFC 3986, such as `/graphql`) validated \
+             when configuring `Options`, not a GraphQL document. Test 4 convicts it because \
+             `RoutePath` is a configuration value with no source type parameter.",
+  },
+  Exemption {
+    module: "morandi::http::response_headers::handle",
+    entry: "ResponseHeaders::append",
+    param: "name",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: HTTP_HEADER_NAME,
+  },
+  Exemption {
+    module: "morandi::http::response_headers::handle",
+    entry: "ResponseHeaders::insert",
+    param: "name",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: HTTP_HEADER_NAME,
+  },
+  // ── `morandi-client`: outgoing RFC 8259 JSON GraphQL request payloads ────────────────────────
+  Exemption {
+    module: "morandi_client::request",
+    entry: "Request::new",
+    param: "query",
+    kind: Kind::Structural,
+    issue: None,
+    reason: "The outbound GraphQL query string serialised into the `query` field of an RFC 8259 \
+             JSON request body sent to a server. JSON strings are UTF-8 by specification and \
+             `serde::Serializer::serialize_str` requires `&str`, so widening this to raw bytes \
+             would require validating UTF-8 at serialisation time and turning an infallible \
+             constructor into a fallible one.",
+  },
+  Exemption {
+    module: "morandi_client::request",
+    entry: "Request::with_operation_name",
+    param: "name",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: "The optional GraphQL `operationName` string serialised alongside a client request, \
+             not a document. It is a single GraphQL name string (UTF-8 for JSON serialisation), \
+             and `Request<'a, V>` carries no source representation parameter.",
+  },
+  // ── `morandi-codegen`: build-script paths, Rust fragments, options, and span metadata ────────
+  Exemption {
+    module: "morandi_codegen::accessors",
+    entry: "Accessor::from_word",
+    param: "word",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: "A short ASCII accessor-family keyword (`ref`, `get`, `mut`, `into`, etc.) matched \
+             against `Accessor`'s closed set of code-generation option words, not a GraphQL \
+             document. Test 4 convicts it because `Accessor` is a plain enum with no source type.",
+  },
+  Exemption {
+    module: "morandi_codegen::build",
+    entry: "Runs::run",
+    param: "file_name",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_FILE_NAME,
+  },
+  Exemption {
+    module: "morandi_codegen::build",
+    entry: "Schema::new",
+    param: "root",
+    kind: Kind::Structural,
+    issue: None,
+    reason: "Build-script convenience wrapper that pairs caller-loaded UTF-8 schema packages \
+             with the generator's `&'static str` base and downstream source packages inside a \
+             homogeneous `Vec<Package<&'t str>>`. Build scripts read `.graphqlx` files from disk \
+             as UTF-8 strings; callers wanting generic source backings call the analyzer directly.",
+  },
+  Exemption {
+    module: "morandi_codegen::build",
+    entry: "write",
+    param: "file_name",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_FILE_NAME,
+  },
+  Exemption {
+    module: "morandi_codegen::build",
+    entry: "write_into",
+    param: "file_name",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_FILE_NAME,
+  },
+  Exemption {
+    module: "morandi_codegen::build::directory",
+    entry: "Directory::read",
+    param: "name",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_OPTION_NAME,
+  },
+  Exemption {
+    module: "morandi_codegen::build::graphql",
+    entry: "write_graphql",
+    param: "file_name",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_FILE_NAME,
+  },
+  Exemption {
+    module: "morandi_codegen::build::graphql",
+    entry: "write_graphql_into",
+    param: "file_name",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_FILE_NAME,
+  },
+  Exemption {
+    module: "morandi_codegen::downstream",
+    entry: "Downstream::new",
+    param: "package",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_OPTION_NAME,
+  },
+  Exemption {
+    module: "morandi_codegen::downstream",
+    entry: "Downstream::with_definitions",
+    param: "text",
+    kind: Kind::Structural,
+    issue: None,
+    reason: "Compile-time GraphQLx definitions supplied by a Rust downstream crate and appended \
+             to an owned UTF-8 `String` buffer (`self.definitions`) so the generator can inject \
+             them alongside the base package. The input is always Rust-side schema text rather \
+             than an untrusted runtime byte buffer.",
+  },
+  Exemption {
+    module: "morandi_codegen::downstream",
+    entry: "Downstream::with_file",
+    param: "path",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_FILE_NAME,
+  },
+  Exemption {
+    module: "morandi_codegen::downstream",
+    entry: "Downstream::with_route",
+    param: "of",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_OPTION_NAME,
+  },
+  Exemption {
+    module: "morandi_codegen::downstream",
+    entry: "Downstream::with_route",
+    param: "rust_type",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_RUST_TEXT,
+  },
+  Exemption {
+    module: "morandi_codegen::downstream",
+    entry: "Scalar::new",
+    param: "name",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_OPTION_NAME,
+  },
+  Exemption {
+    module: "morandi_codegen::downstream",
+    entry: "Scalar::new",
+    param: "rust_type",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_RUST_TEXT,
+  },
+  Exemption {
+    module: "morandi_codegen::downstream",
+    entry: "Scalar::with_const_literal",
+    param: "path",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_RUST_TEXT,
+  },
+  Exemption {
+    module: "morandi_codegen::downstream",
+    entry: "Scalar::with_const_view",
+    param: "via",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_RUST_TEXT,
+  },
+  Exemption {
+    module: "morandi_codegen::downstream",
+    entry: "Scalar::with_const_view",
+    param: "view",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_RUST_TEXT,
+  },
+  Exemption {
+    module: "morandi_codegen::downstream",
+    entry: "Scalar::with_description",
+    param: "text",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: "A documentation description string attached to a downstream scalar definition before \
+             emitting its GraphQLx declaration, not a GraphQL source document. Test 2 convicts it \
+             only because the parameter is named `text`.",
+  },
+  Exemption {
+    module: "morandi_codegen::downstream",
+    entry: "Scalar::with_literal",
+    param: "path",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_RUST_TEXT,
+  },
+  Exemption {
+    module: "morandi_codegen::downstream",
+    entry: "Scalar::with_view",
+    param: "via",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_RUST_TEXT,
+  },
+  Exemption {
+    module: "morandi_codegen::downstream",
+    entry: "Scalar::with_view",
+    param: "view",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_RUST_TEXT,
+  },
+  Exemption {
+    module: "morandi_codegen::externs",
+    entry: "ExternPackage::new",
+    param: "package",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_OPTION_NAME,
+  },
+  Exemption {
+    module: "morandi_codegen::fragment",
+    entry: "parse",
+    param: "text",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: "A Rust syntax fragment (`syn::Ident`, `Path`, `Type`, `Expr`) parsed through \
+             `syn::parse_str`, which requires `&str`, and checked against Rust 2024 keywords. It \
+             is Rust code-generation syntax rather than a GraphQL source document.",
+  },
+  Exemption {
+    module: "morandi_codegen::options",
+    entry: "ArgumentOptions::with_suffix",
+    param: "suffix",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_OPTION_NAME,
+  },
+  Exemption {
+    module: "morandi_codegen::options",
+    entry: "BaseNames::with_default_directive",
+    param: "name",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_OPTION_NAME,
+  },
+  Exemption {
+    module: "morandi_codegen::options",
+    entry: "BaseNames::with_default_literal",
+    param: "name",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_OPTION_NAME,
+  },
+  Exemption {
+    module: "morandi_codegen::options",
+    entry: "BaseNames::with_file",
+    param: "path",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_FILE_NAME,
+  },
+  Exemption {
+    module: "morandi_codegen::options",
+    entry: "BaseNames::with_package",
+    param: "name",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_OPTION_NAME,
+  },
+  Exemption {
+    module: "morandi_codegen::options",
+    entry: "BaseNames::with_rust",
+    param: "name",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_OPTION_NAME,
+  },
+  Exemption {
+    module: "morandi_codegen::options",
+    entry: "InterfaceOptions::with_ext_suffix",
+    param: "suffix",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_OPTION_NAME,
+  },
+  Exemption {
+    module: "morandi_codegen::options",
+    entry: "InterfaceOptions::with_value_suffix",
+    param: "suffix",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_OPTION_NAME,
+  },
+  Exemption {
+    module: "morandi_codegen::options",
+    entry: "TypeFacts::of",
+    param: "ty",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_RUST_TEXT,
+  },
+  Exemption {
+    module: "morandi_codegen::options",
+    entry: "TypeFacts::of_generic",
+    param: "path",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_RUST_TEXT,
+  },
+  Exemption {
+    module: "morandi_codegen::options",
+    entry: "TypeFacts::with_const_literal",
+    param: "path",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_RUST_TEXT,
+  },
+  Exemption {
+    module: "morandi_codegen::options",
+    entry: "TypeFacts::with_const_view",
+    param: "via",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_RUST_TEXT,
+  },
+  Exemption {
+    module: "morandi_codegen::options",
+    entry: "TypeFacts::with_const_view",
+    param: "view",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_RUST_TEXT,
+  },
+  Exemption {
+    module: "morandi_codegen::options",
+    entry: "TypeFacts::with_field_attr",
+    param: "attr",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_RUST_TEXT,
+  },
+  Exemption {
+    module: "morandi_codegen::options",
+    entry: "TypeFacts::with_literal",
+    param: "path",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_RUST_TEXT,
+  },
+  Exemption {
+    module: "morandi_codegen::options",
+    entry: "TypeFacts::with_view",
+    param: "via",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_RUST_TEXT,
+  },
+  Exemption {
+    module: "morandi_codegen::options",
+    entry: "TypeFacts::with_view",
+    param: "view",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_RUST_TEXT,
+  },
+  Exemption {
+    module: "morandi_codegen::resolver",
+    entry: "Build::with_upload",
+    param: "name",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_OPTION_NAME,
+  },
+  Exemption {
+    module: "morandi_codegen::resolver",
+    entry: "Build::write",
+    param: "name",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_FILE_NAME,
+  },
+  Exemption {
+    module: "morandi_codegen::resolver",
+    entry: "Build::write_into",
+    param: "name",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_FILE_NAME,
+  },
+  Exemption {
+    module: "morandi_codegen::resolver",
+    entry: "Resolvers::with_upload",
+    param: "name",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_OPTION_NAME,
+  },
+  Exemption {
+    module: "morandi_codegen::spans",
+    entry: "SpanPart::new",
+    param: "name",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_SPAN_META,
+  },
+  Exemption {
+    module: "morandi_codegen::spans",
+    entry: "SpanPart::with_by",
+    param: "plugin",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_SPAN_META,
+  },
+  Exemption {
+    module: "morandi_codegen::spans",
+    entry: "SpanSource::new",
+    param: "package",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_SPAN_META,
+  },
+  Exemption {
+    module: "morandi_codegen::spans",
+    entry: "SpanSource::new",
+    param: "path",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: CODEGEN_SPAN_META,
+  },
+  Exemption {
+    module: "morandi_codegen::spans",
+    entry: "SpanTable::is_of",
+    param: "text",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: "Generated Rust source file text hashed with FNV-1a and compared against a span \
+             table's recorded digest to check whether a sidecar table matches the generated file, \
+             not a GraphQL document. Test 2 convicts it because the parameter is named `text`.",
+  },
+  // ── `morandi-reactor`: async server handler over `Bytes` wire buffers ────────────────────────
+  Exemption {
+    module: "morandi_reactor::handler",
+    entry: "AsyncHandler::field",
+    param: "field",
+    kind: Kind::Structural,
+    issue: None,
+    reason: REACTOR_WIRE_BYTES,
+  },
+  Exemption {
+    module: "morandi_reactor::handler",
+    entry: "AsyncHandler::source",
+    param: "field",
+    kind: Kind::Structural,
+    issue: None,
+    reason: REACTOR_WIRE_BYTES,
+  },
+  // ── `morandi-resolver`: schema/query doors, variable names, and input/report labels ──────────
+  Exemption {
+    module: "morandi_resolver::graphql",
+    entry: "Program::of",
+    param: "text",
+    kind: Kind::Structural,
+    issue: None,
+    reason: RESOLVER_SCHEMA_TEXT,
+  },
+  Exemption {
+    module: "morandi_resolver::graphql",
+    entry: "Program::of_depth",
+    param: "text",
+    kind: Kind::Structural,
+    issue: None,
+    reason: RESOLVER_SCHEMA_TEXT,
+  },
+  Exemption {
+    module: "morandi_resolver::graphql::document",
+    entry: "Program::prepare",
+    param: "text",
+    kind: Kind::Structural,
+    issue: None,
+    reason: "Executable GraphQL query text prepared by copying into an owned `Utf8Bytes` buffer \
+             so the prepared `Document` can be executed across async tasks and any validation or \
+             syntax refusal can render draft §7.1.2 line/column locations via UTF-8 text. Callers \
+             needing arbitrary source backings use `morandi-parser` and `morandi-proto` directly.",
+  },
+  Exemption {
+    module: "morandi_resolver::graphql::document",
+    entry: "schema",
+    param: "text",
+    kind: Kind::Structural,
+    issue: None,
+    reason: RESOLVER_SCHEMA_TEXT,
+  },
+  Exemption {
+    module: "morandi_resolver::graphql::operation",
+    entry: "Operation::with",
+    param: "name",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: "A GraphQL variable lookup key attached to an executable `Operation` request before \
+             running it, not a GraphQL document. Variable names belong to the request's UTF-8 key \
+             space, matching `Values::variable` and `Coerced::get`.",
+  },
+  Exemption {
+    module: "morandi_resolver::graphql::operation",
+    entry: "Operation::with_json",
+    param: "variables",
+    kind: Kind::Structural,
+    issue: None,
+    reason: "An RFC 8259 JSON object encoding a GraphQL operation's variable values, passed to \
+             `morandi_proto::json::read`. RFC 8259 §8.1 mandates UTF-8 for exchanged JSON texts, \
+             matching the structural exemption on `morandi::proto::json::reader::read`.",
+  },
+  Exemption {
+    module: "morandi_resolver::graphql::operation",
+    entry: "Operation::with_name",
+    param: "name",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: "The optional GraphQL operation name selecting which operation inside a prepared \
+             document to run, not a document. It mirrors `Executor::start`'s `operation` key; \
+             test 4 convicts it because `Operation` carries no source type parameter.",
+  },
+  Exemption {
+    module: "morandi_resolver::input",
+    entry: "Fields::find",
+    param: "name",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: "A GraphQL input-object field name looked up inside a decoded `Fields` map, not a \
+             document. Field names are UTF-8 GraphQL `Name` keys stored as `Utf8Bytes`, and \
+             `Fields<K>` carries no document source type parameter.",
+  },
+  Exemption {
+    module: "morandi_resolver::input",
+    entry: "Fields::get",
+    param: "name",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: "A GraphQL input-object field name looked up inside a decoded `Fields` map, not a \
+             document. Field names are UTF-8 GraphQL `Name` keys stored as `Utf8Bytes`, and \
+             `Fields<K>` carries no document source type parameter.",
+  },
+  Exemption {
+    module: "morandi_resolver::input",
+    entry: "Written::mismatch",
+    param: "wanted",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: "A human-readable expected-type phrase (such as `\"a date\"`) formatted into a \
+             `Failure` message when an input reader rejects a value's shape, never a GraphQL \
+             document. Test 4 convicts it because `Written<K>` has no source type parameter.",
+  },
+  Exemption {
+    module: "morandi_resolver::resolver",
+    entry: "Resolver::report",
+    param: "field",
+    kind: Kind::NotSource,
+    issue: None,
+    reason: "A diagnostic label identifying where an internal resolver error occurred (such as \
+             `Product.reviews` or a scalar name) passed into the application's reporting hook, \
+             not a GraphQL document. `Resolver` carries no source type parameter.",
+  },
 ];
+
+/// An HTTP header field name (RFC 9110 §5.1) passed to `graphql-http-proto`.
+const HTTP_HEADER_NAME: &str = "An HTTP header field name (RFC 9110 token) used for request header \
+   lookup, response header mutation, or CORS policy configuration — never a GraphQL document. \
+   Test 4 convicts it because the HTTP metadata types carry no document source type parameter.";
+
+/// A generated output file name or relative path in `morandi-codegen`.
+const CODEGEN_FILE_NAME: &str = "A relative output file name or virtual package file path used by \
+   `morandi-codegen`'s build-script helpers and downstream definitions, never a GraphQL source \
+   document. Test 4 convicts it because these helpers carry no source type parameter.";
+
+/// A GraphQLx/codegen configuration identifier (package, directive, suffix, or scalar path).
+const CODEGEN_OPTION_NAME: &str = "A code-generation configuration identifier (package name, \
+   directive name, generated type suffix, or schema scalar path) supplied by a build script or \
+   plugin, never a GraphQL document. Test 4 convicts it because the option builder carries no \
+   source type parameter.";
+
+/// A Rust type, path, expression, or attribute fragment configured in `morandi-codegen`.
+const CODEGEN_RUST_TEXT: &str = "A Rust type, path, view conversion, literal constructor, or field \
+   attribute string configured by a downstream or build script for emitted Rust code, never a \
+   GraphQL document. Test 4 convicts it because the option builder carries no source type.";
+
+/// Span-table metadata (package name, file path, item name, or plugin label) in `morandi-codegen`.
+const CODEGEN_SPAN_META: &str = "Metadata naming a generated item, schema package, source file \
+   path, or plugin stored in a JSON span table for compiler-error mapping, never a GraphQL \
+   document. Test 4 convicts it because span-table records carry no source type parameter.";
+
+/// `morandi-reactor`'s fixed `Bytes` wire representation for incoming request documents.
+const REACTOR_WIRE_BYTES: &str = "The async server reactor fixes the underlying `graphql-http-proto` \
+   machine's document source backing to `bytes::Bytes` — the zero-copy buffer type produced by the \
+   HTTP and WebSocket transport layer — so `AsyncHandler` receives `FieldRequest` and `SourceField` \
+   instantiated at `Bytes` rather than generic over an arbitrary `S`.";
+
+/// Schema SDL `&str` doors in `morandi-resolver::graphql`.
+const RESOLVER_SCHEMA_TEXT: &str = "A GraphQL schema SDL text parsed and built into an `Arc<Schema>` \
+   for a `Program`, formatting any syntax or build errors with UTF-8 1-based line and column \
+   numbers via `morandi_proto::json::Lines::of`. Callers that already hold a `Schema` built from \
+   another source backing pass it directly through `Answers::check` and `Program::new`.";
 
 /// The writer's output-side `&str`s: not a caller's document in either direction.
 const JSON_OUTPUT: &str = "Bytes on the way OUT, not a document on the way in. This parameter is content the writer quotes \

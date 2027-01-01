@@ -304,7 +304,7 @@ impl Surface {
     for module in &self.modules {
       for item in &module.items {
         let Item::Use(u) = item else { continue };
-        if !matches!(u.vis, Visibility::Public(_)) {
+        if !matches!(u.vis, Visibility::Public(_)) || is_doc_hidden(&u.attrs) {
           continue;
         }
         let mut leaves = Vec::new();
