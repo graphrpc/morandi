@@ -9,7 +9,7 @@ use std::{
   num::NonZero,
 };
 
-use morandi_client::wire::{As, Asked, Entries, Members, ReadAs, Same, Text, WriteAs};
+use morandi_client::wire::{As, Asked, Base64, Entries, Members, ReadAs, Same, Text, WriteAs};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{from_str, to_string};
 use vitrina::Presence;
@@ -282,4 +282,124 @@ fn a_generic_function_names_a_form() {
     As::<A>::deserialize(&mut serde_json::Deserializer::from_slice(&out)).unwrap()
   }
   assert_eq!(copy::<Vec<Text>, _>(&vec![1_u64, 2]), [1, 2]);
+}
+
+#[test]
+fn bytes_round_trip_as_standard_padded_base64() {
+  // RFC 4648 section 10 test vectors and high-byte vectors covering `+`, `/`, and padding.
+  let cases: &[(&[u8], &str)] = &[
+    (b"", r#""""#),
+    (b"f", r#""Zg==""#),
+    (b"fo", r#""Zm8=""#),
+    (b"foo", r#""Zm9v""#),
+    (b"foob", r#""Zm9vYg==""#),
+    (b"fooba", r#""Zm9vYmE=""#),
+    (b"foobar", r#""Zm9vYmFy""#),
+    (&[0x00], r#""AA==""#),
+    (&[0xff], r#""/w==""#),
+    (&[0x00, 0x10], r#""ABA=""#),
+    (&[0x00, 0x10, 0x83], r#""ABCD""#),
+    (&[0xfb, 0xff, 0xbf], r#""+/+/""#),
+  ];
+  for &(raw, json) in cases {
+    round::<Base64, Vec<u8>>(raw.to_vec(), json);
+    round::<Base64, Box<[u8]>>(raw.to_vec().into_boxed_slice(), json);
+  }
+
+  // All 256 byte values round-trip cleanly.
+  let all: Vec<u8> = (0u8..=255).collect();
+  let mut out = Vec::new();
+  Base64::write(&all, &mut serde_json::Serializer::new(&mut out)).unwrap();
+  let json = String::from_utf8(out).unwrap();
+  assert_eq!(read::<Base64, Vec<u8>>(&json).unwrap(), all);
+
+  // Composition with Option, Vec, Entries, Members, and Presence.
+  round::<Option<Base64>, Option<Vec<u8>>>(Some(vec![0xff]), r#""/w==""#);
+  round::<Option<Base64>, Option<Vec<u8>>>(None, "null");
+  round::<Vec<Base64>, Vec<Vec<u8>>>(vec![vec![], vec![0xff]], r#"["","/w=="]"#);
+  round::<Entries<Same, Base64>, _>(
+    BTreeMap::from([(1_i32, vec![0xff])]),
+    r#"[{"key":1,"value":"/w=="}]"#,
+  );
+  round::<Members<Base64>, _>(BTreeSet::from([vec![0x00, 0x10]]), r#"["ABA="]"#);
+
+  // JSON string escapes that decode to valid Base64 are accepted.
+  assert_eq!(
+    read::<Base64, Vec<u8>>(r#""\u002f\u0077==""#).unwrap(),
+    [0xff]
+  );
+}
+
+#[test]
+fn non_standard_or_non_canonical_base64_is_refused() {
+  for json in [
+    // Non-string JSON types.
+    "[255]",
+    "0",
+    "true",
+    "null",
+    "{}",
+    // Missing padding / length not divisible by 4.
+    r#""Z""#,
+    r#""Zg""#,
+    r#""Zg=""#,
+    r#""Zm8""#,
+    r#""Zm9vY""#,
+    r#""Zm9vYg""#,
+    r#""Zm9vYg=""#,
+    r#""Zm9vYmE""#,
+    // URL-safe alphabet (`-` and `_`).
+    r#""-w==""#,
+    r#""_w==""#,
+    r#""AA-_""#,
+    // Whitespace and control characters.
+    r#"" /w==""#,
+    r#""/w== ""#,
+    r#""/w=\n=""#,
+    r#""AB\nCD""#,
+    r#""AB CD""#,
+    r#""\t/w==""#,
+    // Misplaced or excessive `=` padding.
+    r#""====""#,
+    r#""A===""#,
+    r#""=AAA""#,
+    r#""A=AA""#,
+    r#""AA=A""#,
+    r#""A==A""#,
+    r#""/w==AAAA""#,
+    r#""ABA=AAAA""#,
+    // Non-ASCII and invalid ASCII bytes.
+    r#""AA!A""#,
+    r#""AA@A""#,
+    r#""AA\u0000A""#,
+    r#""é==""#,
+  ] {
+    let error = read::<Base64, Vec<u8>>(json).unwrap_err().to_string();
+    assert!(error.contains("a Base64 string"), "{json}: {error}");
+  }
+
+  // Every non-zero trailing-bit combination for `XX==` (bottom 4 bits of sextet 1) is refused.
+  const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  for low in 0u8..16 {
+    let c1 = ALPHABET[usize::from(low)] as char;
+    let json = format!(r#""A{c1}==""#);
+    let result = read::<Base64, Vec<u8>>(&json);
+    if low == 0 {
+      assert_eq!(result.unwrap(), [0x00]);
+    } else {
+      assert!(result.is_err(), "non-canonical `{json}` should fail");
+    }
+  }
+
+  // Every non-zero trailing-bit combination for `XXX=` (bottom 2 bits of sextet 2) is refused.
+  for low in 0u8..4 {
+    let c2 = ALPHABET[usize::from(low)] as char;
+    let json = format!(r#""AA{c2}=""#);
+    let result = read::<Base64, Vec<u8>>(&json);
+    if low == 0 {
+      assert_eq!(result.unwrap(), [0x00, 0x00]);
+    } else {
+      assert!(result.is_err(), "non-canonical `{json}` should fail");
+    }
+  }
 }
