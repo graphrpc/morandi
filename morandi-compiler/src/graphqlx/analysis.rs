@@ -652,10 +652,13 @@ impl Analysis {
 ///   is `all-variable-uses-defined` where it is used, and so is one that a dependency's fragment
 ///   uses, which no operation there declares; and one that a fragment uses stands where the type
 ///   that the operation gives it fits, or it is `all-variable-usages-are-allowed`. What is refused
-///   in a fragment is said there, once, and what spreads it has no plan. What a rule refuses, once
-///   every phase is through, loses its plan again, with what spreads it. All of it is within what is
-///   left of [`Limits::max_selection_steps`]: past it the definition is `resource-limit`, at its
-///   name, and nothing is planned.
+///   in a fragment is said there, once, and what spreads it has no plan. Nor has what chooses a
+///   field from an object by way of an interface, where the object has none that can be read like
+///   that: none of the name, one whose type nobody knows, one with something to choose from where
+///   nothing is chosen, or the other way round, or one that does not take what it is given; and what
+///   a rule refuses, once every phase is through, loses its plan again, with what spreads it. All of
+///   it is within what is left of [`Limits::max_selection_steps`]: past it the definition is
+///   `resource-limit`, at its name, and nothing is planned.
 /// - Gives every definition and every type the tier it requires, last, once every type is
 ///   interned: a built-in keeps its package's tag; a scalar a supplied package defines requires
 ///   its externs' greatest tier, `core` with none; an enum and a directive `core`; an object or an

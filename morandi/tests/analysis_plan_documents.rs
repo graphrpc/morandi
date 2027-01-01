@@ -1754,6 +1754,73 @@ fn what_is_not_known_has_no_plan() {
       Limits::new(),
       &["R"],
     ),
+    // What an object has for a field that is chosen from its interface: none, or one of a type that
+    // nobody knows; where the object stands, and where the interface does.
+    (
+      "interface I { x: i32 } type Bad implements I { y: i32 } type Query { b: Bad } \
+       query Q { b { ... on I { x } } } query R { b { y } }",
+      Limits::new(),
+      &["R"],
+    ),
+    (
+      "interface I { x: i32 } type Bad implements I { x: Nope y: i32 } type Query { b: Bad } \
+       fragment F on I { __typename } query Q { b { ... on I { x } } } query R { b { y ...F } }",
+      Limits::new(),
+      &["F", "R"],
+    ),
+    (
+      "interface I { x: i32 } type Good implements I { x: i32 } type Bad implements I { y: i32 } \
+       type Query { i: I } fragment F on I { x } query Q { i { ...F } } \
+       query R { i { ... on Good { x } } }",
+      Limits::new(),
+      &["R"],
+    ),
+    (
+      "interface I { x: i32 } type Bad implements I { x: [Nope] } type Query { i: I } \
+       fragment F on I { x } fragment G on Query { i { ...F } } query Q { ...G } \
+       query R { i { __typename } }",
+      Limits::new(),
+      &["R"],
+    ),
+    // Nor one from which something is to be chosen where nothing can be, or nothing where something
+    // has to be.
+    (
+      "interface I { x: P } type P { a: i32 } type Bad implements I { x: i32 } \
+       type Query { b: Bad } query Q { b { ... on I { x { a } } } } query R { b { x } }",
+      Limits::new(),
+      &["R"],
+    ),
+    (
+      "interface I { x: i32 } type P { a: i32 } type Bad implements I { x: [P] } \
+       type Query { i: I b: Bad } query Q { i { x } } query R { b { x { a } } }",
+      Limits::new(),
+      &["R"],
+    ),
+    (
+      "interface I { x: i32 } input In { a: i32 } type Bad implements I { x: In } \
+       type Query { i: I } query Q { i { x } } query R { i { __typename } }",
+      Limits::new(),
+      &["R"],
+    ),
+    // Nor one that does not take what is given, or takes it as another.
+    (
+      "interface I { f(n: i32): i32 } type Bad implements I { f: i32 } type Query { b: Bad } \
+       query Q { b { ... on I { f(n: 1) } } } query R { b { f ... on I { again: f } } }",
+      Limits::new(),
+      &["R"],
+    ),
+    (
+      "interface I { f(n: i32): i32 } type Bad implements I { f(n: string): i32 } \
+       type Query { b: Bad } query Q { b { ... on I { f(n: 1) } } } query R { b { f(n: \"a\") } }",
+      Limits::new(),
+      &["R"],
+    ),
+    (
+      "interface I { f(n: i32): i32 } type Other = Nope type Bad implements I { f(n: Other): i32 } \
+       type Query { b: Bad } query Q { b { ... on I { f(n: 1) } } } query R { b { ... on I { f } } }",
+      Limits::new(),
+      &["R"],
+    ),
     // Whether an `A` can be there: a fragment on it is whole, and what spreads it is not.
     (
       "interface N { id: i32 } type A implements Nope { x: i32 } type Query { n: N } \

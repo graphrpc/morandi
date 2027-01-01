@@ -946,6 +946,11 @@ impl ModelBuilder {
     self.model.set_plan(plan);
   }
 
+  /// Takes their plan from the definitions `lost`, and from what spreads them.
+  pub(crate) fn withdraw_plans(&mut self, lost: Vec<DefId>) {
+    self.model.withdraw_plans(lost);
+  }
+
   /// Records what the selected field `selection` is: the field `field`, or none for `__typename`,
   /// and the type `ty` of its value.
   pub(crate) fn set_selected(&mut self, selection: SelectionId, field: Option<MemberId>, ty: TyId) {

@@ -1083,14 +1083,7 @@ impl Select<'_, '_, '_, '_> {
     field: SelectedField,
     ty: TyId,
   ) -> Result<Option<TyId>, Stop> {
-    let held = self.held(ty)?;
-    // One that no field can have is refused by the rule on what a member is of: where the field is
-    // declared or, where type arguments make it so, at the type that they are written in.
-    let chosen = if !held.refused && self.fits(held.ty, Class::Output)? {
-      self.chosen(held.ty)?
-    } else {
-      Chosen::Refused
-    };
+    let (held, chosen) = self.chosen_of(ty)?;
     match (chosen, selection.braces) {
       (Chosen::Something, Some(_)) => return Ok(Some(held.ty)),
       (Chosen::Something, None) => self.no_braces(selection, field, held)?,
@@ -1099,6 +1092,19 @@ impl Select<'_, '_, '_, '_> {
       (Chosen::Neither | Chosen::Refused, _) => self.pass_over(selection.location),
     }
     Ok(None)
+  }
+
+  /// What a field of type `ty` holds, and what can be chosen from it.
+  fn chosen_of(&mut self, ty: TyId) -> Result<(Held, Chosen), Stop> {
+    let held = self.held(ty)?;
+    // One that no field can have is refused by the rule on what a member is of: where the field is
+    // declared or, where type arguments make it so, at the type that they are written in.
+    let chosen = if !held.refused && self.fits(held.ty, Class::Output)? {
+      self.chosen(held.ty)?
+    } else {
+      Chosen::Refused
+    };
+    Ok((held, chosen))
   }
 
   /// What `ty` holds under its lists, its sets, its maps, whose values count, and `NonZero`: each of
