@@ -186,14 +186,14 @@ impl ProductResolver for Shop {
   }
 }
 
-let table = answers::<Shop>().collect::<Answers<_>>().check(&schema)?;
-let program = Program::new(table, Shop::open()?);
+let program = shop::graphql(Shop::open()?)?;
 ```
 
 - **A field has a method** when it is a root's, when it has arguments, and when `@async`, `@sync`,
   or `@blocking` stands on the field itself or on the field of the same name of an interface that
   its object implements. Every other field is read off the struct. A mark on a type or on the
-  schema chooses the form of methods under it without making new ones.
+  schema chooses the form of methods under it without making new ones. An object that the served
+  schema does not reach has no methods, and its struct keeps every field.
 - **The form of a method** comes from the nearest mark: own field, own type, the interface's field,
   the interface, the schema; without any, `@async` (or a plain blocking function under
   `Calls::Blocking`). `@async` answers a whole level by a future, `@sync` answers for each object
@@ -202,11 +202,21 @@ let program = Program::new(table, Shop::open()?);
 - **`with_calls` and `extend schema @local`** choose the form of all methods: `Calls::Shared`, whose
   futures move between threads, `Calls::Local` (also selected by `extend schema @local`), whose
   futures stay on one, and `Calls::Blocking`, which has none (and refuses `@async`).
-- **`shop.graphql`** stands beside `shop.rs`: the schema without a word of the build, to be served.
-- The crate that includes the file depends on `morandi-resolver`, and on `packvec` and `vitrina`, which the
-  types are made of.
+- **A field of the subscription's root** gives a `Source`, one event after another in a box, by a future
+  or under `@sync` at once. Under `@blocking` and in a program of `Calls::Blocking` it gives an iterator
+  in a box, each step of which may block. Such a step has to come back from time to time, as
+  `recv_timeout` does: nobody can end it from outside, and a server that stops waits for it.
+- **`with_upload("Upload")`** says that this scalar is a file, a `morandi_reactor::UploadHandle`. It comes in
+  as an argument, and no field answers one.
+- **A text is made of any text:** `new`, `set_x` and `with_x` take a `&str`, a `String` or a `Utf8Bytes`
+  for a `String` and an `ID` of the schema.
+- **`graphql(shop)`** gives the program. `answers::<Shop>()` and `SDL` are its two halves, for whoever adds
+  answers by hand. `shop.graphql` stands beside `shop.rs`: the same schema as a file.
+- The crate that includes the file depends on `morandi-resolver` alone, with its feature `graphql`, and
+  with `with_upload` on `morandi-reactor` too. A crate that the schema itself names, in `@extern` or
+  `@repr`, is there as well: `::packvec::Utf8Bytes` needs `packvec`.
 
-A subscription, a type with type parameters, a member of a union that is no object, and types
+A type with type parameters, a member of a union that is no object, and types
 outside the built-in GraphQL scalars, schema types, and `@extern` scalars (such as wide integers,
 `f32`, `char`, `bytes`, sets, and maps) are `morandi::codegen::unsupported` in this release.
 
