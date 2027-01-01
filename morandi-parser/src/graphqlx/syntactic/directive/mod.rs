@@ -93,6 +93,15 @@ pub(super) fn eat_schema_directives<'inp, C: GraphqlxContext<'inp>>(
   }
 }
 
+/// Parses a run of schema directives after its first `@`, which `at` is.
+#[inline]
+pub(super) fn schema_directives_after_at<'inp, C: GraphqlxContext<'inp>>(
+  inp: &mut GraphqlxInput<'inp, C>,
+  at: SimpleSpan,
+) -> PResult<'inp, ConstDirectives<C::Slice, SimpleSpan, C::Alloc>, C> {
+  const_directives_after_at::<C, true>(inp, at)
+}
+
 /// Parses a run of directives after its first `@`, which `at` is.
 #[inline(never)]
 pub(super) fn directives_after_at<'inp, C: GraphqlxContext<'inp>>(
