@@ -269,18 +269,20 @@ pub(crate) struct Types {
 /// and under a fixed bound of nodes and of bytes, so that the text is short whatever the type's
 /// nesting, its arity and its names.
 pub(crate) fn shown(builder: &ModelBuilder, ty: TyId, whole: bool) -> String {
-  shown_by(builder, ty, whole, |def: DefId| {
+  let (text, _) = shown_by(builder, ty, whole, |def: DefId| {
     std::format!("{}", Excerpt(builder.def_name(def)))
-  })
+  });
+  text
 }
 
-/// [`shown`], with each definition by what `name` calls it.
+/// [`shown`], with each definition by what `name` calls it; and whether that is all of `ty`: where
+/// the bounds cut something off the text is no type that could be written.
 pub(crate) fn shown_by(
   builder: &ModelBuilder,
   ty: TyId,
   whole: bool,
   mut name: impl FnMut(DefId) -> String,
-) -> String {
+) -> (String, bool) {
   const MAX_NODES: usize = 16;
   const MAX_ARGS: usize = 8;
   // Past these no name more is begun.
@@ -293,6 +295,7 @@ pub(crate) fn shown_by(
   }
 
   let mut out = String::new();
+  let mut all = true;
   let mut stack: Vec<Part> = vec![Part::Ty {
     ty,
     show_non_null: whole,
@@ -305,6 +308,7 @@ pub(crate) fn shown_by(
         let non_null = show_non_null && builder.ty_non_null(ty);
         if budget == 0 || out.len() > MAX_BYTES {
           out.push('…');
+          all = false;
           if non_null {
             out.push('!');
           }
@@ -324,6 +328,7 @@ pub(crate) fn shown_by(
               stack.push(Part::Text(">"));
               if args.len() > shown {
                 stack.push(Part::Text(", …"));
+                all = false;
               }
               for index in (0..shown).rev() {
                 stack.push(Part::Ty {
@@ -363,7 +368,7 @@ pub(crate) fn shown_by(
       }
     }
   }
-  out
+  (out, all)
 }
 
 /// Where a report is written: its source, and where its span starts and ends.

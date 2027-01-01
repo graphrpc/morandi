@@ -10,7 +10,8 @@ use crate::graphqlx::id::{DefId, IdRange, MemberId, SelectionId, Sym, TyId, Type
 
 use super::{
   Model,
-  table::{SelectionArgumentRow, SelectionRow},
+  table::{PathRow, SelectionArgumentRow, SelectionRow},
+  ty::Path,
 };
 
 /// What a selection is.
@@ -21,8 +22,9 @@ use super::{
 pub enum SelectionKind {
   /// A field.
   Field(SelectedField),
-  /// The spread of a fragment, `...Card`.
-  Spread,
+  /// The spread of a fragment, `...Card`: the fragment. `None` for a path that names none, which
+  /// was reported.
+  Spread(Option<DefId>),
   /// An inline fragment, `... on Product { .. }`: the type behind its `on`, where it writes one.
   Inline(Option<TypeExprId>),
 }
@@ -135,6 +137,20 @@ impl<'a> Selection<'a> {
   #[inline]
   pub fn braces(&self) -> Option<Location> {
     self.row().braces
+  }
+
+  /// The path of a spread as it is written, `cards::Card` or what an `as` calls it, whatever it
+  /// names: `None` for a field and for an inline fragment.
+  #[inline]
+  pub fn path(&self) -> Option<Path<'a>> {
+    let row = self.row().path?;
+    Some(Path::of(self.model, row))
+  }
+
+  /// Where a spread's path is written: `None` for a field and for an inline fragment.
+  #[inline]
+  pub fn path_location(&self) -> Option<Location> {
+    self.row().path.map(|row: PathRow| row.location)
   }
 
   /// The arguments that a field writes, in written order; none for any other kind.

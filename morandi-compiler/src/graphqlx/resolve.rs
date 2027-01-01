@@ -26,10 +26,10 @@
 //! Types and modules share one namespace, and directives have their own: a type parameter, a type
 //! and a module of one name stand in each other's way, and a directive stands in none's. A constant
 //! and a fragment are named among the types, and where a type is wanted a path that names one is
-//! refused. An operation is named apart, and no path names one. A later
-//! segment is looked up among the declarations and the child modules of the module the segments
-//! before it name, and nowhere else: what a module's `use` items bind is the module's own, and is
-//! never re-exported. How the `use` items are resolved is [`uses`]'s.
+//! refused, as one that names a type is where a fragment is. An operation is named apart, and no
+//! path names one. A later segment is looked up among the declarations and the child modules of the
+//! module the segments before it name, and nowhere else: what a module's `use` items bind is the
+//! module's own, and is never re-exported. How the `use` items are resolved is [`uses`]'s.
 //!
 //! A primitive resolves only in a package that may have its width, `core`'s widths 8 to 128 or a
 //! width its integer provider gives, however the path reaches it.
@@ -57,6 +57,10 @@
 //! namespace wanted, as a "did you mean" in its help, within one budget for the whole analysis:
 //! see [`near`]. [`Scopes::nearest`] answers lowering the near miss of a name among candidates it
 //! holds, under the same budget and the same rules.
+//!
+//! A type, a constant or a fragment that another module declares under the very name needs no such
+//! search: its path is the help, in place of a near miss. Each module looked into spends one
+//! comparison of that budget.
 
 mod near;
 mod uses;
@@ -214,6 +218,8 @@ pub(crate) enum Wanted {
   Type,
   /// A constant or a type, in a value position: both definitions in the type namespace answer it.
   TypeOrConstant,
+  /// A fragment, behind the `...` of a spread.
+  Fragment,
   /// A directive: an application's name, or a directive extension's target.
   Directive,
   /// A module: every segment but the last.
@@ -225,7 +231,7 @@ impl Wanted {
   fn namespace(self) -> u8 {
     match self {
       Self::Directive => DIRECTIVE,
-      Self::Type | Self::TypeOrConstant | Self::Module => TYPE,
+      Self::Type | Self::TypeOrConstant | Self::Fragment | Self::Module => TYPE,
     }
   }
 
@@ -234,6 +240,7 @@ impl Wanted {
     match self {
       Self::Type => "type",
       Self::TypeOrConstant => "constant or type",
+      Self::Fragment => "fragment",
       Self::Directive => "directive",
       Self::Module => "module",
     }
@@ -264,6 +271,8 @@ pub(crate) enum Position {
   InCondition,
   /// A variable's type, or one within it: `morandi::validation::variables-are-input-types`.
   Variable,
+  /// The fragment that is spread: `morandi::validation::fragment-spread-target-defined`.
+  Spread,
   /// A place GraphQL does not have: `morandi::graphqlx::unresolved-path` however the path is written.
   Other,
 }
@@ -286,6 +295,10 @@ enum Kinds {
   Any,
   /// A type, and what a path goes on from.
   Types,
+  /// A constant or a type, and what a path goes on from.
+  Values,
+  /// A fragment.
+  Fragments,
   /// What a fragment may be on: an object, an interface or a union.
   Composite,
   /// A type of what is given: none that only an answer has.
@@ -302,8 +315,15 @@ impl Kinds {
       (Wanted::Type, Position::Variable) => Self::Given,
       (Wanted::Type, _) => Self::Types,
       (Wanted::Module, _) => Self::Modules,
-      (Wanted::TypeOrConstant | Wanted::Directive, _) => Self::Any,
+      (Wanted::TypeOrConstant, _) => Self::Values,
+      (Wanted::Fragment, _) => Self::Fragments,
+      (Wanted::Directive, _) => Self::Any,
     }
+  }
+
+  /// Whether the name of a module may be written, for a path to go on from.
+  const fn modules(self) -> bool {
+    !matches!(self, Self::Composite | Self::Given | Self::Fragments)
   }
 }
 
@@ -542,6 +562,26 @@ pub(crate) struct ParentLevels {
 /// The most bytes that a path may have where a help writes it, each `::` among them. A longer one
 /// would be copied into each report that names it, and nobody reads it there.
 const PATH_SHOWN: usize = 128;
+
+/// `names`, those on a path, as a help writes them behind `sign`: `None` where that is too long for
+/// a help.
+fn path_shown<'n>(sign: &str, names: impl Iterator<Item = &'n [u8]> + Clone) -> Option<String> {
+  // Behind each name but the last is a `::`.
+  let bytes = names.clone().fold(sign.len(), |bytes: usize, name| {
+    bytes.saturating_add(name.len()).saturating_add("::".len())
+  });
+  if bytes > PATH_SHOWN.saturating_add("::".len()) {
+    return None;
+  }
+  let mut out = String::from(sign);
+  for (index, name) in names.enumerate() {
+    if index > 0 {
+      out.push_str("::");
+    }
+    out.push_str(&format!("{}", Excerpt(name)));
+  }
+  Some(out)
+}
 
 /// How a module names a type.
 pub(crate) enum Spelled {
@@ -1245,6 +1285,9 @@ impl Scopes<'_> {
         self.usable(def, package)?;
         Ok(Resolved::Def(def))
       }
+      (Target::Def(def), Wanted::Fragment) if names.def_kind(def) == Some(DefKind::Fragment) => {
+        Ok(Resolved::Def(def))
+      }
       (Target::NonZero(primitive), Wanted::Type | Wanted::TypeOrConstant) => {
         self.usable(primitive, package)?;
         match self.non_zero {
@@ -1277,12 +1320,16 @@ impl Scopes<'_> {
   fn may_stand(&self, names: &ModelBuilder, target: Target, kinds: Kinds) -> bool {
     let def = match target {
       Target::Def(def) => def,
-      Target::Module(_) => return !matches!(kinds, Kinds::Composite | Kinds::Given),
-      Target::NonZero(_) => return !matches!(kinds, Kinds::Composite | Kinds::Modules),
+      Target::Module(_) => return kinds.modules(),
+      Target::NonZero(_) => {
+        return !matches!(kinds, Kinds::Composite | Kinds::Modules | Kinds::Fragments);
+      }
     };
     match kinds {
       Kinds::Any => true,
       Kinds::Types => !self.no_type(names, def),
+      Kinds::Values => !(self.has_others && names.def_kind(def) == Some(DefKind::Fragment)),
+      Kinds::Fragments => names.def_kind(def) == Some(DefKind::Fragment),
       Kinds::Composite => matches!(
         names.def_kind(def),
         Some(DefKind::Object | DefKind::Interface | DefKind::Union)
@@ -1602,9 +1649,12 @@ impl Scopes<'_> {
       text: message,
       help,
     } = self.explain(names, module, position, failure);
-    let help = match self.suggest(names, module, position, failure, params) {
-      Some(suggestion) => Cow::Owned(format!("did you mean {suggestion}? {help}")),
-      None => help,
+    let help = match self.elsewhere(names, position, failure) {
+      Some(path) => Cow::Owned(path),
+      None => match self.suggest(names, module, position, failure, params) {
+        Some(suggestion) => Cow::Owned(format!("did you mean {suggestion}? {help}")),
+        None => help,
+      },
     };
     let help = match note {
       Some(note) => Cow::Owned(format!("{help}; {note}")),
@@ -1874,7 +1924,7 @@ impl Scopes<'_> {
     let other = match wanted {
       Wanted::Type | Wanted::TypeOrConstant => Some(Wanted::Directive),
       Wanted::Directive => Some(Wanted::Type),
-      Wanted::Module => None,
+      Wanted::Fragment | Wanted::Module => None,
     };
     if let Some(other) = other {
       let held = match (scope, holder) {
@@ -2103,22 +2153,121 @@ impl Scopes<'_> {
     if !means(root, segments) {
       return None;
     }
-    let between = "::".len().saturating_mul(segments.len().saturating_sub(1));
-    let bytes = segments.iter().fold(
-      sign.len().saturating_add(between),
-      |bytes: usize, segment: &Segment<'_>| bytes.saturating_add(segment.name.len()),
+    let shown = path_shown(
+      sign,
+      segments.iter().map(|segment: &Segment<'_>| segment.name),
     );
-    if bytes > PATH_SHOWN {
-      return Some(Spelled::Longer);
+    Some(shown.map_or(Spelled::Longer, Spelled::Path))
+  }
+
+  /// The help that writes the path of the name that `failure` did not find in scope, when a module
+  /// out of its reach declares it as what is wanted: the least such module of the package's own,
+  /// else of the packages it may reach, by name. A path that is too long for a help it only says to
+  /// be there. Each module looked into spends one of the comparisons that the near misses have.
+  fn elsewhere(
+    &self,
+    names: &ModelBuilder,
+    position: Position,
+    failure: &Failure<'_>,
+  ) -> Option<String> {
+    let Why::NotInScope(ModuleWanted { module, wanted }) = failure.why else {
+      return None;
+    };
+    if matches!(wanted, Wanted::Directive | Wanted::Module) {
+      return None;
     }
-    let mut out = String::from(sign);
-    for (index, segment) in segments.iter().enumerate() {
-      if index > 0 {
-        out.push_str("::");
+    let kinds = Kinds::of(wanted, position);
+    let sym = names.find(failure.name)?;
+    let package = self.package_of(module);
+    let reached = self.packages[package]
+      .dependencies
+      .iter()
+      .map(|&(_, root)| self.package_of(root));
+    for within in core::iter::once(package).chain(reached) {
+      let first = self.roots[within].get();
+      let modules = self.modules[first as usize..]
+        .iter()
+        .take_while(|entry: &&ModuleEntry| entry.package == within);
+      for (index, _) in (first..).zip(modules) {
+        self.near.set(self.near.get().checked_sub(1)?);
+        let holder = ModuleId::new(index);
+        let declared = self
+          .def(holder, TYPE, sym)
+          .filter(|&def: &DefId| self.may_stand(names, Target::Def(def), kinds));
+        if let Some(def) = declared {
+          let shown = self.path_from(names, package, def);
+          return Some(
+            match shown.as_deref().and_then(|path| path.rsplit_once("::")) {
+              Some((holder, name)) => format!(
+                "`{holder}::{name}` is one: write that, or `use {holder}::{{{name}}}` in this module"
+              ),
+              None => {
+                String::from("another module declares it: bring it into scope with a `use` item")
+              }
+            },
+          );
+        }
       }
-      out.push_str(&format!("{}", Excerpt(segment.name)));
     }
-    Some(Spelled::Path(out))
+    None
+  }
+
+  /// The path by which the package at `package` names `def`, one of its own or of a package that it
+  /// may reach: `None` for one that is too long to be written.
+  fn path_from(&self, names: &ModelBuilder, package: usize, def: DefId) -> Option<String> {
+    let path = self.path_of(names, def);
+    let own = names
+      .def_module(def)
+      .is_some_and(|module: ModuleId| self.package_of(module) == package);
+    // The package comes first.
+    let (sign, path) = match path.split_first() {
+      Some((_, below)) if own => ("~::", below),
+      _ => ("^::", path.as_slice()),
+    };
+    path_shown(sign, path.iter().copied())
+  }
+
+  /// How a help names the near miss `name`, no directive's and no module's, which the scope of
+  /// `module` has for what `wanted` wants: by the name alone where it means that there, and else,
+  /// where a nearer level of the scope or another glob has the name too, by the path of the first
+  /// that a glob gives. `None` where nothing can be written. Each module that a glob names spends
+  /// one comparison of the near misses.
+  fn in_reach(
+    &self,
+    names: &ModelBuilder,
+    module: ModuleId,
+    wanted: Wanted,
+    position: Position,
+    name: &[u8],
+  ) -> Option<String> {
+    let bare = || quoted(wanted, name);
+    let sym = names.find(name);
+    let kinds = Kinds::of(wanted, position);
+    let fits = |target: Target| self.may_stand(names, target, kinds);
+    match self.lookup(Query::wanting(module, name, sym, wanted)) {
+      Lookup::Found(found) if !fits(found.target) => {}
+      Lookup::Found(_) | Lookup::Missing => return Some(bare()),
+      Lookup::Ambiguous(_) => {}
+    }
+    let sym = sym?;
+    let first = GlobKey {
+      module,
+      target: ModuleId::new(0),
+    };
+    let end = GlobKey {
+      module,
+      target: ModuleId::new(u32::MAX),
+    };
+    for (&GlobKey { target, .. }, _) in self.globs.range(first..=end) {
+      self.near.set(self.near.get().checked_sub(1)?);
+      if let Some(def) = self.def(target, TYPE, sym)
+        && fits(Target::Def(def))
+      {
+        let path = self.path_from(names, self.package_of(module), def)?;
+        return Some(format!("`{path}`"));
+      }
+    }
+    None
   }
 
   /// The near miss of `failure`'s name, written in `module` where `params` are the generic
@@ -2193,13 +2342,20 @@ impl Scopes<'_> {
       }
       _ => return None,
     };
-    search
-      .found()
-      .map(|spelled: &[u8]| quoted(quoting, spelled))
+    let spelled = search.found()?;
+    match failure.why {
+      Why::NotInScope(ModuleWanted { module, wanted })
+        if !matches!(wanted, Wanted::Directive | Wanted::Module)
+          && param(params, spelled).is_none() =>
+      {
+        self.in_reach(names, module, wanted, position, spelled)
+      }
+      _ => Some(quoted(quoting, spelled)),
+    }
   }
 
-  /// Offers `search` the names the scope of `module` has in `namespace`, the packages its package
-  /// may reach last when `packages`.
+  /// Offers `search` the names of `kinds` that the scope of `module` has in `namespace`, the packages
+  /// its package may reach last when `packages`.
   fn offer_scope<'c>(
     &'c self,
     search: &mut near::Search<'c>,
@@ -2250,6 +2406,10 @@ impl Scopes<'_> {
       }
       self.offer_declared(search, names, target, namespace, kinds);
     }
+    // The prelude has no fragment.
+    if kinds == Kinds::Fragments {
+      return;
+    }
     for &root in self.roots.iter().take(ROOT) {
       if !search.open() {
         return;
@@ -2272,7 +2432,7 @@ impl Scopes<'_> {
     kinds: Kinds,
   ) {
     self.offer_bindings(search, names, module, namespace, kinds);
-    if namespace != TYPE || matches!(kinds, Kinds::Composite | Kinds::Given) {
+    if namespace != TYPE || !kinds.modules() {
       return;
     }
     let from = self
@@ -2289,7 +2449,7 @@ impl Scopes<'_> {
     }
   }
 
-  /// Offers `search` the definitions `module` declares in `namespace`.
+  /// Offers `search` the definitions of `kinds` that `module` declares in `namespace`.
   fn offer_bindings<'c>(
     &'c self,
     search: &mut near::Search<'c>,
@@ -2715,8 +2875,8 @@ impl Scopes<'_> {
 
   /// What `path` names in `module`, where the generic parameters spelled `written`, in order, are
   /// in scope: the test-support door's one call, which tables them as lowering does. `path` is
-  /// spelled as written, `~::`, `^::` and `..::` included; `@` before it asks for a directive, and
-  /// `mod ` before it for a module. What it does not resolve to is reported nowhere.
+  /// spelled as written, `~::`, `^::` and `..::` included; `@` before it asks for a directive, `mod
+  /// ` for a module, and `...` for a fragment. What it does not resolve to is reported nowhere.
   #[cfg(feature = "test-support")]
   pub(crate) fn door(
     &self,
@@ -2725,10 +2885,14 @@ impl Scopes<'_> {
     written: &[&[u8]],
     path: &str,
   ) -> Resolved {
-    let (wanted, path) = match (path.strip_prefix('@'), path.strip_prefix("mod ")) {
-      (Some(rest), _) => (Wanted::Directive, rest),
-      (None, Some(rest)) => (Wanted::Module, rest),
-      (None, None) => (Wanted::Type, path),
+    let (wanted, path) = if let Some(rest) = path.strip_prefix('@') {
+      (Wanted::Directive, rest)
+    } else if let Some(rest) = path.strip_prefix("mod ") {
+      (Wanted::Module, rest)
+    } else if let Some(rest) = path.strip_prefix("...") {
+      (Wanted::Fragment, rest)
+    } else {
+      (Wanted::Type, path)
     };
     let at = Location::entire(0);
     let (root, rest) = if let Some(rest) = path.strip_prefix("~::") {
@@ -2857,6 +3021,10 @@ fn graphql(position: Position) -> Option<(Code, &'static str)> {
       Some((validation::FRAGMENT_SPREAD_TYPE_EXISTENCE, "undefined type"))
     }
     Position::Variable => Some((validation::VARIABLES_ARE_INPUT_TYPES, "undefined type")),
+    Position::Spread => Some((
+      validation::FRAGMENT_SPREAD_TARGET_DEFINED,
+      "undefined fragment",
+    )),
     Position::Other => None,
   }
 }
@@ -2865,7 +3033,9 @@ fn graphql(position: Position) -> Option<(Code, &'static str)> {
 fn quoted(wanted: Wanted, name: &[u8]) -> String {
   match wanted {
     Wanted::Directive => format!("`@{}`", Excerpt(name)),
-    Wanted::Type | Wanted::TypeOrConstant | Wanted::Module => format!("`{}`", Excerpt(name)),
+    Wanted::Type | Wanted::TypeOrConstant | Wanted::Fragment | Wanted::Module => {
+      format!("`{}`", Excerpt(name))
+    }
   }
 }
 

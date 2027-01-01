@@ -12,10 +12,10 @@
 //!   types of its fields and of their arguments, an input object of its input fields' types, and a
 //!   union of its members' types; a position that applies `core`'s `@heap`, told by the definition
 //!   the application resolved to, requires `alloc` at least.
-//! - An operation and a fragment require the greatest of the tiers of their variables' types and of
-//!   the types that their conditions name, and an operation that of the root it was bound to: what
-//!   they choose from those is in their tiers already. `__typename`, which no type declares, requires
-//!   what its own type does, `string`.
+//! - An operation and a fragment require the greatest of the tiers of their variables' types, of
+//!   the types that their conditions name and of the fragments that they spread, and an operation
+//!   that of the root it was bound to: what they choose from those is in their tiers already.
+//!   `__typename`, which no type declares, requires what its own type does, `string`.
 //! - A named type requires the greatest of its definition's tier and its arguments'; a list
 //!   requires `alloc` at least, and its element's; a type parameter and the unresolved type require
 //!   `core`. So for a type that names a parameter it is a lower bound.
@@ -355,6 +355,12 @@ fn edges(builder: &ModelBuilder, defs: usize, pairs: &mut Vec<Edge>) {
         for ty in asked {
           pairs.push(Edge {
             from: node(ty),
+            to: index,
+          });
+        }
+        for fragment in builder.def_spreads(def) {
+          pairs.push(Edge {
+            from: fragment.get(),
             to: index,
           });
         }
