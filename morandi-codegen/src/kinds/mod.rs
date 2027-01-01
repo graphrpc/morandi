@@ -190,6 +190,24 @@ pub(crate) fn derives_serde(derives: &[Path]) -> bool {
     .any(|path| is_serde_derive(path, "Serialize") || is_serde_derive(path, "Deserialize"))
 }
 
+/// Whether `derives` hold serde's `Serialize` or `Deserialize`, including under a custom
+/// [`SerdeOptions::path`](crate::SerdeOptions::path).
+pub(crate) fn derives_serde_with(derives: &[Path], serde: Option<&crate::SerdeOptions>) -> bool {
+  if derives_serde(derives) {
+    return true;
+  }
+  let Some(serde) = serde else {
+    return false;
+  };
+  let base = serde.path();
+  let configured = ["Serialize", "Deserialize"].map(|name| {
+    let ident = syn::Ident::new(name, proc_macro2::Span::call_site());
+    let path: Path = parse_quote!(#base::#ident);
+    path
+  });
+  derives.iter().any(|derive| configured.contains(derive))
+}
+
 /// Whether `path` is serde's derive `name`: its last segment is that name, and it is that segment
 /// alone or names one that begins with `serde`.
 pub(crate) fn is_serde_derive(path: &Path, name: &str) -> bool {

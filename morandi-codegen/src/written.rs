@@ -11,10 +11,11 @@ use syn::{Ident, ItemTrait, Path, TraitItem, ext::IdentExt};
 use vitrina_codegen::ItemModel;
 
 use crate::{
-  Item, ItemBody, Place, Plan, Plugin, VariantOf,
+  CodegenOptions, Item, ItemBody, Place, Plan, Plugin, SerdeOptions, VariantOf,
   driver::Tables,
   held::Spelling,
   interfaces::apart::Markings,
+  kinds::{derives_serde_with, serde},
   options::reparse,
   outline::package_of,
   plugin::Layouts,
@@ -76,6 +77,9 @@ pub struct WrittenDef {
   /// The last segment of each derive the item carries, without `r#`; `None` for an item whose text
   /// no run of this build has.
   derives: Option<BTreeSet<String>>,
+  /// Whether the run that wrote the item used the lowered JSON form; `None` when the item does not
+  /// derive serde's traits or no run of this build wrote it.
+  lowered_form: Option<bool>,
   /// The plugins, by name, whose additions the item has.
   plugins: Arc<[String]>,
   /// The run that wrote it, as an address that no other live record has.
@@ -161,6 +165,12 @@ impl WrittenDef {
     self.derives.as_ref().map(|derives| derives.contains(name))
   }
 
+  /// Whether the run that wrote the item used the lowered JSON form; `None` when the item does not
+  /// derive serde's traits or no run of this build wrote it.
+  pub(crate) const fn lowered_form(&self) -> Option<bool> {
+    self.lowered_form
+  }
+
   /// Whether the item has what the plugin `name` adds.
   pub(crate) fn has_plugin(&self, name: &str) -> bool {
     self.plugins.iter().any(|plugin| plugin == name)
@@ -241,12 +251,14 @@ impl Record {
   pub(crate) fn read(
     model: &Model,
     tables: &Tables,
+    options: &CodegenOptions,
     plan: Option<&Plan<'_>>,
     plugins: &[&dyn Plugin],
     layouts: &Layouts<'_>,
     filed: &[Vec<Item>],
   ) -> Self {
     let root = plan.and_then(Plan::root);
+    let serde = serde::switched(options);
     // A path from the tree's root, `self::app::Post`, as others spell it.
     let from_root = |path: &Path| {
       let below = path.segments.iter().skip(1);
@@ -283,6 +295,7 @@ impl Record {
         members: Vec::new(),
         params: forms(def, place, tables),
         derives: None,
+        lowered_form: None,
         plugins: Arc::clone(&ours),
         run: Arc::clone(&run),
         value: None,
@@ -306,6 +319,9 @@ impl Record {
           let plain = def.type_params().next().is_none();
           let value = layouts.value(id).filter(|_| plain);
           written.derives = value.map(derives);
+          written.lowered_form = value
+            .filter(|item| item_derives_serde(item, serde))
+            .map(|_| serde.is_some_and(SerdeOptions::lowered_form));
           let name = tables.names().value(id, 0).filter(|_| value.is_some());
           let path = name.and_then(|name| {
             let tree = tables.tree();
@@ -328,6 +344,8 @@ impl Record {
             })
             .collect();
           written.derives = Some(derives(item));
+          written.lowered_form =
+            item_derives_serde(item, serde).then(|| serde.is_some_and(SerdeOptions::lowered_form));
         } else {
           continue;
         }
@@ -400,6 +418,15 @@ fn derives(item: &ItemModel) -> BTreeSet<String> {
     ItemModel::Enum(item) => item.derives(),
   };
   derives.iter().filter_map(derive_name).collect()
+}
+
+/// Whether `item` derives serde's `Serialize` or `Deserialize`.
+fn item_derives_serde(item: &ItemModel, serde: Option<&SerdeOptions>) -> bool {
+  let derives = match item {
+    ItemModel::Struct(item) => item.derives(),
+    ItemModel::Enum(item) => item.derives(),
+  };
+  derives_serde_with(derives, serde)
 }
 
 /// What became of `member`, where `name` is the name the item has for it.

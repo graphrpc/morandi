@@ -40,6 +40,11 @@ pub(crate) fn default_one_of<G: Generator + ?Sized>(
       {
         variant.push_attr(attr);
       }
+      if let Some(ty) = cx.field_type(field_id).cloned()
+        && let Some(attr) = serde::lowered_form(cx, &ty, field.location())
+      {
+        variant.push_attr(attr);
+      }
       if cx
         .field_type(field_id)
         .is_some_and(|rt| has_packvec_key(rt, &cx.options().packvec()))

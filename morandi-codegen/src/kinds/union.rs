@@ -52,6 +52,12 @@ pub(crate) fn default_union<G: Generator + ?Sized>(
       if let Some(attr) = name.and_then(|name| serde::rename(&name, variant.ident())) {
         variant.push_attr(attr);
       }
+      if form == Some(serde::Form::Keyed)
+        && let Some(ty) = cx.union_type(member).cloned()
+        && let Some(attr) = serde::lowered_form(cx, &ty, written.location())
+      {
+        variant.push_attr(attr);
+      }
       model.push_variant(variant);
     }
   }
