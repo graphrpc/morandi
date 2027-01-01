@@ -143,6 +143,8 @@ struct Kept {
   fits: Fits,
   /// The objects that the types asked for are of.
   objects: Objects,
+  /// The one spelling of each type that was asked for.
+  ones: Ones,
   /// What each module that asked calls a type.
   called: BTreeMap<(ModuleId, DefId), Option<Spelled>>,
   /// The fields that need an argument which they are not given.
@@ -221,6 +223,7 @@ pub(crate) fn select(
     held: select.held,
     fits: select.fits,
     objects: select.objects,
+    ones: select.ones,
     called: select.called,
     lacking: select.lacking,
   };
@@ -425,9 +428,8 @@ struct Select<'s, 'd, 'x, 'p> {
   fits: Fits,
   /// The objects that the types asked for are of.
   objects: Objects,
-  /// The one spelling of each type, where two that GraphQL has once are one: none where types are
-  /// told apart as they are written.
-  ones: Option<Ones>,
+  /// The one spelling of each type that was asked for: two that GraphQL has once are one.
+  ones: Ones,
   /// Whether all that the definition at hand chooses from is known: what was passed over is not, nor
   /// is a root that was refused at a place outside of the definition.
   known: bool,
@@ -556,6 +558,7 @@ impl<'s, 'd, 'x, 'p> Select<'s, 'd, 'x, 'p> {
       held,
       fits,
       objects,
+      ones,
       called,
       lacking,
     } = kept;
@@ -579,7 +582,7 @@ impl<'s, 'd, 'x, 'p> Select<'s, 'd, 'x, 'p> {
       held,
       fits,
       objects,
-      ones: None,
+      ones,
       known: true,
       classes: Classes::default(),
       called,
@@ -749,11 +752,12 @@ impl Select<'_, '_, '_, '_> {
     fragment: Option<DefId>,
   ) -> Result<bool, Stop> {
     let ty = self.nullable(ty)?;
-    let meeting = self.meet(on, ty)?;
+    let (here, there) = (self.one(on)?, self.one(ty)?);
+    let meeting = self.meet(here, there)?;
     match meeting {
       Meeting::Shared => {}
       Meeting::Never => {
-        let spelling = self.apart_by_spelling(on, ty)?;
+        let spelling = self.apart_by_spelling(here, there)?;
         self.never(selection, on, ty, fragment, spelling)?;
       }
       Meeting::Refused => self.pass_over(selection.location),
@@ -1167,6 +1171,7 @@ impl Select<'_, '_, '_, '_> {
   /// a field named `name`, at most `most` of them: only those that it can name, and that have no
   /// type parameters.
   fn having(&mut self, on: TyId, name: Sym, most: usize) -> Result<Vec<Named>, Stop> {
+    let on = self.one(on)?;
     self.learn(on)?;
     let mut objects: Vec<DefId> = Vec::new();
     for object in self.budget.each(self.objects.of(on)) {

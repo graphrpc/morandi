@@ -1,8 +1,8 @@
 //! Whether two types that no object is both of are told apart by the `!` of a type argument alone.
 //!
-//! `Page<Product>` and `Page<Product!>` are two types here. A schema in GraphQL has one for both
-//! where `Page` reads its parameter as `T!` alone, so what is said of two such types is said of them
-//! as they are written, with the spelling that would stand.
+//! `Slot<Product>` and `Slot<Product!>` are two types where `Slot` reads its parameter as `T`, and
+//! GraphQL has two for them as well. What is said of two such types says so, with the spelling that
+//! would stand. Where the `!` says nothing the two are one, and nobody asks here.
 //!
 //! Types that are one but for the `!` of their type arguments, at whatever depth, are of one
 //! *class*. A list's element keeps its `!`: `[T]` and `[T!]` are two types in GraphQL too. Each type
@@ -61,7 +61,7 @@ pub(super) struct Spelling {
 
 impl Select<'_, '_, '_, '_> {
   /// Whether `here` and `there`, which share no object, would share one but for the `!` of a type
-  /// argument: each an object, an interface or a union, written nullable.
+  /// argument: each an object, an interface or a union, written nullable and in its one spelling.
   /// It is found once for each two types.
   pub(super) fn apart_by_spelling(
     &mut self,

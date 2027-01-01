@@ -30,9 +30,9 @@
 //! object. What is wrong is said there, and nothing here. An entry says something of its own object
 //! alone: two types of which that object is neither share none for it.
 //!
-//! **Two spellings of one type** are two here while the documents are held against the types as they
-//! are written. For the plan they are one: each type is then in its [one spelling](super::one),
-//! those that are asked of and those that are answered.
+//! **Two spellings of one type** are one: each type here is in its [one spelling](super::one), those
+//! that are asked of and those that are answered. What a generic definition writes is compared with
+//! them as it is written, but for each `!` that says nothing there.
 //!
 //! What is found is kept: an object's interfaces, the objects of every interface, all at once when
 //! one is asked for first, those of each union, and whether two types share one, which a document
@@ -47,7 +47,7 @@ use std::{
 };
 
 use crate::graphqlx::{
-  id::{DefId, MemberId, TyId, TypeExprId},
+  id::{DefId, MemberId, TyId, TypeExprId, dense},
   model::{DefKind, Shape, Steps, TypeBound},
   rules::{Accepted, Meanings, accepted},
   types::{
@@ -111,14 +111,6 @@ enum Loose {
 }
 
 impl Objects {
-  /// Forgets all but the instantiations that the program has, which stay as it spells them.
-  pub(super) fn forget(&mut self) {
-    *self = Self {
-      instantiations: self.instantiations.take(),
-      ..Self::default()
-    };
-  }
-
   /// The objects of `ty`, an interface or a union that was asked for.
   pub(super) fn of(&self, ty: TyId) -> &[TyId] {
     self.of.get(&ty).map_or(&[], |objects| objects.as_slice())
@@ -464,6 +456,7 @@ impl Select<'_, '_, '_, '_> {
   /// its definition are given `arguments`: each is those, with what it says of the others. There is
   /// none where it is not, and only `arguments` themselves where they are one, since any other says
   /// more. A bound that names no interface is refused where it is written, and asks for nothing.
+  /// One that `argument` meets in another spelling of it alone is met: somebody can write that one.
   fn ways_to_fit(
     &mut self,
     bound: TypeBound,
@@ -497,11 +490,9 @@ impl Select<'_, '_, '_, '_> {
         .judge(&self.keys, argument, interface, &mut steps);
       let taken = left.saturating_sub(steps.left());
       self.budget.steps().take(taken);
-      return Ok(if fits.ok_or(Stop::Steps)? {
-        vec![arguments]
-      } else {
-        Vec::new()
-      });
+      if fits.ok_or(Stop::Steps)? {
+        return Ok(vec![arguments]);
+      }
     }
     self.learn_implemented(argument, def)?;
     let mut candidates: Vec<TyId> = Vec::new();
@@ -534,10 +525,11 @@ impl Select<'_, '_, '_, '_> {
   fn solves(&mut self, pattern: TyId, ty: TyId, arguments: &mut Arguments) -> Result<bool, Stop> {
     self.budget.pay()?;
     // A type that names a parameter twice at each level is compared in its distinct nodes.
-    let mut seen: BTreeSet<(TyId, TyId)> = BTreeSet::new();
-    let mut open = vec![(self.nullable(pattern)?, ty)];
-    while let Some((pattern, ty)) = open.pop() {
-      if pattern == ty || !seen.insert((pattern, ty)) {
+    let mut seen: BTreeSet<(TyId, TyId, bool)> = BTreeSet::new();
+    // Each pair with whether a `!` on either says something there.
+    let mut open = vec![(self.nullable(pattern)?, ty, true)];
+    while let Some((pattern, ty, says)) = open.pop() {
+      if pattern == ty || !seen.insert((pattern, ty, says)) {
         continue;
       }
       let non_null = (
@@ -546,10 +538,10 @@ impl Select<'_, '_, '_, '_> {
       );
       match (self.builder.ty_shape(pattern), self.builder.ty_shape(ty)) {
         // `T!` is no nullable type, and `T` is whichever its argument is.
-        (Some(Shape::Param(parameter)), Some(_)) if non_null != (true, false) => {
+        (Some(Shape::Param(parameter)), Some(_)) if !says || non_null != (true, false) => {
           let found = Argument {
             ty: self.nullable(ty)?,
-            non_null: (!non_null.0).then_some(non_null.1),
+            non_null: (says && !non_null.0).then_some(non_null.1),
           };
           let known = arguments.entry(parameter.index).or_insert(found);
           let other = known
@@ -561,17 +553,22 @@ impl Select<'_, '_, '_, '_> {
           }
           known.non_null = known.non_null.or(found.non_null);
         }
-        (Some(Shape::List(one)), Some(Shape::List(other))) if non_null.0 == non_null.1 => {
+        (Some(Shape::List(one)), Some(Shape::List(other))) if !says || non_null.0 == non_null.1 => {
           self.budget.pay()?;
-          open.push((one, other));
+          open.push((one, other, true));
         }
-        (Some(Shape::Named(one)), Some(Shape::Named(other)))
-          if one == other && non_null.0 == non_null.1 =>
+        (Some(Shape::Named(def)), Some(Shape::Named(other)))
+          if def == other && (!says || non_null.0 == non_null.1) =>
         {
-          let (one, other) = (self.builder.ty_args(pattern), self.builder.ty_args(ty));
-          for pair in self.budget.each(one.iter().zip(other)) {
-            let (&one, &other) = pair?;
-            open.push((one, other));
+          for index in 0..dense(self.builder.ty_args(pattern).len()) {
+            self.budget.pay()?;
+            let at = index as usize;
+            let one = self.builder.ty_args(pattern).get(at).copied();
+            let other = self.builder.ty_args(ty).get(at).copied();
+            if let Some((one, other)) = one.zip(other) {
+              let shows = self.shows(def, index);
+              open.push((one, other, shows));
+            }
           }
         }
         _ => return Ok(false),
@@ -615,7 +612,7 @@ impl Select<'_, '_, '_, '_> {
       }
     }
     // A member that is spelled otherwise.
-    if self.ones.is_some() && !self.builder.ty_args(object).is_empty() {
+    if !self.builder.ty_args(object).is_empty() {
       for member in self.members(ty)? {
         if self.one(member)? == object {
           return Ok(true);
@@ -957,6 +954,9 @@ impl Select<'_, '_, '_, '_> {
   /// any other is among the objects of `ty` already.
   fn open_members(&mut self, ty: TyId) -> Result<Vec<TyId>, Stop> {
     let mut members = self.members(ty)?;
+    for member in &mut members {
+      *member = self.one(*member)?;
+    }
     members.retain(|&member: &TyId| {
       let Some(Shape::Named(def)) = self.builder.ty_shape(member) else {
         return false;

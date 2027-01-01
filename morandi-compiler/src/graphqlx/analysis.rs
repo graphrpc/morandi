@@ -420,14 +420,14 @@ impl Analysis {
 ///   implement, a generic one's instantiations each read under its arguments, also those that the
 ///   program does not write; and a union's are its flattened members'. Where an entry or a member
 ///   that the answer turns on names nothing, nothing is said. Two types that the `!` of a type
-///   argument tells apart, such as `Page<P>` and `Page<P!>`, are two here, also where the schema
-///   that they lower to has one type for both: the error says that, and how to write it. An
-///   instantiation that a document alone writes is a type here like any other, and the schema that
-///   they lower to has none of it. It is not said yet that a field is `@deprecated`. **Two things
-///   differ from the rules that GraphQL's validator holds a document to unless it is told
-///   otherwise:** `__schema` and `__type` are refused, since a document becomes types of the program
-///   and theirs are not in it; and a fragment that nobody spreads is not, since it is a type of its
-///   own, which a library can offer.
+///   argument alone tells apart, such as `Page<P>` and `Page<P!>`, are one where the schema that they
+///   lower to has one type for both, since `Page` reads its parameter as `T!` alone. Where it has two
+///   they are two: the error says that, and how to write it. An instantiation that a document alone
+///   writes is a type here like any other, and the schema that they lower to has none of it. It is
+///   not said yet that a field is `@deprecated`. **Two things differ from the rules that GraphQL's
+///   validator holds a document to unless it is told otherwise:** `__schema` and `__type` are
+///   refused, since a document becomes types of the program and theirs are not in it; and a fragment
+///   that nobody spreads is not, since it is a type of its own, which a library can offer.
 ///   What GraphQL has a rule for in a schema and in a document, a directive and its arguments, a
 ///   default and an object literal's fields, is reported in an operation and in a fragment under
 ///   the code of the rule for documents, [`validation`](super::validation)'s.

@@ -397,8 +397,8 @@ impl Select<'_, '_, '_, '_> {
   }
 
   /// No object is both of `on`, the type that `selection`, an inline fragment or the spread of
-  /// `fragment`, stands on, and of `ty`, the type that it is on. Where `spelling` says so the two are
-  /// told apart by how they are written, and may be one in a schema: that is said as it is.
+  /// `fragment`, stands on, and of `ty`, the type that it is on. Where `spelling` says so the `!` of a
+  /// type argument alone tells the two apart, and that is said.
   pub(super) fn never(
     &mut self,
     selection: &Selected,
@@ -435,7 +435,7 @@ impl Select<'_, '_, '_, '_> {
         format!("choose from `{here}` here, or stand it where a `{there}` can be"),
       ),
       (Some(_), instead) => (
-        " as they are written: the `!` of a type argument alone tells them apart",
+        ": the `!` of a type argument alone tells them apart",
         "another `!` in a type argument",
         match (instead, &name) {
           (Some(instead), Some(name)) => format!("write `{instead}` as the type of `{name}`"),

@@ -4,17 +4,15 @@
 //! `PageUser` of `Page<User>` and `Page<User!>`: a server gives the values of both that one name,
 //! and a fragment on either is a fragment on it.
 //!
-//! The plan says what an answer gets, so it tells types apart as GraphQL does: whatever it reads
-//! is taken in **one spelling, without each `!` of an argument that says nothing,** at any depth.
-//! Two of its types are one when their ids are equal, and nothing of it compares them otherwise.
-//! The phase before it holds the documents against the types as they are written, and for it the
-//! two are two.
+//! What an answer gets, and where a fragment can stand, is asked of types as GraphQL tells them
+//! apart: each is taken in **one spelling, without each `!` of an argument that says nothing,** at
+//! any depth. Two are one when their ids are equal, and nothing compares them otherwise.
 
 use std::{collections::BTreeMap, vec, vec::Vec};
 
 use crate::graphqlx::{
   id::{DefId, TyId},
-  model::{DefKind, ModelBuilder, Shape},
+  model::{ModelBuilder, Shape},
   shows::Shows,
   types::{Stop, TyCursor},
 };
@@ -68,6 +66,13 @@ impl Ones {
     Ok(self.part(ty))
   }
 
+  /// Which arguments' `!` tells two types apart.
+  fn shows(&mut self, builder: &ModelBuilder, non_zero: Option<DefId>) -> &Shows {
+    self
+      .shows
+      .get_or_insert_with(|| Shows::of(builder.so_far(), non_zero))
+  }
+
   /// The spelling of `part`, when it is known, or is made of nothing.
   fn part(&self, part: TyId) -> TyId {
     self.known.get(&part).copied().unwrap_or(part)
@@ -94,19 +99,13 @@ impl Ones {
       Some(Shape::Named(def)) => def,
       Some(Shape::Param(_) | Shape::Unresolved) | None => return Ok(node),
     };
-    if self.shows.is_none() {
-      self.shows = Some(Shows::of(builder.so_far(), non_zero));
-    }
     // The element of a set and the key of a map are never written without their `!`.
     let keyed = builder.def_collection(def).is_some();
     let written = builder.ty_args(node).to_vec();
     let mut args: Vec<TyId> = Vec::with_capacity(written.len());
     for (index, &argument) in (0..).zip(&written) {
       let mut one = self.part(argument);
-      let says = self
-        .shows
-        .as_ref()
-        .is_none_or(|shows: &Shows| shows.shows(def, index));
+      let says = self.shows(builder, non_zero).shows(def, index);
       if builder.ty_non_null(one) && !says && !(keyed && index == 0) {
         budget.pay_for(builder.ty_args(one).len())?;
         one = builder.intern_nullness(one, false);
@@ -128,28 +127,15 @@ fn is_made(builder: &ModelBuilder, ty: TyId) -> bool {
 }
 
 impl Select<'_, '_, '_, '_> {
-  /// Tells types apart as GraphQL does, from here on.
-  pub(super) fn as_graphql(&mut self) {
-    self.ones = Some(Ones::default());
-    // What is known of the objects of generic types was asked of each as it is written.
-    let generic = (0..self.builder.def_count()).map(DefId::new).any(|def| {
-      let composite = matches!(
-        self.builder.def_kind(def),
-        Some(DefKind::Object | DefKind::Interface | DefKind::Union)
-      );
-      composite && self.builder.type_param_count(def) > 0
-    });
-    if generic {
-      self.objects.forget();
-    }
+  /// `ty` in the one spelling of all types that GraphQL does not tell apart from it.
+  pub(super) fn one(&mut self, ty: TyId) -> Result<TyId, Stop> {
+    let (builder, budget) = (&mut *self.builder, &self.budget);
+    self.ones.of(builder, budget, self.keys.non_zero, ty)
   }
 
-  /// `ty` in the one spelling of all types that GraphQL does not tell apart from it, where that is
-  /// how they are told apart, and as it is elsewhere.
-  pub(super) fn one(&mut self, ty: TyId) -> Result<TyId, Stop> {
-    match &mut self.ones {
-      Some(ones) => ones.of(self.builder, &self.budget, self.keys.non_zero, ty),
-      None => Ok(ty),
-    }
+  /// Whether the `!` of the argument for `def`'s type parameter `index` tells two types apart.
+  pub(super) fn shows(&mut self, def: DefId, index: u32) -> bool {
+    let shows = self.ones.shows(self.builder, self.keys.non_zero);
+    shows.shows(def, index)
   }
 }

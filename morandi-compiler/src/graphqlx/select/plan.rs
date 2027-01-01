@@ -178,7 +178,6 @@ pub(crate) fn plan(
     reporter,
     held_back,
   );
-  select.as_graphql();
   let count = refused.len();
   let mut planner = Planner {
     skip,
