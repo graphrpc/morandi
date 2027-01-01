@@ -24,14 +24,16 @@
 //! name, and has none. Neither has one in which the name arena takes no name more: what a
 //! definition selects is in the model whole, or not at all.
 //!
-//! The directives on an operation, a fragment and a selection, and the value that an argument is
-//! given, can hold a variable, which no value of the model is yet: nothing of them is lowered.
+//! What an argument is given is read into a tree for coercion, as a default is, and what stands in
+//! it as a variable is kept with its name: which type it has to fit turns on the place, which
+//! coercion knows. The applications on the definition and on each selection are lowered as those on
+//! a type are, their arguments' values read so too.
 
 use std::{format, vec, vec::Vec};
 
 use morandi_parser::graphqlx::ast::{
-  self, DescribedVariableDefinition, ExecutableDefinition, OperationDefinition, Selection,
-  SelectionSet, TypePath, WhereClause,
+  self, DescribedVariableDefinition, Directives, ExecutableDefinition, OperationDefinition,
+  Selection, SelectionSet, TypePath, WhereClause,
 };
 use tokora::{SimpleSpan, diagnostic::Location, span::AsSpan};
 
@@ -40,10 +42,11 @@ use crate::graphqlx::{
   diagnostic::{Diagnostic, Excerpt},
   id::{DefId, SelectionId, dense},
   model::{MemberKind, ModelBuilder, PathRoot, RootOperation, SelectionKind},
+  raw::RawSelected,
   resolve::{Position, Request, Resolved, Wanted},
 };
 
-use super::{Lowering, Site, Writer};
+use super::{AppliedOn, Lowering, Site, Writer};
 
 /// What an operation or a fragment writes before its braces.
 pub(super) struct Heading<'d, S> {
@@ -53,6 +56,8 @@ pub(super) struct Heading<'d, S> {
   generics: Option<SimpleSpan>,
   /// Its `where` clause.
   clause: Option<&'d WhereClause<S>>,
+  /// The directives on it.
+  pub(super) directives: Option<&'d Directives<S>>,
   /// Its variables: a fragment has none.
   pub(super) variables: &'d [DescribedVariableDefinition<S>],
   /// The type a fragment is on.
@@ -83,6 +88,7 @@ impl<'d, S> Heading<'d, S> {
           .map(|variables| variables.variable_definitions())
           .unwrap_or_default(),
         condition: None,
+        directives: operation.directives(),
         selections: Some(operation.selection_set().target()),
       },
       ExecutableDefinition::Fragment(fragment) => {
@@ -97,6 +103,7 @@ impl<'d, S> Heading<'d, S> {
           clause: fragment.selection_set().where_clause(),
           variables: &[],
           condition: Some(fragment.type_condition().name()),
+          directives: fragment.directives(),
           selections: Some(fragment.selection_set().target()),
         }
       }
@@ -104,6 +111,7 @@ impl<'d, S> Heading<'d, S> {
     };
     if heading.generics.is_some() {
       heading.variables = &[];
+      heading.directives = None;
       heading.condition = None;
       heading.selections = None;
     }
@@ -126,6 +134,7 @@ impl Lowering<'_, '_, '_> {
     self.builder.set_executable(at.def, heading.operation);
     if let Some(list) = heading.generics {
       self.generic_executable(Location::new(at.source, list), heading.operation);
+      self.values.unread.insert(at.def);
       return;
     }
     if let Some(clause) = heading.clause {
@@ -165,6 +174,7 @@ impl Lowering<'_, '_, '_> {
     let count = counted(braces, self.selections);
     if count > self.selections {
       self.past_selections(def);
+      self.values.unread.insert(def);
       return;
     }
     self.selections = self.selections.saturating_sub(count);
@@ -217,13 +227,28 @@ impl Lowering<'_, '_, '_> {
           Location::new(source, *written.as_span()),
           Location::new(source, *field.span()),
         );
-        for argument in field.arguments().map_or(&[][..], |all| all.arguments()) {
+        let written = field.arguments().map_or(&[][..], |all| all.arguments());
+        for (index, argument) in (0..).zip(written) {
           let name = argument.name();
           let Some(sym) = self.intern(name) else {
             return;
           };
           let at = Location::new(source, *name.as_span());
           self.builder.push_selection_argument(id, sym, at);
+          let Some(tree) = self.document_value(site, argument.value()) else {
+            return;
+          };
+          self.values.selected.push(RawSelected {
+            selection: id,
+            index,
+            tree,
+          });
+        }
+        if self
+          .selection_applications(site, id, field.directives())
+          .is_none()
+        {
+          return;
         }
         if let Some(braces) = field.selection_set() {
           self.open(source, id, braces, open);
@@ -264,6 +289,8 @@ impl Lowering<'_, '_, '_> {
           &self.segments,
           Location::new(source, *name.path().span()),
         );
+        // Where a limit ends them, nothing of this selection stands behind them.
+        let _ = self.selection_applications(site, id, spread.directives());
       }
       Selection::InlineFragment(inline) => {
         let condition = match inline.type_condition() {
@@ -286,11 +313,20 @@ impl Lowering<'_, '_, '_> {
           Location::new(source, at),
           Location::new(source, span),
         );
+        if self
+          .selection_applications(site, id, inline.directives())
+          .is_none()
+        {
+          return;
+        }
         self.open(source, id, inline.selection_set(), open);
       }
       // `Selection` is `#[non_exhaustive]`: reported as an item of an unknown kind is, and nothing
       // of it is lowered.
-      _ => self.unknown(source, *selection.span()),
+      _ => {
+        self.unknown(source, *selection.span());
+        self.values.unread.insert(def);
+      }
     }
   }
 
@@ -309,6 +345,24 @@ impl Lowering<'_, '_, '_> {
       left: braces.selections(),
       of: Some(of),
     });
+  }
+
+  /// The applications `directives` of the selection `id`, written where `site` says: `None` when
+  /// the name arena refused a name.
+  fn selection_applications<S: AsRef<[u8]>>(
+    &mut self,
+    site: Site<'_>,
+    id: SelectionId,
+    directives: Option<&Directives<S>>,
+  ) -> Option<()> {
+    for directive in directives.map_or(&[][..], |all| all.directives()) {
+      let application = self.application(site, directive, AppliedOn::Other)?;
+      self.builder.push_selection_application(id, application);
+      if self.builder.names_refused() {
+        return None;
+      }
+    }
+    Some(())
   }
 
   /// Reports that the selections of `def` are more than `Limits::max_selections` has left.

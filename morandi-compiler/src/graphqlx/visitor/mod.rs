@@ -90,6 +90,8 @@ pub enum Site {
   TypeParamDefault,
   /// The value of a directive application's argument.
   ApplicationArgument,
+  /// The value of an argument that a document gives a field.
+  SelectionArgument,
   /// A type argument of a directive application.
   ApplicationTypeArgument,
   /// A root operation's type, written in a schema definition or extension.
@@ -197,7 +199,8 @@ pub trait Visitor {
 
   /// The walk reaches the selection `selection`, of the operation or the fragment that it is in:
   /// every field, spread and inline fragment, as written, each before what stands in its braces. An
-  /// inline fragment's type follows.
+  /// inline fragment's type follows, or the value of each argument that a field is given, and then
+  /// the applications on the selection.
   fn selection(&mut self, _cx: &mut Cx<'_>, _selection: SelectionId) {}
 
   /// The walk reaches the type occurrence `ty`. It reaches every written one: an outermost
@@ -329,8 +332,9 @@ impl<'a> Cx<'a> {
     self.member
   }
 
-  /// The selection the walk is at: in [`selection`](Visitor::selection), and in the
-  /// [`type_expr`](Visitor::type_expr) hooks of an inline fragment's type. `None` everywhere else.
+  /// The selection the walk is at: in [`selection`](Visitor::selection), and in the hooks of what
+  /// is written on it, an inline fragment's type, its arguments' values and its applications.
+  /// `None` everywhere else.
   #[inline]
   pub fn selection(&self) -> Option<SelectionId> {
     self.selection
@@ -425,7 +429,7 @@ impl core::fmt::Debug for Cx<'_> {
 ///    applications; a field's arguments, each a member nested in the field;
 ///    [`exit_member`](Visitor::exit_member);
 /// 6. each selection, before those in its braces: [`selection`](Visitor::selection); an inline
-///    fragment's type;
+///    fragment's type, or the value of each argument that a field is given; its applications;
 /// 7. each application: [`application`](Visitor::application); its type arguments; each
 ///    argument's value;
 /// 8. [`schema`](Visitor::schema), when the root package is covered: the type of each written

@@ -59,6 +59,9 @@ pub(crate) use read::{
 pub(crate) struct Filled {
   selections: usize,
   selection_arguments: usize,
+  selection_applications: usize,
+  applications: usize,
+  application_type_args: usize,
   type_exprs: usize,
   type_expr_args: usize,
   paths: usize,
@@ -121,10 +124,10 @@ use super::{
     PackageRow, PathRow, Run, SelectionArgumentRow, SelectionRow, TyRow, TypeExprRow, TypeParamRow,
     UNSET_MODULE, UNSET_TY, VALUE_BOOL, VALUE_BYTES, VALUE_CHAR, VALUE_ENUM, VALUE_FLOAT,
     VALUE_INT, VALUE_LIST, VALUE_LITERAL, VALUE_MAP, VALUE_NULL, VALUE_OBJECT, VALUE_SET,
-    VALUE_STRING, VALUE_TYPE, VALUE_UNRESOLVED, VALUE_VARIANT, ValueRow,
+    VALUE_STRING, VALUE_TYPE, VALUE_UNRESOLVED, VALUE_VARIABLE, VALUE_VARIANT, ValueRow,
   },
   ty::PathRoot,
-  value::{Expr, LiteralKind, ObjectEntry, VariantValue},
+  value::{Expr, LiteralKind, ObjectEntry, VariableRef, VariantValue},
 };
 
 impl Symbol for Sym {
@@ -765,6 +768,7 @@ impl ModelBuilder {
       braces: None,
       after: index.saturating_add(1),
       arguments: Run::default(),
+      applications: Run::default(),
       path: None,
     });
     SelectionId::new(index)
@@ -810,6 +814,9 @@ impl ModelBuilder {
     Filled {
       selections: model.selections.len(),
       selection_arguments: model.selection_arguments.len(),
+      selection_applications: model.selection_applications.len(),
+      applications: model.applications.len(),
+      application_type_args: model.application_type_args.len(),
       type_exprs: model.type_exprs.len(),
       type_expr_args: model.type_expr_args.len(),
       paths: model.paths.len(),
@@ -822,6 +829,9 @@ impl ModelBuilder {
     let Filled {
       selections,
       selection_arguments,
+      selection_applications,
+      applications,
+      application_type_args,
       type_exprs,
       type_expr_args,
       paths,
@@ -829,6 +839,11 @@ impl ModelBuilder {
     let model = &mut self.model;
     model.selections.truncate(selections);
     model.selection_arguments.truncate(selection_arguments);
+    model
+      .selection_applications
+      .truncate(selection_applications);
+    model.applications.truncate(applications);
+    model.application_type_args.truncate(application_type_args);
     model.type_exprs.truncate(type_exprs);
     model.type_expr_args.truncate(type_expr_args);
     model.paths.truncate(paths);
@@ -870,7 +885,24 @@ impl ModelBuilder {
           name,
           location,
           argument: None,
+          ty: None,
+          value: None,
         },
+      );
+    }
+  }
+
+  /// Adds `application` to those of `selection`, the last one, after those it has.
+  pub(crate) fn push_selection_application(
+    &mut self,
+    selection: SelectionId,
+    application: ApplicationId,
+  ) {
+    if let Some(row) = self.model.selections.get_mut(selection.get() as usize) {
+      grow(
+        &mut self.model.selection_applications,
+        &mut row.applications,
+        application,
       );
     }
   }
@@ -886,23 +918,44 @@ impl ModelBuilder {
     }
   }
 
-  /// Records that the argument at `index` of the selected field `selection` gives `argument`.
+  /// Records that the argument at `index` of the selected field `selection` gives `argument`, which
+  /// has the type `ty` there.
   pub(crate) fn set_selection_argument(
     &mut self,
     selection: SelectionId,
     index: u32,
     argument: MemberId,
+    ty: Option<TyId>,
   ) {
-    let Some(row) = self.model.selections.get(selection.get() as usize) else {
-      return;
-    };
-    let run = row.arguments;
-    let at = run.start.saturating_add(index) as usize;
-    if index < run.len
-      && let Some(row) = self.model.selection_arguments.get_mut(at)
-    {
+    if let Some(row) = self.selection_argument_row(selection, index) {
       row.argument = Some(argument);
+      row.ty = ty;
     }
+  }
+
+  /// Records `value` as what the argument at `index` of the selected field `selection` is given.
+  pub(crate) fn set_selection_value(&mut self, selection: SelectionId, index: u32, value: ValueId) {
+    if let Some(row) = self.selection_argument_row(selection, index) {
+      row.value = Some(value);
+    }
+  }
+
+  /// The row of the argument at `index` of the selected field `selection`.
+  fn selection_argument_row(
+    &mut self,
+    selection: SelectionId,
+    index: u32,
+  ) -> Option<&mut SelectionArgumentRow> {
+    let run = self
+      .model
+      .selections
+      .get(selection.get() as usize)?
+      .arguments;
+    if index >= run.len {
+      return None;
+    }
+    let at = run.start.saturating_add(index) as usize;
+    self.model.selection_arguments.get_mut(at)
   }
 
   /// Records `value` as `def`'s own default, a scalar's, an enum's, an interface's or a union's.
@@ -1537,6 +1590,17 @@ impl ModelBuilder {
     row.payload = literal;
   }
 
+  /// Gives `value`, a literal, the variables that are written in it, each appended after it, in
+  /// written order.
+  pub(crate) fn set_literal_variables(&mut self, value: ValueId, variables: &[ValueId]) {
+    debug_assert!(
+      variables.iter().all(|item: &ValueId| *item > value),
+      "what a value holds is appended after it"
+    );
+    let run = append(&mut self.model.value_items, variables);
+    self.value_row(value).run = run;
+  }
+
   /// Records the path `value` is written as, at its own location: from `root`, through
   /// `segments`.
   pub(crate) fn give_path(&mut self, value: ValueId, root: PathRoot, segments: Segments) {
@@ -1580,6 +1644,19 @@ impl ModelBuilder {
     row.shape = VALUE_ENUM;
     row.def = def;
     row.member = member;
+  }
+
+  /// Makes `value` the variable `variable`.
+  pub(crate) fn set_variable(&mut self, value: ValueId, variable: VariableRef) {
+    let def = variable
+      .declared
+      .and_then(|member: MemberId| self.member_owner(member))
+      .unwrap_or(NO_DEF);
+    let row = self.value_row(value);
+    row.shape = VALUE_VARIABLE;
+    row.def = def;
+    row.member = variable.declared.unwrap_or(MemberId::new(0));
+    row.payload = variable.name.get();
   }
 
   /// Makes `value` the list of `elements`, each appended after it.

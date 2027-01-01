@@ -263,8 +263,17 @@ impl<'a> Walk<'a> {
       for selection in def.selected() {
         self.cx.selection = Some(selection);
         visitor.selection(&mut self.cx, selection);
-        if let SelectionKind::Inline(Some(condition)) = model.selection(selection).kind() {
+        let written = model.selection(selection);
+        if let SelectionKind::Inline(Some(condition)) = written.kind() {
           self.walk_types(visitor, condition, Site::TypeCondition);
+        }
+        for argument in written.arguments() {
+          if let Some(value) = argument.value() {
+            self.walk_values(visitor, value, Site::SelectionArgument);
+          }
+        }
+        for application in written.applications() {
+          self.walk_application(visitor, *application);
         }
       }
       self.cx.selection = None;
@@ -351,7 +360,8 @@ impl<'a> Walk<'a> {
 
   /// The value `root` and every value nested in it, in pre-order: a value, then the type the author
   /// wrote before it, at [`Site::ValueType`], then each list or set element, each map entry's key
-  /// and then its value, each object field's value, or what an interface's value holds.
+  /// and then its value, each object field's value, what an interface's value holds, or each
+  /// variable in a literal kept as written.
   fn walk_values<V: Visitor + ?Sized>(&mut self, visitor: &mut V, root: ValueId, site: Site) {
     let model: &'a Model = self.model;
     self.cx.site = Some(site);
@@ -379,6 +389,11 @@ impl<'a> Walk<'a> {
           }
         }
         ValueKind::Variant(variant) => self.values.extend(variant.value()),
+        ValueKind::Literal(literal) => {
+          self
+            .values
+            .extend(literal.variables().iter().rev().copied());
+        }
         _ => {}
       }
       if let Some(expr) = value.expr() {

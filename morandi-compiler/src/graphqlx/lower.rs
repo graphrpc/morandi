@@ -188,18 +188,15 @@ use std::{
   vec::Vec,
 };
 
-use morandi_lexer::{
-  decode_string_value_to_string,
-  graphqlx::{FloatSuffix, LitFloat, LitInt},
-};
+use morandi_lexer::decode_string_value_to_string;
 use morandi_parser::graphqlx::ast::{
-  self, BinaryOperatorKind, ConstArgument, ConstDefinition, ConstDirective, ConstDirectives,
-  ConstInputValue, ConstObjectField, DefaultInputValue, DefinitionName,
-  DescribedTypeSystemDefinition, DescribedVariableDefinition, EnumValueDefinition,
-  ExecutableDirectiveLocation, Expression, ExtensionName, FieldDefinition, ImplementInterfaces,
-  InputValueDefinition, Name, PackageItem, Path, PrefixOperatorKind, RootOperationTypeDefinition,
-  SelectionSet, StringValue, TermOperators, Type, TypeDefinition, TypeExtension, TypePath,
-  TypeSystemDefinition, TypeSystemDirectiveLocation, TypeSystemExtension, WhereClause,
+  self, BinaryOperatorKind, ConstDefinition, ConstDirectives, ConstInputValue, DefaultInputValue,
+  DefinitionName, DescribedTypeSystemDefinition, DescribedVariableDefinition, Directives,
+  EnumValueDefinition, ExecutableDirectiveLocation, Expression, ExtensionName, FieldDefinition,
+  ImplementInterfaces, InputValueDefinition, Name, PackageItem, Path, PrefixOperatorKind,
+  RootOperationTypeDefinition, SelectionSet, StringValue, TermOperators, Type, TypeDefinition,
+  TypeExtension, TypePath, TypeSystemDefinition, TypeSystemDirectiveLocation, TypeSystemExtension,
+  WhereClause,
 };
 use tokora::{
   SimpleSpan,
@@ -220,12 +217,12 @@ use super::{
   id::{ApplicationId, DefId, IdRange, MemberId, ModuleId, SourceId, Sym, TypeExprId, dense},
   limits::Limits,
   model::{
-    BinaryOp, DefKind, DirectiveLocation, IntPrimitive, MemberKind, ModelBuilder, PathRoot,
-    Primitive, Root, RootOperation, Run, UnaryOp, Written,
+    BinaryOp, DefKind, DirectiveLocation, MemberKind, ModelBuilder, PathRoot, Root, RootOperation,
+    Run, UnaryOp, Written,
   },
   raw::{
-    BlockNodeMeta, FloatSpelling, FloatSuffixKind, Given, HeadName, HeadOwner, IntSpelling, Radix,
-    RawArgument, RawField, RawHead, RawKind, RawTree, RawValues,
+    BlockNodeMeta, Given, HeadName, HeadOwner, RawArgument, RawField, RawHead, RawKind, RawTree,
+    RawValues,
   },
   resolve::{self, NonZeroAlias, ParamName, Position, Request, Resolved, Scopes, Wanted},
   set::{PackageView, ROOT},
@@ -233,8 +230,10 @@ use super::{
 };
 
 mod executable;
+mod given;
 
 use executable::Heading;
+use given::{Applied, Gives, Reads};
 
 /// The length of a schema item's first keyword, `schema` or `extend`.
 const KEYWORD: usize = 6;
@@ -268,6 +267,7 @@ pub(crate) fn lower<'p>(
     scopes,
     limits,
     selections: limits.max_selections(),
+    variables: BTreeMap::new(),
     supplied: sources.package_sources(ROOT).start(),
     values: RawValues::new(texts, limits.max_values()),
     text: String::new(),
@@ -337,6 +337,8 @@ struct Lowering<'l, 'x, 'p> {
   limits: &'l Limits,
   /// What `Limits::max_selections` has left.
   selections: u32,
+  /// The variables of the operation or the fragment being lowered, by name: the first of each.
+  variables: BTreeMap<Sym, MemberId>,
   /// The first source of a supplied package: every source below it is the built-in library's,
   /// whose shapes and literals no bound counts.
   supplied: u32,
@@ -577,6 +579,8 @@ enum Occurrences {
   Constant,
   /// The applications.
   Applications,
+  /// The applications on an operation or on a fragment, whose arguments can hold variables.
+  Directives,
   /// What each member holds, each direct member's and then its arguments'.
   Members,
   /// What stands in the braces of an operation or of a fragment.
@@ -637,6 +641,8 @@ struct Shape<'d, S> {
   constant: Option<&'d ConstDefinition<S>>,
   /// Its applications.
   directives: Option<&'d ConstDirectives<S>>,
+  /// The applications on an operation or on a fragment.
+  executable_directives: Option<&'d Directives<S>>,
   /// An object's or an interface's fields.
   fields: &'d [FieldDefinition<S>],
   /// An input object's fields, or a directive definition's arguments.
@@ -1483,10 +1489,19 @@ impl Lowering<'_, '_, '_> {
       tables.push(resolve::params(names.get(from..to).unwrap_or_default()));
     }
     let replaces = replaces_built_in(&*self.builder, def, declaration);
+    if matches!(declaration.kind, DefKind::Operation | DefKind::Fragment) {
+      self.variables.clear();
+      for member in self.builder.def_members(def) {
+        if let Some(name) = self.builder.member_name(member) {
+          self.variables.entry(name).or_insert(member);
+        }
+      }
+    }
     let steps: &[Occurrences] = match declaration.kind {
       DefKind::Alias => &[Occurrences::Generics, Occurrences::AliasedType],
       DefKind::Operation | DefKind::Fragment => &[
         Occurrences::Condition,
+        Occurrences::Directives,
         Occurrences::Members,
         Occurrences::Selections,
       ],
@@ -1668,6 +1683,22 @@ impl Lowering<'_, '_, '_> {
       }
       Occurrences::Applications => {
         if let Some(directives) = shape.directives {
+          for directive in directives.directives() {
+            let Some(application) = self.application(part.site, directive, AppliedOn::Definition)
+            else {
+              return;
+            };
+            self
+              .builder
+              .push_def_application(part.def, part.contribution, application);
+            if self.builder.names_refused() {
+              return;
+            }
+          }
+        }
+      }
+      Occurrences::Directives => {
+        if let Some(directives) = shape.executable_directives {
           for directive in directives.directives() {
             let Some(application) = self.application(part.site, directive, AppliedOn::Definition)
             else {
@@ -1906,6 +1937,7 @@ impl Lowering<'_, '_, '_> {
         shape.condition = heading.condition;
         shape.variables = heading.variables;
         shape.selections = heading.selections;
+        shape.executable_directives = heading.directives;
         Some(shape)
       }
       PackageItem::Use(_) | PackageItem::Mod(_) => None,
@@ -2209,14 +2241,14 @@ impl Lowering<'_, '_, '_> {
   /// directive resolves, its type arguments, then its arguments. One whose directive names nothing
   /// keeps its path, and nothing written inside it is lowered. Answers its id, or `None` when the
   /// name arena refused the directive's own path before the application was pushed.
-  fn application<S: AsRef<[u8]>>(
+  fn application<S: AsRef<[u8]>, D: Applied<S>>(
     &mut self,
     site: Site<'_>,
-    directive: &ConstDirective<S>,
+    directive: &D,
     on: AppliedOn,
   ) -> Option<ApplicationId> {
     let source = site.source.get();
-    let name = directive.name();
+    let name = directive.directive();
     let path = name.path();
     // A root of a kind lowering does not know is recorded as none: name resolution reports it,
     // as `unknown-item`, and leaves the application unresolved.
@@ -2226,7 +2258,7 @@ impl Lowering<'_, '_, '_> {
     }
     let root = root.unwrap_or(PathRoot::Relative);
     let application = self.builder.push_application(
-      Location::new(source, *directive.span()),
+      Location::new(source, directive.at()),
       root,
       &self.segments,
       Location::new(source, *path.span()),
@@ -2246,6 +2278,10 @@ impl Lowering<'_, '_, '_> {
       // Name resolution has reported a path that names nothing; a directive is wanted, which no
       // type, module or parameter is.
       Resolved::NonZero(_) | Resolved::Module(_) | Resolved::Param(_) | Resolved::Unresolved => {
+        let mut given = directive.given().iter();
+        if given.any(|argument: &D::Argument| argument.value().holds_variable()) {
+          self.values.unread.extend(site.owner);
+        }
         return Some(application);
       }
     };
@@ -2266,9 +2302,8 @@ impl Lowering<'_, '_, '_> {
         .set_application_type_args(application, self.type_args.get(from..).unwrap_or_default());
       self.type_args.truncate(from);
     }
-    if !self.builder.names_refused()
-      && let Some(arguments) = directive.arguments()
-    {
+    let given = directive.given();
+    if !self.builder.names_refused() && !given.is_empty() {
       let site = Site {
         application: match on {
           AppliedOn::Definition => Some(application),
@@ -2287,12 +2322,12 @@ impl Lowering<'_, '_, '_> {
             .map(|argument: MemberId| Stated {
               field,
               argument,
-              at: Location::new(source, *directive.span()),
+              at: Location::new(source, directive.at()),
             })
         }
         AppliedOn::Definition | AppliedOn::Other => None,
       };
-      self.application_arguments(site, application, def, path, arguments.arguments(), stated);
+      self.application_arguments(site, application, def, path, given, stated);
     }
     Some(application)
   }
@@ -2304,18 +2339,17 @@ impl Lowering<'_, '_, '_> {
   ///
   /// The first value of the argument that `stated` names, on a field, is the field's default, and is
   /// read as one: the argument quotes it.
-  fn application_arguments<S: AsRef<[u8]>>(
+  fn application_arguments<S: AsRef<[u8]>, A: Gives<S>>(
     &mut self,
     site: Site<'_>,
     application: ApplicationId,
     directive: DefId,
     path: &Path<S>,
-    written: &[ConstArgument<S>],
+    written: &[A],
     mut stated: Option<Stated>,
   ) {
     let source = site.source.get();
-    let mut kept: Vec<(MemberId, Location, &ConstInputValue<S>)> =
-      Vec::with_capacity(written.len());
+    let mut kept: Vec<(MemberId, Location, &A::Value)> = Vec::with_capacity(written.len());
     let mut unknown: Vec<(&Name<S>, Location)> = Vec::new();
     for argument in written {
       let name = argument.name();
@@ -2329,11 +2363,16 @@ impl Lowering<'_, '_, '_> {
         .and_then(|sym: Sym| self.arguments.get(&(directive, sym)).copied());
       match declared {
         Some(member) => kept.push((member, at, argument.value())),
-        None => unknown.push((name, at)),
+        None => {
+          if argument.value().holds_variable() {
+            self.values.unread.extend(site.owner);
+          }
+          unknown.push((name, at));
+        }
       }
     }
     // A stable sort: two of one name keep their written order.
-    kept.sort_by_key(|&(member, _, _): &(MemberId, Location, &ConstInputValue<S>)| member);
+    kept.sort_by_key(|&(member, _, _): &(MemberId, Location, &A::Value)| member);
     if !unknown.is_empty() {
       let given: BTreeSet<MemberId> = kept.iter().map(|&(member, ..)| member).collect();
       for (name, at) in unknown {
@@ -2344,7 +2383,7 @@ impl Lowering<'_, '_, '_> {
     for (member, at, value) in kept {
       let given = match stated.take_if(|stated: &mut Stated| stated.argument == member) {
         Some(stated) => self.stated_default(site, stated, value).map(Given::Quoted),
-        None => self.value(site, value, false).map(Given::Read),
+        None => value.read(self, site, false).map(Given::Read),
       };
       let Some(given) = given else {
         return;
@@ -2363,15 +2402,15 @@ impl Lowering<'_, '_, '_> {
   /// and the application is reported; so does an earlier application's, and the rule on a directive
   /// applied twice reports the later one. Either way nothing reads the tree but the argument that
   /// quotes it.
-  fn stated_default<S: AsRef<[u8]>>(
+  fn stated_default<S: AsRef<[u8]>, V: Reads<S>>(
     &mut self,
     site: Site<'_>,
     stated: Stated,
-    value: &ConstInputValue<S>,
+    value: &V,
   ) -> Option<u32> {
     let StatedField { field, native } = stated.field;
     let first = !self.values.defaults.contains_key(&field);
-    let tree = self.value(site, value, first)?;
+    let tree = value.read(self, site, first)?;
     if first {
       self.field_default(field, tree);
     } else if let Some(native) = native {
@@ -2463,7 +2502,7 @@ impl Lowering<'_, '_, '_> {
     let charged = if source >= self.supplied {
       let left = self.values.budget.left();
       let Some(count) = literals(value, left) else {
-        return Some(self.refused_value(site, value, left, leans));
+        return Some(self.refused_value(site, *value.as_span(), left, leans));
       };
       self.values.budget.take(count);
       Some(count)
@@ -2614,89 +2653,16 @@ impl Lowering<'_, '_, '_> {
         ConstInputValue::String(_) => RawKind::String,
         ConstInputValue::Bytes(_) => RawKind::Bytes,
         ConstInputValue::Id(_) => RawKind::Id,
-        ConstInputValue::Float(float) => {
-          let hex = matches!(float.source(), LitFloat::Hex(_));
-          match float.source().suffix() {
-            None => RawKind::Float(FloatSpelling {
-              hex,
-              suffix_len: 0,
-              suffix: None,
-            }),
-            Some(FloatSuffix::F32) => RawKind::Float(FloatSpelling {
-              hex,
-              suffix_len: u8::try_from(float.source().suffix_len()).unwrap_or(0),
-              suffix: Some(FloatSuffixKind::F32),
-            }),
-            Some(FloatSuffix::F64) => RawKind::Float(FloatSpelling {
-              hex,
-              suffix_len: u8::try_from(float.source().suffix_len()).unwrap_or(0),
-              suffix: Some(FloatSuffixKind::F64),
-            }),
-            Some(_) => {
-              self.unknown(source, span);
-              RawKind::Refused
-            }
-          }
-        }
-        ConstInputValue::Int(int) => {
-          let radix = match int.source() {
-            LitInt::Decimal(_) => Radix::Decimal,
-            LitInt::Hex(_) => Radix::Hex,
-            LitInt::Octal(_) => Radix::Octal,
-            LitInt::Binary(_) => Radix::Binary,
-          };
-          match int.source().suffix() {
-            Some(suffix) => {
-              let primitive = Primitive::Int(IntPrimitive::new(suffix.is_signed(), suffix.width()));
-              if self
-                .scopes
-                .check_width(site.module, source, raw_span, primitive, self.reporter)
-              {
-                // A suffix is at most `_` + `i`/`u` + 10 digits of `u32::MAX` (12 bytes).
-                let suffix_len = u8::try_from(int.source().suffix_len()).unwrap_or(0);
-                RawKind::Int(IntSpelling { radix, suffix_len })
-              } else {
-                RawKind::Refused
-              }
-            }
-            None => RawKind::Int(IntSpelling {
-              radix,
-              suffix_len: 0,
-            }),
-          }
-        }
-        ConstInputValue::Enum(path) => {
-          let path = path.source();
-          let written = self.written_path(path);
-          if self.builder.names_refused() {
-            return None;
-          }
-          // `PathRoot` is `#[non_exhaustive]`: a root of a kind lowering does not know is reported,
-          // and the path is kept without it.
-          if written.is_none() {
-            self.unknown(source, span);
-          }
-          let start = resolve::root(path, site.source);
-          let param = match (start, path.segments().first()) {
-            (resolve::Root::Relative, Some(first)) => {
-              resolve::param(site.params, first.source().as_ref())
-            }
-            _ => None,
-          };
-          let spans = path.segments().iter().map(|name: &Name<S>| *name.as_span());
-          RawKind::Path(self.values.push_path(
-            written,
-            start,
-            param,
-            self.segments.iter().copied().zip(spans),
-          ))
-        }
+        ConstInputValue::Float(float) => self.float_kind(source, span, float),
+        ConstInputValue::Int(int) => self.int_kind(site, raw_span, int),
+        ConstInputValue::Enum(path) => self.path_kind(site, span, path)?,
         ConstInputValue::Null(_) => RawKind::Null,
         ConstInputValue::Char(ch) => RawKind::Char(ch.value().value()),
         ConstInputValue::Typed(typed) => RawKind::Typed(self.head(site, typed.ty())?),
         ConstInputValue::TypedObject(typed) => {
           let head = self.head(site, typed.ty())?;
-          let first = self.object_fields(site.source, typed.fields());
+          let names = typed.fields().iter().map(|field| field.name());
+          let first = self.object_fields(site.source, names);
           let rest = SimpleSpan::new(typed.ty().span().end(), raw_span.end());
           RawKind::TypedObject(self.values.push_typed_object(head, first, source, rest))
         }
@@ -2708,7 +2674,8 @@ impl Lowering<'_, '_, '_> {
         ConstInputValue::Set(_) => RawKind::Set,
         ConstInputValue::Map(_) => RawKind::Map,
         ConstInputValue::Object(object) => {
-          RawKind::Object(self.object_fields(site.source, object.fields()))
+          let names = object.fields().iter().map(|field| field.name());
+          RawKind::Object(self.object_fields(site.source, names))
         }
       };
       // The head just read is this node's.
@@ -2812,23 +2779,23 @@ impl Lowering<'_, '_, '_> {
     )
   }
 
-  /// Appends the rows of `fields`, the whole run an object writes, before any object nested in it
-  /// is entered: the first. A field's name is interned as a member's is, so a name never interned
-  /// is no member's.
+  /// Appends the rows of the fields named `names`, the whole run an object writes, before any
+  /// object nested in it is entered: the first. A field's name is interned as a member's is, so a
+  /// name never interned is no member's.
   ///
   /// One written again is reported here, where no type is expected yet: an object literal gives a
   /// field once, whatever takes it.
-  fn object_fields<S: AsRef<[u8]>>(
+  fn object_fields<'v, S: AsRef<[u8]> + 'v>(
     &mut self,
     source: SourceId,
-    fields: &[ConstObjectField<S>],
+    names: impl ExactSizeIterator<Item = &'v Name<S>>,
   ) -> u32 {
     let first = dense(self.values.fields.len());
+    let several = names.len() > 1;
     let mut given: BTreeMap<&[u8], SimpleSpan> = BTreeMap::new();
-    for field in fields {
-      let name = field.name();
+    for name in names {
       let spelled = String::from_utf8_lossy(name.source().as_ref());
-      if fields.len() > 1 {
+      if several {
         match given.entry(name.source().as_ref()) {
           btree_map::Entry::Vacant(empty) => {
             empty.insert(*name.as_span());
@@ -3069,19 +3036,12 @@ impl Lowering<'_, '_, '_> {
     self.values.set_heads(heads, id(0));
   }
 
-  /// The tree of `value`, written where `site` says, whose literals are more than the `left` that
-  /// `Limits::max_values` has left: `resource-limit` once, at the whole of it, and one node of
-  /// `RawKind::Refused` there, which coercion makes one unresolved row. Nothing is charged, and
-  /// nothing of it is read: no path in it is interned, and no field's name looked up.
-  fn refused_value<S>(
-    &mut self,
-    site: Site<'_>,
-    value: &ConstInputValue<S>,
-    left: u32,
-    leans: bool,
-  ) -> u32 {
+  /// The tree of the value written at `span` where `site` says, whose literals are more than the
+  /// `left` that `Limits::max_values` has left: `resource-limit` once, at the whole of it, and one
+  /// node of `RawKind::Refused` there, which coercion makes one unresolved row. Nothing is charged,
+  /// and nothing of it is read: no path in it is interned, and no field's name looked up.
+  fn refused_value(&mut self, site: Site<'_>, span: SimpleSpan, left: u32, leans: bool) -> u32 {
     let source = site.source.get();
-    let span = *value.as_span();
     let max = self.values.budget.max();
     let kind = DiagnosticKind::ResourceLimit;
     self.reporter.report(
@@ -4000,6 +3960,7 @@ fn shape_of<'d, S>(
     enum_values: &[],
     variables: &[],
     selections: None,
+    executable_directives: None,
     default: None,
   }
 }

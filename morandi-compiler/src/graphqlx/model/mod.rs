@@ -51,7 +51,7 @@ pub use ty::{
 };
 pub use value::{
   BinaryExpr, BinaryOp, ConstantUse, EnumValueRef, Expr, FloatValue, IntValue, Literal,
-  LiteralKind, ObjectEntry, UnaryExpr, UnaryOp, Value, ValueKind, VariantValue,
+  LiteralKind, ObjectEntry, UnaryExpr, UnaryOp, Value, ValueKind, VariableRef, VariantValue,
 };
 
 use super::{
@@ -107,6 +107,8 @@ pub struct Model {
   selections: Vec<SelectionRow>,
   /// Every selected field's arguments.
   selection_arguments: Vec<SelectionArgumentRow>,
+  /// Every selection's applications.
+  selection_applications: Vec<ApplicationId>,
   /// Every definition's contributions, then the schema's.
   contributions: Vec<ContributionRow>,
   /// The names each extension's own type parameter list writes, each with where it is written,
@@ -209,6 +211,7 @@ impl Model {
       executables: Vec::new(),
       selections: Vec::new(),
       selection_arguments: Vec::new(),
+      selection_applications: Vec::new(),
       contributions: Vec::new(),
       written_params: Vec::new(),
       type_params: Vec::new(),
