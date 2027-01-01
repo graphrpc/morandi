@@ -5,7 +5,7 @@ use vitrina_codegen::{ItemModel, VariantModel};
 
 use crate::{
   GenCx, Generator, Item, Items,
-  docs::rustdoc,
+  docs::lines,
   kinds::{
     check_implements, deprecated_attr, has_packvec_key,
     interface::marks_elsewhere,
@@ -72,7 +72,7 @@ pub(crate) fn default_one_of_field<G: Generator + ?Sized>(
 
   let mut variant = VariantModel::new(ident).with_payload(rt.ty().clone());
   if let Some(desc) = field.description() {
-    variant.set_docs(rustdoc(desc.text()));
+    variant.set_docs(lines(desc.text()));
   }
   if let Some(attr) = deprecated_attr(cx.model(), field) {
     variant.push_attr(attr);

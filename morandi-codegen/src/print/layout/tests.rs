@@ -65,7 +65,40 @@ const CASES: &[(&str, &str)] = &[
   ),
   (
     "# [doc = \" a \\\" b\"] # [doc = \" it's\"] pub struct D ;",
-    concat!("/// a \" b\n", "#[doc = \" it's\"]\n", "pub struct D;\n",),
+    concat!("/// a \" b\n", "/// it's\n", "pub struct D;\n"),
+  ),
+  (
+    "# [doc = \" a \\\" b\"] # [doc = \" it\\'s\"] pub struct D ;",
+    concat!("/// a \" b\n", "/// it's\n", "pub struct D;\n"),
+  ),
+  (
+    "# [doc = \" a \\\" b\"] # [doc = r\" raw\"] pub struct D ;",
+    concat!(
+      "#[doc = \" a \\\" b\"]\n",
+      "#[doc = r\" raw\"]\n",
+      "pub struct D;\n",
+    ),
+  ),
+  (
+    "# [doc = \" a\"] # [allow (dead_code)] # [doc = r\" raw\"] pub struct D ;",
+    concat!(
+      "#[doc = \" a\"]\n",
+      "#[allow(dead_code)]\n",
+      "#[doc = r\" raw\"]\n",
+      "pub struct D;\n",
+    ),
+  ),
+  (
+    "pub struct S { # [doc = \" ok\"] pub a : u8 , # [doc = \" a\"] # [doc = r\" raw\"] pub b : u8 , }",
+    concat!(
+      "pub struct S {\n",
+      "    /// ok\n",
+      "    pub a: u8,\n",
+      "    #[doc = \" a\"]\n",
+      "    #[doc = r\" raw\"]\n",
+      "    pub b: u8,\n",
+      "}\n",
+    ),
   ),
   (
     "impl T for S where A : B , C : D , { type V < 'a > = & 'a Self where Self : 'a ; }",
@@ -197,8 +230,11 @@ fn a_doc_attribute_is_a_comment_only_where_the_comment_lexes_back_to_it() {
       format!("#[doc = {literal}]\nstruct D;\n")
     );
   }
+  // Literals matching a doc comment with an unescaped apostrophe, including behind a backslash.
+  assert_eq!(doc(String::from("\" it's\"")), "/// it's\nstruct D;\n");
+  assert_eq!(doc(String::from("\" \\\\'\"")), "/// \\'\nstruct D;\n");
   // Literals rustc spells otherwise.
-  for literal in ["\" it's\"", "r\" raw\"", "\" \\u{61}\""] {
+  for literal in ["r\" raw\"", "\" \\u{61}\""] {
     assert_eq!(
       doc(String::from(literal)),
       format!("#[doc = {literal}]\nstruct D;\n")

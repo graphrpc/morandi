@@ -1,6 +1,6 @@
 <div align="center">
 
-<img alt="morandi" src="https://raw.githubusercontent.com/graphrpc/morandi/main/art/logo.png" height="140">
+<img alt="morandi" src="https://raw.githubusercontent.com/graphrpc/morandi/main/art/logo.webp" height="140">
 
 <h1>morandi</h1>
 

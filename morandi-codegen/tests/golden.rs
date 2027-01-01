@@ -71,13 +71,21 @@ const WIDEST: usize = 300;
 /// line that begins an `impl` closes no braces but empty ones, and none passes [`WIDEST`].
 fn laid_out_over_lines(name: &str, file: &str) {
   for (number, line) in (1..).zip(file.lines()) {
+    let trimmed = line.trim_start();
+    // A single-literal non-plain doc attribute holds its whole block on one line.
+    if trimmed.starts_with("doc = \"")
+      || trimmed.starts_with("#[cfg_attr(not(doctest), doc = \"")
+      || trimmed.starts_with("#![cfg_attr(not(doctest), doc = \"")
+    {
+      continue;
+    }
     let width = line.chars().count();
     assert!(
       width <= WIDEST,
       "line {number} of the case `{name}` holds {width} characters: {line}"
     );
     assert!(
-      !line.trim_start().starts_with("impl") || !line.replace("{}", "").contains('}'),
+      !trimmed.starts_with("impl") || !line.replace("{}", "").contains('}'),
       "line {number} of the case `{name}` holds a whole `impl`: {line}"
     );
   }

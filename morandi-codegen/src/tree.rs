@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use morandi_compiler::graphqlx::{Cx, DefId, Diagnostic, Model, ModuleId, PackageId, Tier};
-use proc_macro2::{Literal, Span};
+use proc_macro2::Span;
 use quote::ToTokens;
 use syn::{Ident, ItemEnum, Path, Visibility, ext::IdentExt, parse_quote};
 use tokora::diagnostic::Location;
@@ -315,9 +315,7 @@ impl Tree {
       let indent = print::INDENT.repeat(depth);
       let mut text = Page::default();
       if let Some(description) = view.description() {
-        for line in crate::docs::rustdoc(description.text()) {
-          text.push_str(&doc_line(&indent, &line));
-        }
+        text.push_str(&print::write_module_docs(&indent, description.text()));
       }
       let mut body = Page::default();
       let items = modules
@@ -345,7 +343,7 @@ impl Tree {
     }
 
     let scope = syn::Item::Enum(scope_item(options));
-    let scope = Emitted {
+    let mut scope = Emitted {
       tokens: scope.to_token_stream(),
       item: scope,
       at: package_source(model, model.root_package()),
@@ -365,10 +363,10 @@ impl Tree {
           .build(),
       );
     } else {
-      out.push_str(&published(cx, &scope, 0));
+      out.push_str(&published(cx, &mut scope, 0));
     }
-    for item in &identity {
-      out.push_str(&published(cx, item, 0));
+    for mut item in identity {
+      out.push_str(&published(cx, &mut item, 0));
     }
     for package in model.packages() {
       let root = model.package(package).root_module();
@@ -564,8 +562,8 @@ fn path(segments: Vec<Ident>) -> Path {
 
 /// Appends `emitted`, an item a hook returned, at `depth` to `page`, which holds it when its parts
 /// are `marked`.
-fn add(cx: &mut Cx<'_>, page: &mut Page, emitted: Emitted, depth: usize, marked: bool) {
-  let text = published(cx, &emitted, depth);
+fn add(cx: &mut Cx<'_>, page: &mut Page, mut emitted: Emitted, depth: usize, marked: bool) {
+  let text = published(cx, &mut emitted, depth);
   if marked {
     page.hold(&text, emitted);
   } else {
@@ -574,9 +572,10 @@ fn add(cx: &mut Cx<'_>, page: &mut Page, emitted: Emitted, depth: usize, marked:
 }
 
 /// `emitted`'s published text at `depth`, or nothing, `morandi::codegen::model-error` at its origin
-/// reported, when no text reads back as its tokens.
-fn published(cx: &mut Cx<'_>, emitted: &Emitted, depth: usize) -> String {
-  if let Some(text) = print::item(&emitted.item, &emitted.tokens, depth) {
+/// reported, when no text reads back as its tokens. Updates `emitted` when non-plain doc blocks
+/// are normalized so [`Page::mark`] sees the exact published token stream.
+fn published(cx: &mut Cx<'_>, emitted: &mut Emitted, depth: usize) -> String {
+  if let Some(text) = print::publish(emitted, depth) {
     return text;
   }
   let kind = DiagnosticKind::ModelError;
@@ -596,23 +595,6 @@ fn published(cx: &mut Cx<'_>, emitted: &Emitted, depth: usize) -> String {
       .build(),
   );
   String::new()
-}
-
-/// One line of a module's description as a doc comment at `indent`, as prettyplease writes a doc
-/// attribute: `/// line`; or `#[doc = "…"]`, its value escaped, for a line that holds a carriage
-/// return, which no line comment may, or a bidi control, which rustc refuses written out in a
-/// comment.
-fn doc_line(indent: &str, line: &str) -> String {
-  let value = if line.is_empty() {
-    String::new()
-  } else {
-    format!(" {line}")
-  };
-  if print::holds_controls(&value) {
-    format!("{indent}#[doc = {}]\n", Literal::string(&value))
-  } else {
-    format!("{indent}///{value}\n")
-  }
 }
 
 /// The scope marker, `pub enum Scope {}` under the name `options` give it, with docs

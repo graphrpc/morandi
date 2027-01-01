@@ -1,8 +1,8 @@
-/// The scope of this tree's `vitrina::Nullness` impls.
-///
-/// A type that Rust code passes to a parameter bounded by `vitrina::Nullness`, and that this tree
-/// does not implement, takes `impl vitrina::Nullness<Scope> for MyType { type NonNull = Self; }`
-/// in this crate, or in the crate that defines `MyType`.
+#[cfg_attr(
+    not(doctest),
+    doc = "The scope of this tree's `vitrina::Nullness` impls.\n\nA type that Rust code passes to a parameter bounded by `vitrina::Nullness`, and that this tree\ndoes not implement, takes `impl vitrina::Nullness<Scope> for MyType { type NonNull = Self; }`\nin this crate, or in the crate that defines `MyType`."
+)]
+#[allow(rustdoc::all)]
 pub enum Scope {}
 pub mod app {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -23,7 +23,7 @@ pub mod app {
         pub const fn input(&self) -> & ::core::primitive::str {
             ::vitrina::__private::cow_as_str(&self.0)
         }
-        #[doc = " Converts this error into an owned `'static` error."]
+        /// Converts this error into an owned `'static` error.
         pub fn into_owned(self) -> ParseColorError<'static> {
             ParseColorError(::vitrina::__private::into_owned_str(self.0))
         }

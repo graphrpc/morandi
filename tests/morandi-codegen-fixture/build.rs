@@ -823,6 +823,31 @@ fn main() {
     .map(drop)
   });
 
+  // The `verbatim_docs` tree: every public item documented, plain and non-plain alike, included
+  // under `#![deny(missing_docs)]`.
+  let verbatim_docs_dir = Directory::read(
+    "verbatim_docs",
+    "schemas/verbatim_docs",
+    Layout::Flat,
+    Tier::Std,
+  )
+  .expect("schemas/verbatim_docs is readable");
+  verbatim_docs_dir
+    .rerun_if_changed()
+    .expect("cargo reads rerun-if-changed lines");
+  let verbatim_docs_gen = Base::new(CodegenOptions::new().with_accessors([Accessor::Set]));
+  let verbatim_docs_pkg = verbatim_docs_dir.package();
+  let verbatim_docs_schema = Schema::new(&verbatim_docs_gen, &verbatim_docs_pkg, &[]);
+  tree(&mut failed, "verbatim_docs", || {
+    build::write(
+      &verbatim_docs_schema,
+      &Limits::new(),
+      &Options::new(),
+      "verbatim_docs.rs",
+    )
+    .map(drop)
+  });
+
   assert!(
     failed.is_empty(),
     "these trees failed: {}",

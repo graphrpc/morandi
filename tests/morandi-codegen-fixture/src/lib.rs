@@ -1,5 +1,7 @@
 //! Fixture crate that includes and compiles generated trees from `morandi-codegen`.
 
+#![deny(missing_docs)]
+
 use core::cell::Cell;
 
 std::thread_local! {
@@ -457,4 +459,25 @@ pub mod aliases {
 )]
 pub mod arguments {
   include!(concat!(env!("OUT_DIR"), "/arguments.rs"));
+}
+
+#[allow(
+  dead_code,
+  unused_qualifications,
+  clippy::style,
+  clippy::complexity,
+  clippy::perf,
+  clippy::pedantic,
+  clippy::nursery
+)]
+mod verbatim_docs_tree {
+  include!(concat!(env!("OUT_DIR"), "/verbatim_docs.rs"));
+}
+
+/// Generated items included under `#![deny(missing_docs)]` (no `allow(missing_docs)`).
+pub mod verbatim_docs {
+  pub use crate::verbatim_docs_tree::{
+    Scope,
+    verbatim_docs::{Query, Status, plain_mod, verbatim_mod},
+  };
 }

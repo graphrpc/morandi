@@ -29,6 +29,11 @@ use crate::{CodegenOptions, GenCx, Items, RustType};
 /// group with no delimiter, which a macro's `$e:expr` leaves and no source spells, is refused as
 /// `morandi::codegen::model-error`: build its tokens without one.
 ///
+/// When printing, morandi-codegen guards non-plain runs of neighbouring literal `#[doc = "…"]`
+/// attributes with `#[cfg_attr(not(doctest), doc = "…")]` and `#[allow(rustdoc::all)]`; any other
+/// documentation attribute a hook adds (`#[cfg_attr(…, doc = …)]`, `#[doc = include_str!(…)]`,
+/// and the like) is left untouched in place, and a hook's own docs are its own responsibility.
+///
 /// [`PerDefinition`](crate::PerDefinition), which makes one generator of two, forwards every hook: a
 /// new one is forwarded there too.
 ///

@@ -11,7 +11,7 @@ use vitrina_codegen::{
 
 use crate::{
   GenCx, Generator, Item, Items,
-  docs::{of_definition, rustdoc},
+  docs::{lines, of_definition},
   kinds::{
     camel_allow_attr, check_implements, default_impl, deprecated_attr, interface::marks_elsewhere,
     merge_derives, object::derives_default, serde,
@@ -270,7 +270,7 @@ pub(crate) fn default_enum_value<G: Generator + ?Sized>(
   let mut variant = VariantModel::new(ident).with_str(value.name().to_owned());
 
   if let Some(desc) = value.description() {
-    variant.set_docs(rustdoc(desc.text()));
+    variant.set_docs(lines(desc.text()));
   }
   if let Some(attr) = deprecated_attr(cx.model(), value) {
     variant.push_attr(attr);

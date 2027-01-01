@@ -97,16 +97,16 @@ fn every_entry_holds(file: &str, table: &SpanTable) {
 /// One item published from `tokens` and marked: the text and its marks.
 fn paged(tokens: &TokenStream) -> (String, Vec<Mark>) {
   let item: syn::Item = syn::parse2(tokens.clone()).expect("an item");
-  let text = print::item(&item, tokens, 0).expect("a published text");
-  let count = parts(tokens).len();
-  let mut page = Page::default();
-  let held = Emitted {
+  let mut held = Emitted {
     item,
     tokens: tokens.clone(),
     at: Location::entire(0),
     def: None,
     by: By::Owner,
   };
+  let text = print::publish(&mut held, 0).expect("a published text");
+  let count = parts(&held.tokens).len();
+  let mut page = Page::default();
   page.hold(&text, held);
   page.mark(&|emitted, _| emitted.at);
   let (text, marks) = page.into_parts();
@@ -457,6 +457,39 @@ fn the_json_is_json() {
   assert_eq!(place.position, None);
   assert_eq!(table.sources[place.source].path, "schema.graphqlx");
   assert_eq!(table.sources[place.source].package, "app");
+}
+
+#[test]
+fn non_plain_docs_preserve_exact_part_spans() {
+  let root: Package<&str> =
+    Package::new("app", Layout::Flat, Tier::Std).with_files([SourceFile::new(
+      "schema.graphqlx",
+      concat!(
+        "\"Struct [broken]\"\n",
+        "type Item {\n",
+        "  \"Field https://example.org\"\n",
+        "  id: Int!\n",
+        "  \"Plain field.\"\n",
+        "  count: Int!\n",
+        "}\n",
+        "\"Mod [broken]\\n\\n```rust\\nassert!(false);\\n```\"\n",
+        "mod sub {\n",
+        "  \"Enum <tag>\"\n",
+        "  enum Kind {\n",
+        "    \"Variant | pipe\"\n",
+        "    FIRST\n",
+        "  }\n",
+        "}\n",
+      ),
+    )]);
+  let (file, table) = generated(&root);
+  every_entry_holds(&file, &table);
+  for name in ["Item", "id", "count", "Kind", "First"] {
+    assert!(
+      table.entries().iter().any(|entry| entry.name == name),
+      "{name}:\n{file}"
+    );
+  }
 }
 
 #[test]

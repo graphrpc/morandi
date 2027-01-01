@@ -321,9 +321,8 @@ fn a_negative_number_is_published() {
 #[test]
 fn a_doc_comment_prints_from_the_literal_rustc_hands_back() {
   // rustc hands a procedural macro `/// text` as `#[doc = "…"]`, each character escaped by
-  // `char::escape_debug`: prettyplease's doc comment publishes only an attribute of that literal.
-  // `quote!` carries `/// …` as a raw string, and proc-macro2 leaves a `'` unescaped: each is
-  // written from its tokens.
+  // `char::escape_debug`, while proc-macro2 leaves `'` unescaped when reading a doc comment.
+  // Both forms print as `///` comments, whereas `quote!`'s raw string stays an attribute.
   let quoted: Item = parse_quote!(
     /// A unit, "quoted".
     pub struct Unit;
@@ -334,33 +333,364 @@ fn a_doc_comment_prints_from_the_literal_rustc_hands_back() {
     Some("    /// A unit.\n    pub struct Unit;\n")
   );
   let apostrophe = parsed("#[doc = \" A unit's.\"] pub struct Unit;");
-  assert_eq!(published(&apostrophe, 0), Some(written(&apostrophe, 0)));
+  assert_eq!(
+    published(&apostrophe, 0).as_deref(),
+    Some("/// A unit's.\npub struct Unit;\n")
+  );
 
-  // morandi-codegen's own doc literal prints.
+  // morandi-codegen's own doc literal prints, and re-reading the first output through proc-macro2
+  // (which leaves `'` unescaped) prints byte-identically as `///` on a second pass.
   let literal = lexer::doc_literal(" A unit's.");
   let own: Item = parse_quote!(
     #[doc = #literal]
     pub struct Unit;
   );
-  assert_eq!(
-    published(&own, 0).as_deref(),
-    Some("/// A unit's.\npub struct Unit;\n")
+  let pass1 = published(&own, 0).expect("pass 1 prints");
+  assert_eq!(pass1, "/// A unit's.\npub struct Unit;\n");
+
+  let intro = crate::docs::attribute("Intro");
+  let fine = crate::docs::attribute("It's fine.");
+  let alias: Item = parse_quote!(
+    #intro
+    #fine
+    pub type Alias = u8;
   );
+  let alias_pass1 = published(&alias, 0).expect("alias pass 1 prints");
+  assert_eq!(
+    alias_pass1,
+    "/// Intro\n/// It's fine.\npub type Alias = u8;\n"
+  );
+  let reparsed_tokens: proc_macro2::TokenStream =
+    alias_pass1.parse().expect("proc_macro2 lexes pass 1");
+  let reparsed_item: Item = syn::parse2(reparsed_tokens.clone()).expect("syn parses pass 1");
+  let alias_pass2 = item(&reparsed_item, &reparsed_tokens, 0).expect("alias pass 2 prints");
+  assert_eq!(alias_pass2, alias_pass1);
+
+  // A backslash before an apostrophe is kept distinct from an escaped apostrophe alone.
+  let bs_quote = crate::docs::attribute("\\'");
+  let bs_item: Item = parse_quote!(
+    #bs_quote
+    pub type Esc = u8;
+  );
+  let bs_pass1 = published(&bs_item, 0).expect("backslash-apostrophe pass 1");
+  assert_eq!(bs_pass1, "/// \\'\npub type Esc = u8;\n");
+  let bs_tokens: proc_macro2::TokenStream = bs_pass1.parse().expect("proc_macro2 lexes bs_pass1");
+  let bs_reparsed: Item = syn::parse2(bs_tokens.clone()).expect("syn parses bs_pass1");
+  assert_eq!(
+    item(&bs_reparsed, &bs_tokens, 0).as_deref(),
+    Some(bs_pass1.as_str())
+  );
+
+  // Non-doc string literals are not loosened.
+  assert!(!super::publishes(
+    "const S: &str = \"it\\'s\";",
+    &lexer::flatten(&quote::quote!(
+      const S: &str = "it's";
+    )),
+  ));
 }
 
 #[test]
 fn a_doc_attribute_that_holds_a_control_stays_escaped() {
-  // rustc refuses a bidi control written out in a comment, and reads a carriage
-  // return away: prettyplease's `///` would write each out, so the attribute keeps its escapes.
-  for text in [
-    "#[doc = \"safe\\u{202e}unsafe\"] pub struct Item;",
-    "#[doc = \"isolate \\u{2066}x\\u{2069}\"] pub struct Item;",
-    "#[doc = \"one\\r\\ntwo\"] pub struct Item;",
+  // Bidi controls and carriage returns are non-plain: they print as one
+  // `#[cfg_attr(not(doctest), doc = "…")]` under `#[allow(rustdoc::all)]` with escapes intact.
+  for (text, escaped) in [
+    (
+      "#[doc = \"safe\\u{202e}unsafe\"] pub struct Item;",
+      "safe\\u{202e}unsafe",
+    ),
+    (
+      "#[doc = \"isolate \\u{2066}x\\u{2069}\"] pub struct Item;",
+      "isolate \\u{2066}x\\u{2069}",
+    ),
+    ("#[doc = \"one\\r\\ntwo\"] pub struct Item;", "one\\r\\ntwo"),
   ] {
     let one = parsed(text);
-    let text = published(&one, 0).expect("a published text");
-    assert_eq!(text, written(&one, 0));
-    assert!(text.contains("#[doc ="), "{text}");
+    let printed = published(&one, 0).expect("a published text");
+    assert!(printed.contains("#[allow(rustdoc::all)]"), "{printed}");
+    assert!(printed.contains("cfg_attr("), "{printed}");
+    assert!(printed.contains(escaped), "{printed}");
+    assert!(!super::holds_controls(&printed), "{printed}");
+    assert!(!printed.contains("///"), "{printed}");
+  }
+
+  // Mixing a sugarable plain doc line with an unsugarable plain one (raw string literal,
+  // leading `/`, raw `r#doc`, or inner `#![doc]`) keeps the entire doc block raw so rustdoc never
+  // mixes `///` and raw attributes.
+  for text in [
+    "#[doc = \" Intro\"] #[doc = r\" raw\"] pub struct Item;",
+    "#[doc = \" Intro\"] #[doc = \"/slash\"] pub struct Item;",
+    "#[doc = \" Intro\"] #[r#doc = \" Extra\"] pub struct Item;",
+    "#[doc = \" Intro\"] pub fn f<A, B>() { #![doc = \" Extra\"] }",
+    "#[doc = \" Intro\"] pub fn g<A, B>() where A: Copy, B: Clone { #![doc = \" Extra\"] }",
+  ] {
+    let one = parsed(text);
+    let printed = published(&one, 0).expect("a published text");
+    assert!(printed.contains("#[doc = \" Intro\"]"), "{printed}");
+    assert!(!printed.contains("///"), "{printed}");
+  }
+
+  // Mixing a plain doc line with a non-plain one (bidi control, raw `r#doc`) merges the
+  // neighbouring literal doc run into one `#[cfg_attr(not(doctest), doc = "…")]` with
+  // `#[allow(rustdoc::all)]` behind all outer attributes.
+  for (text, expected) in [
+    (
+      "#[doc = \" Intro\"] #[doc = \" \\u{202e}bidi\"] pub struct Item;",
+      "Intro\n\u{202e}bidi",
+    ),
+    (
+      "#[doc = \" Intro\"] #[r#doc = \" [broken]\"] pub struct Item;",
+      "Intro\n[broken]",
+    ),
+  ] {
+    let one = parsed(text);
+    let printed = published(&one, 0).expect("a published text");
+    assert_eq!(
+      printed.matches("allow(rustdoc::all)").count(),
+      1,
+      "{printed}"
+    );
+    assert_eq!(printed.matches("cfg_attr(").count(), 1, "{printed}");
+    assert!(!printed.contains("///"), "{printed}");
+    let reparsed = parsed(&printed);
+    let literal = match &reparsed {
+      Item::Struct(s) => &s.attrs,
+      other => panic!("unexpected item: {other:?}"),
+    }
+    .iter()
+    .find_map(|attr| match &attr.meta {
+      syn::Meta::List(list) if list.path.is_ident("cfg_attr") => {
+        let args = list
+          .parse_args_with(
+            syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+          )
+          .ok()?;
+        match args.iter().nth(1)? {
+          syn::Meta::NameValue(nv) => match &nv.value {
+            syn::Expr::Lit(syn::ExprLit {
+              lit: syn::Lit::Str(s),
+              ..
+            }) => Some(s.value()),
+            _ => None,
+          },
+          _ => None,
+        }
+      }
+      _ => None,
+    })
+    .expect("merged doc literal");
+    assert_eq!(literal, expected);
+  }
+
+  // A non-plain inner `#![doc = "…"]` inside a generic function stays an inner guarded attribute
+  // while `#[allow(rustdoc::all)]` stands once behind the function's outer attributes.
+  let inner_fn = parsed("#[doc = \" Intro\"] pub fn f<A, B>() { #![doc = \" [broken]\"] }");
+  let printed = published(&inner_fn, 0).expect("a published text");
+  assert_eq!(
+    printed.matches("allow(rustdoc::all)").count(),
+    1,
+    "{printed}"
+  );
+  assert_eq!(printed.matches("cfg_attr(").count(), 1, "{printed}");
+  assert!(printed.contains("#[doc = \" Intro\"]"), "{printed}");
+  assert!(
+    printed.contains("#![cfg_attr(not(doctest), doc = \"[broken]\")]"),
+    "{printed}"
+  );
+}
+
+#[test]
+fn non_plain_docs_place_allow_once_on_outermost_and_preserve_doc_options() {
+  // Outermost struct with plain own doc and two non-plain fields gets one `#[allow(rustdoc::all)]`
+  // behind all outer attributes on the struct, while plain docs stay `///` and `#[doc(hidden)]`
+  // stays untouched.
+  let one = parsed(
+    "#[doc = \" Plain struct.\"] #[doc(hidden)] pub struct S { \
+       #[doc = \" Plain field.\"] pub a: i32, \
+       #[doc = \" See [x].\"] pub b: i32, \
+       #[doc = \" URL https://example.org\"] pub c: i32, \
+     }",
+  );
+  let printed = published(&one, 0).expect("a published text");
+  assert_eq!(
+    printed.matches("allow(rustdoc::all)").count(),
+    1,
+    "{printed}"
+  );
+  assert!(printed.contains("/// Plain struct."), "{printed}");
+  assert!(printed.contains("/// Plain field."), "{printed}");
+  assert!(printed.contains("#[doc(hidden)]"), "{printed}");
+  assert!(
+    printed.find("#[doc(hidden)]").unwrap() < printed.find("#[allow(rustdoc::all)]").unwrap(),
+    "allow(rustdoc::all) must stand behind all outer attributes:\n{printed}"
+  );
+  assert_eq!(printed.matches("cfg_attr(").count(), 2, "{printed}");
+
+  // Idempotent: printing the already-normalized item changes nothing.
+  let reparsed = parsed(&printed);
+  assert_eq!(published(&reparsed, 0).as_deref(), Some(printed.as_str()));
+
+  // Non-literal `#[doc = include_str!(...)]` and hook `#[cfg_attr(..., doc = ...)]` end a literal
+  // doc run and stay untouched at their place.
+  let expr_doc = parsed("#[doc = include_str!(\"a.md\")] pub struct E;");
+  let expr_printed = published(&expr_doc, 0).expect("expr doc prints");
+  assert!(
+    !expr_printed.contains("allow(rustdoc::all)"),
+    "{expr_printed}"
+  );
+  assert!(expr_printed.contains("include_str!"), "{expr_printed}");
+
+  let cond_doc = parsed(
+    "#[cfg_attr(feature = \"extra\", allow(dead_code), doc = \"See [missing]\")] pub struct C;",
+  );
+  let cond_printed = published(&cond_doc, 0).expect("cond doc prints");
+  assert!(
+    !cond_printed.contains("allow(rustdoc::all)"),
+    "{cond_printed}"
+  );
+  assert!(cond_printed.contains("allow(dead_code)"), "{cond_printed}");
+}
+
+#[test]
+fn token_level_doc_normalizer_preserves_tokens_order_and_refusals() {
+  use proc_macro2::{Punct, Spacing, TokenStream, TokenTree};
+
+  // 1. `Item::Verbatim` with joint `>>` preserves exact spacing for derives even when a doc runs
+  // through normalization.
+  let verbatim_src = "#[doc = \"[X]\"] #[derive(D)] struct S(Vec<Vec<u8>>);";
+  let verbatim_tokens: TokenStream = verbatim_src.parse().expect("lex verbatim");
+  let verbatim_item = Item::Verbatim(verbatim_tokens.clone());
+  let printed = item(&verbatim_item, &verbatim_tokens, 0).expect("verbatim prints");
+  assert!(printed.contains("Vec<Vec<u8>>"), "{printed}");
+  assert!(!printed.contains("Vec<Vec<u8> >"), "{printed}");
+  assert!(printed.contains("#[derive(D)]"), "{printed}");
+  assert!(
+    printed.find("#[derive(D)]").unwrap() < printed.find("#[allow(rustdoc::all)]").unwrap(),
+    "{printed}"
+  );
+
+  // 2. A joint `/` before `*` stays refused even when the item also has a non-plain doc block.
+  let mut bad_body = TokenStream::new();
+  bad_body.extend(quote::quote!(let _ = n));
+  bad_body.extend([
+    TokenTree::Punct(Punct::new('/', Spacing::Joint)),
+    TokenTree::Punct(Punct::new('*', Spacing::Alone)),
+  ]);
+  bad_body.extend(quote::quote!(p;));
+  let bad_tokens = quote::quote! {
+    #[doc = "[X]"]
+    fn bad(n: i32, p: &i32) { #bad_body }
+  };
+  let bad_item: Item = syn::parse2(bad_tokens.clone()).expect("syn parses n / *p");
+  assert!(
+    item(&bad_item, &bad_tokens, 0).is_none(),
+    "joint `/` before `*` must remain refused"
+  );
+
+  // 3. A later `#[warn(...)]` does not defeat `#[allow(rustdoc::all)]` because allow stands behind
+  // all outer attributes; inner `#![warn(...)]` likewise gets `#![allow(rustdoc::all)]` behind it.
+  let warned =
+    parsed("#[warn(rustdoc::broken_intra_doc_links)] #[doc = \" [Missing]\"] pub struct W;");
+  let printed = published(&warned, 0).expect("warned prints");
+  assert!(
+    printed
+      .find("#[warn(rustdoc::broken_intra_doc_links)]")
+      .unwrap()
+      < printed.find("#[allow(rustdoc::all)]").unwrap(),
+    "{printed}"
+  );
+
+  // 4. An unspaced hook fragment `"tail"` starts a new run so it does not change leading-space
+  // removal on the spaced description before it.
+  let hook_tail =
+    parsed("#[doc = \" first\"] #[doc = \" [Missing]\"] #[doc = \"tail\"] pub struct T;");
+  let printed = published(&hook_tail, 0).expect("hook tail prints");
+  assert!(
+    printed.contains("doc = \"first\\n[Missing]\""),
+    "spaced run must strip its 1-space prefix:\n{printed}"
+  );
+  assert!(
+    printed.contains("#[doc = \"tail\"]") || printed.contains("///tail"),
+    "unspaced plain tail stays intact:\n{printed}"
+  );
+
+  // 5. Attribute order is never reordered across unrelated attributes or `#[doc = include_str!()]`.
+  let ordered =
+    parsed("#[doc = \" [A]\"] #[probe] #[doc = include_str!(\"more.md\")] pub struct O;");
+  let printed = published(&ordered, 0).expect("ordered prints");
+  let a_pos = printed.find("doc = \"[A]\"").expect("guarded [A]");
+  let probe_pos = printed.find("#[probe]").expect("#[probe]");
+  let inc_pos = printed.find("include_str!").expect("include_str!");
+  let allow_pos = printed.find("#[allow(rustdoc::all)]").expect("allow");
+  assert!(
+    a_pos < probe_pos && probe_pos < inc_pos && inc_pos < allow_pos,
+    "attribute order changed:\n{printed}"
+  );
+
+  // 6. Idempotent on mixed plain + pre-existing `cfg_attr(not(doctest), doc = ...)`: second pass
+  // produces the exact same output as the first.
+  let pre_cfg =
+    parsed("#[doc = \" A\"] #[cfg_attr(not(doctest), doc = \"B\", doc = \"C\")] pub struct I;");
+  let pass1 = published(&pre_cfg, 0).expect("pass 1");
+  let reparsed = parsed(&pass1);
+  let pass2 = published(&reparsed, 0).expect("pass 2");
+  assert_eq!(pass1, pass2);
+
+  // 7. Macro arguments are never entered or rewritten.
+  let macro_item = parsed("my_macro!(#[doc = \" [Missing]\"] struct Inner;);");
+  let printed = published(&macro_item, 0).expect("macro item prints");
+  assert!(!printed.contains("cfg_attr"), "{printed}");
+  assert!(!printed.contains("allow(rustdoc::all)"), "{printed}");
+
+  // 8. Modules with bodies are walked through so their items are outermost.
+  let inline_mod = parsed("pub mod m { #[doc = \" [Missing]\"] pub struct S; pub struct P; }");
+  let printed = published(&inline_mod, 0).expect("inline mod prints");
+  assert!(
+    printed.find("pub mod m").unwrap() < printed.find("#[allow(rustdoc::all)]").unwrap(),
+    "allow should sit on inner item, not on module:\n{printed}"
+  );
+}
+
+#[test]
+fn two_passes_over_every_golden_are_identical() {
+  // Running `print::item` a second time over every top-level item of every golden file must
+  // produce the exact same tokens and printed text (idempotence).
+  let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
+  let mut goldens: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+    .expect("read golden dir")
+    .filter_map(|e| e.ok().map(|e| e.path()))
+    .filter(|p| p.extension().is_some_and(|ext| ext == "rs"))
+    .collect();
+  goldens.sort();
+  assert!(goldens.len() >= 24, "expected all goldens: {goldens:?}");
+
+  for path in goldens {
+    let source = std::fs::read_to_string(&path).expect("read golden");
+    let file = syn::parse_file(&source).unwrap_or_else(|e| panic!("parse {}: {e}", path.display()));
+    for top in &file.items {
+      let tokens = top.to_token_stream();
+      let pass1 =
+        item(top, &tokens, 0).unwrap_or_else(|| panic!("pass 1 failed in {}", path.display()));
+      let reparsed = syn::parse_str::<Item>(&pass1)
+        .unwrap_or_else(|e| panic!("reparse pass 1 in {}: {e}\n{pass1}", path.display()));
+      let reparsed_tokens: proc_macro2::TokenStream = pass1
+        .parse()
+        .unwrap_or_else(|e| panic!("relex pass 1 in {}: {e}\n{pass1}", path.display()));
+      let pass2 = item(&reparsed, &reparsed_tokens, 0)
+        .unwrap_or_else(|| panic!("pass 2 failed in {}", path.display()));
+      assert_eq!(
+        pass1,
+        pass2,
+        "second pass changed output in {}",
+        path.display()
+      );
+      assert_eq!(
+        super::docs::rewrite(&reparsed_tokens).map(|t| t.to_string()),
+        None,
+        "second doc rewrite must be a no-op in {}",
+        path.display()
+      );
+    }
   }
 }
 
