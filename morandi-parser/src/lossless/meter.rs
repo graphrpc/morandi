@@ -1,14 +1,17 @@
-//! What a recovery costs.
+//! What a recovery costs, and deduplication of repeated errors at the same span.
 //!
 //! An input gives a token that was given back once more without reading the text again, and asks nothing
 //! of its budget for it. So a search that ran to the end of the text and found nothing is cheap for the
 //! budget, and it can be made anew at each token behind it: the time is the square of the text's length
 //! then. A [`Meter`] counts what was taken and what was given back, and [`recover`](super::recover)
-//! reads it before each search.
+//! reads it before each search. [`Metered`] also suppresses consecutive grammar errors and problems
+//! at the same span as the last error it handed on, keeping the first report.
 
 use core::cell::Cell;
 
-use tokora::{Answer, Emitter, KindOf, LexErrorOf, Lexer, Problem, alloc::Alloc, cst::Sink};
+use tokora::{
+  Answer, Emitter, KindOf, LexErrorOf, Lexer, Problem, SimpleSpan, alloc::Alloc, cst::Sink,
+};
 
 /// How many items a parse has taken, and how many of them it has given back.
 ///
@@ -88,11 +91,13 @@ pub trait Meters {
   fn meter(&self) -> &Meter;
 }
 
-/// An emitter around another one that counts what the parse takes and gives back. All else it hands on.
+/// An emitter around another one that counts what the parse takes and gives back, and drops
+/// consecutive `error` and `problem` reports at the same span as the last error it handed on.
 #[derive(Debug, Clone, Default)]
 pub struct Metered<M> {
   inner: M,
   meter: Meter,
+  last_error: Option<SimpleSpan>,
 }
 
 impl<M> Metered<M> {
@@ -102,6 +107,7 @@ impl<M> Metered<M> {
     Self {
       inner,
       meter: Meter::default(),
+      last_error: None,
     }
   }
 
@@ -130,12 +136,13 @@ impl<'inp, L: Lexer<'inp>, M: Meters, A: Alloc> Meters for Sink<'inp, L, M, A> {
 #[derive(Debug, Clone, Copy)]
 pub struct MeteredMark<M> {
   taken: usize,
+  last_error: Option<SimpleSpan>,
   inner: M,
 }
 
 impl<'inp, L, E, M> Emitter<'inp, L, E> for Metered<M>
 where
-  L: Lexer<'inp>,
+  L: Lexer<'inp, Span = SimpleSpan>,
   M: Emitter<'inp, L, E>,
 {
   type Mark = MeteredMark<M::Mark>;
@@ -144,6 +151,7 @@ where
   fn mark(&mut self) -> Self::Mark {
     MeteredMark {
       taken: self.meter.taken(),
+      last_error: self.last_error,
       inner: self.inner.mark(),
     }
   }
@@ -151,12 +159,20 @@ where
   #[inline]
   fn rewind(&mut self, to: &L::Offset, mark: Self::Mark) {
     self.meter.go_back(mark.taken);
+    self.last_error = mark.last_error;
     self.inner.rewind(to, mark.inner);
   }
 
   #[inline]
   fn error(&mut self, span: L::Span, error: E) -> Answer<E> {
-    self.inner.error(span, error)
+    if self.last_error == Some(span) {
+      return Ok(());
+    }
+    let answer = self.inner.error(span, error);
+    if answer.is_ok() {
+      self.last_error = Some(span);
+    }
+    answer
   }
 
   #[inline]
@@ -170,7 +186,14 @@ where
   where
     E: From<P>,
   {
-    self.inner.problem(span, problem)
+    if self.last_error == Some(span) {
+      return Ok(());
+    }
+    let answer = self.inner.problem(span, problem);
+    if answer.is_ok() {
+      self.last_error = Some(span);
+    }
+    answer
   }
 
   #[inline]
