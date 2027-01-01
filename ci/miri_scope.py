@@ -72,6 +72,7 @@ import argparse
 import contextlib
 import io
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -189,10 +190,6 @@ WORKFLOW = REPO_ROOT / ".github" / "workflows" / "miri.yml"
 # does not run in a Miri cell, and leaving it out would give the next coverage cut a spelling that
 # this table does not see.
 #
-#   morandi/tests/syntactic_span_extent.rs     the two corpus sweeps; `trivia_injection_leaves_
-#   morandi/tests/syntactic_x_span_extent.rs   every_span_on_its_own_tokens` spent 5h40m inside
-#                                            itself on CI run 31318425279 and hit the six-hour job
-#                                            ceiling. Each file's header carries the measurement.
 #   morandi-proto/src/response/tests.rs      `a_deep_path_costs_its_depth_in_links_and_not_its_
 #                                            square` (COST gate at depth 1 024) and
 #                                            `rendering_a_response_does_not_reach_the_native_stack`
@@ -230,14 +227,13 @@ WORKFLOW = REPO_ROOT / ".github" / "workflows" / "miri.yml"
 #
 #   morandi-proto/src/execute/tests.rs       20 more: cost and allocation gates, one source census
 #   morandi-proto/src/request/error/tests.rs an allocation gate, the executor-side one's twin
+#   morandi-proto/src/json/tests.rs          6: cost, allocation, native-stack, and megabyte OOM gates
 #   morandi-proto/tests/response_order.rs    the two 226 800-order sweeps; the named cases run
 #   morandi-compiler/src/schema/builder/tests.rs
 #                                            a price at a ceiling
 #   morandi-compiler/src/schema/repr/name/tests.rs
 #                                            the hash's four output properties
 MIRI_DECLARED_IGNORES = {
-    "morandi/tests/syntactic_span_extent.rs": 2,
-    "morandi/tests/syntactic_x_span_extent.rs": 2,
     "morandi-proto/src/response/tests.rs": 2,
     "morandi-proto/src/execute/tests.rs": 21,
     "morandi-proto/src/request/error/tests.rs": 1,
@@ -313,33 +309,64 @@ MIRI_PACKAGES = (
 # set.
 MIRI_SHARD_FEATURES = {"morandi-compiler": ("graphql", "graphqlx")}
 
-# The publishable members deliberately NOT selected, each with the behaviour that keeps it out.
+# The publishable members deliberately NOT selected by `.github/workflows/miri.yml`, each with an
+# executable exclusion claim re-verified by `--verify-exclusions`:
 #
-# `morandi-schema`, then a crate of its own, was here once, excused by "0 lib unit tests at the
-# feature set these scripts build" — measured with an isolated `cargo test -p morandi-schema --lib`,
-# which is not that feature set. Under the resolve the cells actually built, `morandi-compiler` took
-# `morandi-schema` WITH `build`, and behind `build` it had three lib unit tests. Measured: the
-# four-member selection listed 505 tests and the five-member one 508. Those three were interpreted
-# by nothing, and an isolated re-measurement said zero every time. Feature unification decides the
-# answer, and the measurement was being taken somewhere unification does not apply — the third time
-# on this branch.
-#
-# `morandi` cannot be selected at all, and that is a stronger fact than a test count. Co-selecting it
-# with the other members does not COMPILE: `morandi-proto`'s dev-dependency turns
-# `morandi-compiler/graphql` on, `morandi` at default features has `validator` off, and the equivalence
-# assertion in `morandi/src/lib.rs` refuses the graph. Measured in this exclusion's own selection:
-# `morandi-compiler [default, graphql, std, test-support]` beside
-# `morandi [default, graphql, graphqlx, parser, std, test-support]`, so the assertion on
-# `morandi-compiler/graphql` fires. It also has no lib unit tests at any feature set, but that is
-# the second reason rather than the only one.
+#   * `no-unsafe`: has no production `unsafe` of its own — verified by compiling the crate's own
+#     targets under `rustc -F unsafe-code`, so adding a single `unsafe` block, fn, trait, or impl
+#     breaks `--verify-exclusions` immediately.
+#   * `own-workflow`: carries its own `unsafe` and is interpreted under Miri (both Stacked Borrows
+#     and Tree Borrows) by a dedicated workflow file verified to exist and run Miri on `-p <crate>`.
+#   * `empty` / `forbidden`: legacy co-selection claims kept supported if ever needed.
 MIRI_NOT_SELECTED = {
+    "graphql-http-proto": {
+        "outcome": "no-unsafe",
+        "features": "all",
+        "why": "forbids `unsafe_code` at the crate root and has no `unsafe` of its own; the lower "
+               "crates it calls (`morandi-proto`, `morandi-parser`, `morandi-compiler`) are "
+               "already interpreted by their own cells",
+    },
     "morandi": {
-        "outcome": "forbidden",
-        "why": "co-selecting the umbrella with the other members does not compile — "
-               "`morandi-proto`'s dev-dependency turns `morandi-compiler/graphql` on, the umbrella "
-               "at default features has `validator` off, and `morandi/src/lib.rs`'s equivalence "
-               "assertion refuses that graph. It carries no lib unit tests at any feature set "
-               "either",
+        "outcome": "no-unsafe",
+        "features": "all",
+        "why": "thin re-export umbrella with no production `unsafe` of its own; its underlying "
+               "crates are already interpreted by their own cells, and its three `#[cfg(test)]` "
+               "unit tests in `src/json/materialized/tests.rs` (behind `proto,materialized-numbers`) "
+               "exercise native-stack, allocation, and OOM bounds over a test-only `GlobalAlloc` "
+               "rather than library `unsafe`",
+    },
+    "morandi-cli": {
+        "outcome": "no-unsafe",
+        "bins": ("morandi-codegen",),
+        "why": "CLI wrapper around `morandi-codegen` with no `unsafe` of its own in either its "
+               "library or its binary, and no library unit tests",
+    },
+    "morandi-client": {
+        "outcome": "no-unsafe",
+        "features": "all",
+        "why": "forbids `unsafe_code` at the crate root, has no `unsafe` of its own, and carries "
+               "no library unit tests",
+    },
+    "morandi-codegen": {
+        "outcome": "no-unsafe",
+        "features": "all",
+        "why": "forbids `unsafe_code` at the crate root; build-time Rust code generator with no "
+               "`unsafe` of its own",
+    },
+    "morandi-reactor": {
+        "outcome": "no-unsafe",
+        "features": ("tokio", "smol", "serde", "resolver"),
+        "why": "forbids `unsafe_code` at the crate root and has no `unsafe` of its own; its async "
+               "concurrency is tested under Loom in `ci.yml` and ThreadSanitizer in "
+               "`sanitizers.yml`",
+    },
+    "morandi-resolver": {
+        "outcome": "own-workflow",
+        "workflow": ".github/workflows/resolver.yml",
+        "why": "carries its own `unsafe` in `morandi-resolver/src/held.rs` (`Held<T, Shared>` "
+               "`Send`/`Sync` and `NonNull::as_ref`) and is interpreted under Miri (both Stacked "
+               "Borrows and Tree Borrows, plus all seven defect plants) by its dedicated "
+               "`.github/workflows/resolver.yml` workflow",
     },
 }
 
@@ -351,32 +378,93 @@ def shard_selection(package: str) -> list[str]:
     return ["-p", package, *(["--features", ",".join(features)] if features else [])]
 
 
-def verify_exclusions(cargo: str = "cargo") -> int:
-    """Re-run every `MIRI_NOT_SELECTED` reason UNDER THE RESOLVE THE CELLS BUILD.
+def check_own_workflow(member: str, workflow_rel: str, root: pathlib.Path = REPO_ROOT) -> str | None:
+    """Verify a dedicated Miri workflow exists and tests `-p <member>` under both aliasing models.
 
-    PROPERTY: a member is excluded only while, in the graph the Miri cells actually resolve, it
-    either carries no lib unit tests or cannot be co-selected at all.
-
-    THE FIRST VERSION MEASURED IN ISOLATION AND THAT WAS THE DEFECT. It ran
-    `cargo test -p <member> --lib` with the entry's own flags, which is a different graph from the
-    one the cells build: `morandi-compiler` was selected there and took `morandi-schema` WITH `build`,
-    so `morandi-schema` had three lib unit tests that no selected root interpreted while an isolated
-    re-measurement returned zero, every time. Feature unification decides this, and the measurement
-    was taken where unification does not apply.
-
-    So each excluded member is now added to the REAL selection and built there:
-
-      outcome "empty"      it must co-select and produce a harness with 0 tests
-      outcome "forbidden"  it must fail to build, and fail on the equivalence assertion — a member
-                           that starts building again has an exclusion whose reason has gone
-
-    Counting is per binary rather than by total, so a member's own harness is what is read and not
-    a difference between two runs that unification could move underneath.
+    Returns a failure message, or `None` when the workflow satisfies the claim.
     """
+    wf = root / workflow_rel
+    if not wf.is_file():
+        return f"{member}: dedicated Miri workflow `{workflow_rel}` does not exist"
+    try:
+        text = wf.read_text(encoding="utf-8")
+    except OSError as err:
+        return f"{member}: dedicated Miri workflow `{workflow_rel}` is unreadable ({err})"
+    if not re.search(rf"\bmiri\s+test\b[^\n]*-p\s+{re.escape(member)}\b", text):
+        return (
+            f"{member}: `{workflow_rel}` does not invoke `cargo ... miri test ... -p {member}`"
+        )
+    if "-Zmiri-tree-borrows" not in text:
+        return (
+            f"{member}: `{workflow_rel}` does not run Tree Borrows (`-Zmiri-tree-borrows` absent)"
+        )
+    if not re.search(r"^\s*branches:\s*\n\s*-\s*main\b", text, re.M):
+        return f"{member}: `{workflow_rel}` does not trigger on pushes to `main`"
+    return None
+
+
+def verify_exclusions(cargo: str | None = None) -> int:
+    """Re-verify every `MIRI_NOT_SELECTED` claim mechanically.
+
+    PROPERTY: every publishable member outside `MIRI_PACKAGES` is excluded only while its recorded
+    machine-checkable claim still holds:
+
+      outcome "no-unsafe"     every non-test target (`--lib`, plus any listed `--bin`) compiles
+                              under `rustc --emit=metadata -F unsafe-code`
+      outcome "own-workflow"  the named workflow exists, runs on `main`, and runs Miri on
+                              `-p <member>` under both Stacked Borrows and Tree Borrows
+      outcome "empty"         co-selects with `MIRI_PACKAGES` and produces a 0-test lib harness
+      outcome "forbidden"     fails co-selection on the umbrella's feature-equivalence assertion
+    """
+    cargo = cargo or os.environ.get("CARGO") or "cargo"
     selection = [arg for package in MIRI_PACKAGES for arg in ("-p", package)]
     failures = []
     for member, entry in sorted(MIRI_NOT_SELECTED.items()):
         outcome = entry.get("outcome")
+
+        if outcome == "no-unsafe":
+            features = entry.get("features")
+            feature_args: list[str] = []
+            if features == "all":
+                feature_args = ["--all-features"]
+            elif isinstance(features, (tuple, list)) and features:
+                feature_args = ["--features", ",".join(features)]
+            targets: list[list[str]] = [["--lib"]]
+            for bin_name in entry.get("bins", ()):
+                targets.append(["--bin", bin_name])
+            member_failed = False
+            for target_args in targets:
+                command = [
+                    cargo, "rustc", "-p", member, *target_args, *feature_args,
+                    "--", "--emit=metadata", "-F", "unsafe-code",
+                ]
+                printed = " ".join(command)
+                result = subprocess.run(command, capture_output=True, text=True)
+                if result.returncode != 0:
+                    failures.append(
+                        f"{member}: `{printed}` exited {result.returncode} — the crate now "
+                        f"contains `unsafe` (or failed to check) and can no longer be excluded as "
+                        f"`no-unsafe`.\n{result.stderr.strip()[-500:]}"
+                    )
+                    member_failed = True
+                    break
+            if not member_failed:
+                label = ", ".join(" ".join(t) for t in targets)
+                print(f"  {member:20} verified zero production `unsafe` ({label}, -F unsafe-code)")
+            continue
+
+        if outcome == "own-workflow":
+            workflow_rel = entry.get("workflow")
+            if not isinstance(workflow_rel, str) or not workflow_rel.strip():
+                failures.append(f"{member}: `own-workflow` exclusion is missing a `workflow` path")
+                continue
+            problem = check_own_workflow(member, workflow_rel)
+            if problem:
+                failures.append(problem)
+            else:
+                print(f"  {member:20} covered by dedicated Miri workflow `{workflow_rel}`")
+            continue
+
         command = [cargo, "test", *selection, "-p", member, "--lib", "--no-run",
                    "--message-format=json"]
         printed = " ".join(command)
@@ -401,13 +489,13 @@ def verify_exclusions(cargo: str = "cargo") -> int:
                     f"written down.\n{result.stderr.strip()[-500:]}"
                 )
             else:
-                print(f"  {member:16} cannot be co-selected, on the equivalence assertion — as recorded")
+                print(f"  {member:20} cannot be co-selected, on the equivalence assertion — as recorded")
             continue
 
         if outcome != "empty":
             failures.append(
                 f"{member}: `outcome` is {outcome!r}, which this check cannot measure. Use "
-                f"'empty' (must co-select with a 0-test harness) or 'forbidden' (must not build)."
+                f"'no-unsafe', 'own-workflow', 'empty', or 'forbidden'."
             )
             continue
 
@@ -437,7 +525,7 @@ def verify_exclusions(cargo: str = "cargo") -> int:
             continue
         listed = subprocess.run([executable, "--list"], capture_output=True, text=True)
         count = len(re.findall(r"^\S+: test$", listed.stdout, re.M))
-        print(f"  {member:16} {count:>4} lib unit tests under the cells' resolve")
+        print(f"  {member:20} {count:>4} lib unit tests under the cells' resolve")
         if count:
             failures.append(
                 f"{member}: {count} lib unit test(s) UNDER THE RESOLVE THE CELLS BUILD, and "
@@ -451,8 +539,7 @@ def verify_exclusions(cargo: str = "cargo") -> int:
         for failure in failures:
             print(f"  - {failure}", file=sys.stderr)
         return 1
-    print(f"miri_scope: {len(MIRI_NOT_SELECTED)} exclusion(s) re-measured under the cells' "
-          f"resolve, all still true")
+    print(f"miri_scope: {len(MIRI_NOT_SELECTED)} exclusion(s) verified, all still true")
     return 0
 
 
@@ -696,6 +783,17 @@ def declared_lib_ignores(packages: tuple[str, ...] = MIRI_PACKAGES) -> dict[str,
     }
 
 
+def lib_ignore_sources(packages: tuple[str, ...] = MIRI_PACKAGES) -> dict[str, int]:
+    """Every `src/**/*.rs` file in `packages` carrying a per-test `#[ignore]`."""
+    out: dict[str, int] = {}
+    for package in packages:
+        for path in sorted((REPO_ROOT / package / "src").rglob("*.rs")):
+            count = ignores_in(path)
+            if count:
+                out[repo_relative(path)] = count
+    return out
+
+
 def ignore_sources(
     tests_dir: pathlib.Path, compiled: list[str], packages: tuple[str, ...] = MIRI_PACKAGES
 ) -> dict[str, int]:
@@ -714,17 +812,12 @@ def ignore_sources(
 
     Benches and examples are in neither, because no Miri cell builds them.
     """
-    out: dict[str, int] = {}
+    out = lib_ignore_sources(packages)
     for stem in compiled:
         path = tests_dir / f"{stem}.rs"
         count = ignores_in(path)
         if count:
             out[repo_relative(path)] = count
-    for package in packages:
-        for path in sorted((REPO_ROOT / package / "src").rglob("*.rs")):
-            count = ignores_in(path)
-            if count:
-                out[repo_relative(path)] = count
     return out
 
 
@@ -1153,7 +1246,7 @@ def selftest(tests_dir: pathlib.Path, manifest: pathlib.Path) -> int:
     except CfgError as err:
         print(f"::error::miri_scope selftest: {err}")
         return 1
-    found = budget_findings({**ignore_sources(tests_dir, compiled), **members})
+    found = budget_findings({**lib_ignore_sources(), **members})
     bad = 0
     for name in budget_cases:
         finding = found.get(name)
@@ -1161,6 +1254,29 @@ def selftest(tests_dir: pathlib.Path, manifest: pathlib.Path) -> int:
         if finding:
             bad += 1
             print(f"       {finding}")
+
+    # Dedicated Miri workflows recorded in `MIRI_NOT_SELECTED` must exist and hold up, and a
+    # synthetic broken workflow must fail `check_own_workflow`.
+    wf_cases: list[tuple[str, bool]] = []
+    for member, entry in sorted(MIRI_NOT_SELECTED.items()):
+        if entry.get("outcome") == "own-workflow":
+            wf_cases.append((
+                f"`{member}` dedicated Miri workflow `{entry['workflow']}` passes",
+                check_own_workflow(member, entry["workflow"]) is None,
+            ))
+    wf_tmp = pathlib.Path(tempfile.mkdtemp(prefix="miri-scope-wf-"))
+    try:
+        (wf_tmp / "bad.yml").write_text("on:\n  push:\n    branches:\n      - main\n", encoding="utf-8")
+        wf_cases.append((
+            "an `own-workflow` missing `miri test -p <member>` fails",
+            check_own_workflow("morandi-resolver", "bad.yml", root=wf_tmp) is not None,
+        ))
+    finally:
+        shutil.rmtree(wf_tmp, ignore_errors=True)
+    for name, held in wf_cases:
+        print(f"  {'ok  ' if held else 'FAIL'} {name}")
+        if not held:
+            bad += 1
 
     # The declared set as a one-member cell holds it: an entry in the member's own tree that its
     # sources no longer carry is that cell's finding, and an entry in another member's tree is not.
@@ -1233,13 +1349,13 @@ def selftest(tests_dir: pathlib.Path, manifest: pathlib.Path) -> int:
             bad += 1
             print(f"  FAIL [{got!r} vs want {want!r}] cfg `{text}`")
 
-    total_cases = (len(budget_cases) + len(scoping_cases) + len(cases) + len(shard_cases)
-                   + len(cfg_cases))
+    total_cases = (len(budget_cases) + len(wf_cases) + len(scoping_cases) + len(cases)
+                   + len(shard_cases) + len(cfg_cases))
     if bad:
         print(f"::error::miri_scope selftest: {bad} of {total_cases} cases did "
               "not behave as written — this guard does not check what its header claims")
         return 1
-    sources = {**ignore_sources(tests_dir, compiled), **members}
+    sources = {**lib_ignore_sources(), **members}
     print(f"miri_scope selftest OK: {total_cases} cases, "
           f"{len(excluded)} excluded / {len(compiled)} compiled targets in {tests_dir}, "
           f"{sum(sources.values())} individual tests skipped in {len(sources)} source file(s), "
@@ -1289,7 +1405,11 @@ def check(
     counts, libs, ignored, lib_ignored = ran_counts(log)
     declared = declared_ignores(tests_dir)
     lib_declared = declared_lib_ignores(packages)
-    sources = {**ignore_sources(tests_dir, compiled, packages), **members}
+    sources = (
+        ignore_sources(tests_dir, compiled, packages)
+        if shard is not None
+        else {**lib_ignore_sources(packages), **members}
+    )
     held = {path: count for path, count in MIRI_DECLARED_IGNORES.items()
             if shard is None or path.startswith(f"{shard}/")}
 

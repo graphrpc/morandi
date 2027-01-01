@@ -239,11 +239,10 @@ export MIRIFLAGS
 # graphql,graphqlx`. `ci/miri_scope.py`'s `MIRI_SHARD_FEATURES` carries the measurement and the one
 # thing it does not restore.
 #
-# `morandi` IS DELIBERATELY OUT, and not for a test count: co-selecting it with the other members
-# does not COMPILE. `morandi-proto`'s dev-dependency turns `morandi-compiler/graphql` on, the umbrella
-# at default features has `validator` off, and the equivalence assertion in `morandi/src/lib.rs`
-# refuses that graph. It has no lib unit tests either. `MIRI_NOT_SELECTED` records that behaviour,
-# and `--verify-exclusions` re-runs it under this same selection.
+# `MIRI_NOT_SELECTED` records every publishable member outside `MIRI_PACKAGES` (the crates with no
+# production `unsafe` of their own, including the umbrella `morandi`, plus `morandi-resolver` which
+# runs in `.github/workflows/resolver.yml`), and `--verify-exclusions` re-verifies each claim
+# mechanically.
 #
 # THE SELECTION BELOW IS NOT WRITTEN HERE. It is read from `MIRI_PACKAGES`. Those were two
 # hand-maintained lists and they drifted: the constant grew to six members through the split while
