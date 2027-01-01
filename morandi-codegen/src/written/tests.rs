@@ -9,7 +9,7 @@ use super::{MemberState, Written};
 use crate::{
   Base, CodegenOptions, Derives, DiagnosticKind, GenCx, Generated, Generator, HeldType,
   InterfaceOptions, Item, ItemBody, Items, Place, Plan, Plugin, PluginCx, Position, Run, RustType,
-  TypeInfo, VariantOf,
+  SerdeOptions, TypeInfo, VariantOf,
   options::printed,
   test_support::{analyze_all, record_with, stating},
 };
@@ -1207,4 +1207,130 @@ fn a_record_names_each_variant() {
   let fewer = Unions(stating(&[]), false);
   let record = written(&run(&analysis, &fewer, "rows", |_| {}));
   assert_eq!(listed(&record, "Charge"), of_members[..1]);
+}
+
+#[test]
+fn a_found_item_written_in_the_other_json_form_is_refused() {
+  let analysis = one("type Row { n: u64! }\ntype Query { row: Row! }\n");
+  let model = analysis.model();
+  let row = def(model, "Row");
+  let row_start = model.def(row).location().span().map(|span| span.start());
+
+  let ordinary = Base::new(stating(&[]).with_serde(Some(SerdeOptions::new())));
+  let lowered =
+    Base::new(stating(&[]).with_serde(Some(SerdeOptions::new().with_lowered_form(true))));
+  let plain = Base::new(stating(&[]));
+  let manual_derives = Derives::new().with_structs([
+    parse_quote!(Debug),
+    parse_quote!(Clone),
+    parse_quote!(::serde::Serialize),
+    parse_quote!(::serde::Deserialize),
+  ]);
+  let manual = Base::new(stating(&[]).with_derives(manual_derives));
+
+  // Ordinary -> lowered: refused, naming the type, both forms, and the way out.
+  let first_ordinary = written(&run(&analysis, &ordinary, "rows", |_| {}));
+  let second = run(&analysis, &lowered, "api", |plan| {
+    plan.find_in(row, &first_ordinary);
+  });
+  assert_eq!(
+    refused(
+      &second,
+      &[
+        "`Row`",
+        "ordinary JSON form",
+        "lowered JSON form",
+        "SerdeOptions::with_lowered_form(true)",
+        "let this run write its own `Row`",
+      ],
+    ),
+    row_start
+  );
+
+  // Lowered -> ordinary: refused in the reverse direction too.
+  let first_lowered = written(&run(&analysis, &lowered, "rows", |_| {}));
+  let second = run(&analysis, &ordinary, "api", |plan| {
+    plan.find_in(row, &first_lowered);
+  });
+  assert_eq!(
+    refused(
+      &second,
+      &[
+        "`Row`",
+        "lowered JSON form",
+        "ordinary JSON form",
+        "SerdeOptions::with_lowered_form(false)",
+        "let this run write its own `Row`",
+      ],
+    ),
+    row_start
+  );
+
+  // Manual serde derives count as ordinary form against lowered, in both directions.
+  let first_manual = written(&run(&analysis, &manual, "rows", |_| {}));
+  let second = run(&analysis, &lowered, "api", |plan| {
+    plan.find_in(row, &first_manual);
+  });
+  refused(
+    &second,
+    &[
+      "`Row`",
+      "ordinary JSON form",
+      "lowered JSON form",
+      "SerdeOptions::with_lowered_form(true)",
+    ],
+  );
+  let second = run(&analysis, &manual, "api", |plan| {
+    plan.find_in(row, &first_lowered);
+  });
+  refused(
+    &second,
+    &[
+      "`Row`",
+      "lowered JSON form",
+      "ordinary JSON form",
+      "SerdeOptions::with_lowered_form(false)",
+    ],
+  );
+
+  // Matching lowered runs succeed, and a non-serde run can still find a lowered item.
+  let second_lowered = run(&analysis, &lowered, "api", |plan| {
+    plan.find_in(row, &first_lowered);
+  });
+  assert!(file(&second_lowered).contains("crate::rows::app::Row"));
+  let second_plain = run(&analysis, &plain, "api", |plan| {
+    plan.find_in(row, &first_lowered);
+  });
+  assert!(file(&second_plain).contains("crate::rows::app::Row"));
+
+  // Through an intermediate run, the recorded wire form is preserved for a third run.
+  let middle = written(&second_lowered);
+  let third = run(&analysis, &ordinary, "wire", |plan| {
+    plan.find_in(row, &middle);
+  });
+  refused(
+    &third,
+    &["`Row`", "lowered JSON form", "ordinary JSON form"],
+  );
+
+  // Custom serde paths participate in the same check.
+  let custom_path = parse_quote!(::my::wire);
+  let custom_lowered = Base::new(
+    stating(&[]).with_serde(Some(
+      SerdeOptions::new()
+        .with_path(custom_path)
+        .with_lowered_form(true),
+    )),
+  );
+  let custom_ordinary = Base::new(stating(&[]).with_serde(Some(
+    SerdeOptions::new().with_path(parse_quote!(::my::wire)),
+  )));
+  let first_custom = written(&run(&analysis, &custom_lowered, "rows", |_| {}));
+  let second_custom = run(&analysis, &custom_ordinary, "api", |plan| {
+    plan.find_in(row, &first_custom);
+  });
+  refused(
+    &second_custom,
+    &["`Row`", "lowered JSON form", "ordinary JSON form"],
+  );
 }
