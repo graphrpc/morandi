@@ -177,7 +177,7 @@
 //! only once something they make has failed. Nothing recurses, and every table is keyed by the
 //! model's ids.
 
-use core::ops::Range;
+use core::{convert::Infallible, ops::Range};
 use std::{
   collections::{BTreeMap, BTreeSet},
   format,
@@ -1398,6 +1398,24 @@ impl Fits {
     self.way(model, ty, class).is_none()
   }
 
+  /// The definition of the type at `ty`, of `model`, or under it, that does not fit `class`: `None`
+  /// when `ty` fits, as [`fits`](Self::fits) says.
+  ///
+  /// It asks `pay` for the arguments of each collection and each union, and for the element of each
+  /// list, that is not judged yet, before they are read: a type has as many arguments as its
+  /// definition has parameters, however few of them are written. An `Err` from `pay` ends the
+  /// judgement.
+  pub(crate) fn unfit<E>(
+    &mut self,
+    model: &Model,
+    ty: TyId,
+    class: Class,
+    pay: impl FnMut(usize) -> Result<(), E>,
+  ) -> Result<Option<DefId>, E> {
+    let way = self.way_within(model, ty, class, pay)?;
+    Ok(way.map(|way: Way| way.leaf))
+  }
+
   /// Where `ty`, of `model`, does not fit `class`, `written` being the occurrence that writes it,
   /// if one does, whose own type is `ty` up to a collection key's `!`, which no class reads: the
   /// definition of the type under it that does not fit, and the deepest occurrence of `written`'s
@@ -1545,8 +1563,22 @@ impl Fits {
   /// judges `ty` and every type under it not judged yet, children before their parent, each way
   /// made in one step from its first step's child's.
   fn way(&mut self, model: &Model, ty: TyId, class: Class) -> Option<Way> {
+    match self.way_within(model, ty, class, |_| Ok::<(), Infallible>(())) {
+      Ok(way) => way,
+      Err(never) => match never {},
+    }
+  }
+
+  /// As [`way`](Self::way), asking `pay` as [`unfit`](Self::unfit) does.
+  fn way_within<E>(
+    &mut self,
+    model: &Model,
+    ty: TyId,
+    class: Class,
+    mut pay: impl FnMut(usize) -> Result<(), E>,
+  ) -> Result<Option<Way>, E> {
     if let Some(way) = self.judged.get(&(ty, class)) {
-      return *way;
+      return Ok(*way);
     }
     self.stack.clear();
     self.stack.push(Visit {
@@ -1564,6 +1596,7 @@ impl Fits {
       let way = match model.ty(next).kind() {
         TyKind::List(element) => {
           if !pushed {
+            pay(1)?;
             self.stack.push(Visit {
               ty: next,
               expanded: true,
@@ -1581,6 +1614,7 @@ impl Fits {
         }
         TyKind::Named(NamedTy { def, args }) if model.def(def).collection().is_some() => {
           if !pushed {
+            pay(args.len())?;
             self.stack.push(Visit {
               ty: next,
               expanded: true,
@@ -1613,6 +1647,7 @@ impl Fits {
           } else {
             let held = |&(index, _): &(usize, &TyId)| facts.holds(def, dense(index));
             if !pushed && !args.is_empty() {
+              pay(args.len())?;
               self.stack.push(Visit {
                 ty: next,
                 expanded: true,
@@ -1646,7 +1681,7 @@ impl Fits {
       };
       self.judged.insert((next, class), way);
     }
-    self.kept(ty, class)
+    Ok(self.kept(ty, class))
   }
 
   /// The way kept for `ty`, judged for `class` already, down to what does not fit it; `None` when

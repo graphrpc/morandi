@@ -50,7 +50,19 @@
 mod phases;
 mod read;
 
-pub(crate) use read::{Applied, Occurrence, Shape, Stored, Written, WrittenParam};
+pub(crate) use read::{
+  Applied, Executable, Occurrence, Selected, Shape, Stored, Written, WrittenParam,
+};
+
+/// How many rows the tables hold that what an operation or a fragment selects is appended to.
+#[derive(Clone, Copy)]
+pub(crate) struct Filled {
+  selections: usize,
+  selection_arguments: usize,
+  type_exprs: usize,
+  type_expr_args: usize,
+  paths: usize,
+}
 
 /// A run of the text arena: a text kept once, which any number of rows may share.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -86,8 +98,8 @@ use tokora::diagnostic::Location;
 
 use crate::graphqlx::{
   id::{
-    ApplicationId, DefId, IdRange, MemberId, ModuleId, PackageId, Sym, TyId, TypeExprId, ValueId,
-    dense,
+    ApplicationId, DefId, IdRange, MemberId, ModuleId, PackageId, SelectionId, Sym, TyId,
+    TypeExprId, ValueId, dense,
   },
   package::{IntegerProvider, Layout, Tier},
   types::unions::UnionFacts,
@@ -101,14 +113,15 @@ use super::{
   module::ModuleKind,
   order,
   schema::{Root, RootOperation},
+  selection::{SelectedField, SelectionKind},
   table::{
     AliasRow, ApplicationRow, BUILTIN_DIRECTIVES, BUILTIN_TYPES, BuiltinsRow, ContributionRow,
     DefRow, DescriptionRow, ExecutableRow, ExternRow, FloatRow, IntRow, KIND_ALIAS, KIND_LIST,
     KIND_NAMED, KIND_PARAM, KIND_UNRESOLVED, LiteralRow, MemberRow, ModuleRow, NO_DEF, NO_EXPR,
-    PackageRow, PathRow, Run, TyRow, TypeExprRow, TypeParamRow, UNSET_MODULE, UNSET_TY, VALUE_BOOL,
-    VALUE_BYTES, VALUE_CHAR, VALUE_ENUM, VALUE_FLOAT, VALUE_INT, VALUE_LIST, VALUE_LITERAL,
-    VALUE_MAP, VALUE_NULL, VALUE_OBJECT, VALUE_SET, VALUE_STRING, VALUE_TYPE, VALUE_UNRESOLVED,
-    VALUE_VARIANT, ValueRow,
+    PackageRow, PathRow, Run, SelectionArgumentRow, SelectionRow, TyRow, TypeExprRow, TypeParamRow,
+    UNSET_MODULE, UNSET_TY, VALUE_BOOL, VALUE_BYTES, VALUE_CHAR, VALUE_ENUM, VALUE_FLOAT,
+    VALUE_INT, VALUE_LIST, VALUE_LITERAL, VALUE_MAP, VALUE_NULL, VALUE_OBJECT, VALUE_SET,
+    VALUE_STRING, VALUE_TYPE, VALUE_UNRESOLVED, VALUE_VARIANT, ValueRow,
   },
   ty::PathRoot,
   value::{Expr, LiteralKind, ObjectEntry, VariantValue},
@@ -156,6 +169,13 @@ pub struct ModelBuilder {
   name_max_symbols: u32,
   /// Every type interned so far, keyed by its shape as words: see `intern_type`.
   types: BTreeMap<Box<[u32]>, TyId>,
+  /// For each type, by its index, the one that differs from it by its own `!` alone: itself where
+  /// nothing has asked for that one yet.
+  sides: Vec<TyId>,
+  /// How many type arguments were read to find one of them, which a test holds to once for each
+  /// type.
+  #[cfg(test)]
+  arguments_read: usize,
   /// Every closed instantiation added, in any order: sorted into runs when the model is finished.
   instantiations: Vec<(DefId, TyId)>,
   /// Every location an error was reported at: applied when the model is finished.
@@ -177,6 +197,9 @@ impl Default for ModelBuilder {
       #[cfg(test)]
       name_max_symbols: MAX_ARENA_SYMBOLS,
       types: BTreeMap::new(),
+      sides: Vec::new(),
+      #[cfg(test)]
+      arguments_read: 0,
       instantiations: Vec::new(),
       marks: Vec::new(),
       non_zero: Vec::new(),
@@ -684,7 +707,9 @@ impl ModelBuilder {
     self.model.executables.push(ExecutableRow {
       def,
       operation,
+      root: None,
       condition: None,
+      selections: IdRange::new(0, 0),
     });
   }
 
@@ -700,6 +725,163 @@ impl ModelBuilder {
       && let Some(row) = rows.get_mut(at)
     {
       row.condition = Some(ty);
+    }
+  }
+
+  /// A field that is selected as `name` under `key`, before it is held against a type.
+  pub(crate) const fn selected(key: Sym, name: Sym) -> SelectionKind {
+    SelectionKind::Field(SelectedField {
+      key,
+      name,
+      field: None,
+      ty: UNSET_TY,
+    })
+  }
+
+  /// Appends a selection of the operation or the fragment `owner`, a `kind` written at `location`
+  /// and spanning `extent`, in the braces that are open. [`end_selection`](Self::end_selection)
+  /// closes it, once what stands in its own braces is appended.
+  pub(crate) fn push_selection(
+    &mut self,
+    owner: DefId,
+    kind: SelectionKind,
+    location: Location,
+    extent: Location,
+  ) -> SelectionId {
+    let index = dense(self.model.selections.len());
+    let rows = &mut self.model.executables;
+    if let Some(row) = rows.last_mut().filter(|row| row.def == owner) {
+      row.selections = extend_range(row.selections, index);
+    } else if let Ok(at) = rows.binary_search_by_key(&owner, |row: &ExecutableRow| row.def)
+      && let Some(row) = rows.get_mut(at)
+    {
+      row.selections = extend_range(row.selections, index);
+    }
+    self.model.selections.push(SelectionRow {
+      kind,
+      owner,
+      location,
+      extent,
+      braces: None,
+      after: index.saturating_add(1),
+      arguments: Run::default(),
+    });
+    SelectionId::new(index)
+  }
+
+  /// Says where the braces of `selection` are written.
+  pub(crate) fn set_braces(&mut self, selection: SelectionId, at: Location) {
+    if let Some(row) = self.model.selections.get_mut(selection.get() as usize) {
+      row.braces = Some(at);
+    }
+  }
+
+  /// Says that every selection appended since `selection` lies in its braces.
+  pub(crate) fn end_selection(&mut self, selection: SelectionId) {
+    let after = dense(self.model.selections.len());
+    if let Some(row) = self.model.selections.get_mut(selection.get() as usize) {
+      row.after = after;
+    }
+  }
+
+  /// How far the tables are filled that what a definition selects is appended to.
+  pub(crate) fn filled(&self) -> Filled {
+    let model = &self.model;
+    Filled {
+      selections: model.selections.len(),
+      selection_arguments: model.selection_arguments.len(),
+      type_exprs: model.type_exprs.len(),
+      type_expr_args: model.type_expr_args.len(),
+      paths: model.paths.len(),
+    }
+  }
+
+  /// Takes back what the operation or the fragment `owner` selects: all that was appended since the
+  /// tables were `filled` so far.
+  pub(crate) fn drop_selections(&mut self, owner: DefId, filled: Filled) {
+    let Filled {
+      selections,
+      selection_arguments,
+      type_exprs,
+      type_expr_args,
+      paths,
+    } = filled;
+    let model = &mut self.model;
+    model.selections.truncate(selections);
+    model.selection_arguments.truncate(selection_arguments);
+    model.type_exprs.truncate(type_exprs);
+    model.type_expr_args.truncate(type_expr_args);
+    model.paths.truncate(paths);
+    self
+      .non_zero
+      .retain(|(noted, _): &(TypeExprId, DefId)| (noted.get() as usize) < type_exprs);
+    if let Ok(at) = model
+      .executables
+      .binary_search_by_key(&owner, |row: &ExecutableRow| row.def)
+      && let Some(row) = model.executables.get_mut(at)
+    {
+      row.selections = IdRange::new(0, 0);
+    }
+  }
+
+  /// Records `root` as the type that the operation `def` chooses from.
+  pub(crate) fn set_root(&mut self, def: DefId, root: TyId) {
+    let rows = &mut self.model.executables;
+    if let Ok(at) = rows.binary_search_by_key(&def, |row: &ExecutableRow| row.def)
+      && let Some(row) = rows.get_mut(at)
+    {
+      row.root = Some(root);
+    }
+  }
+
+  /// Appends an argument of the selected field `selection`, the last one, named `name` at
+  /// `location`.
+  pub(crate) fn push_selection_argument(
+    &mut self,
+    selection: SelectionId,
+    name: Sym,
+    location: Location,
+  ) {
+    if let Some(row) = self.model.selections.get_mut(selection.get() as usize) {
+      grow(
+        &mut self.model.selection_arguments,
+        &mut row.arguments,
+        SelectionArgumentRow {
+          name,
+          location,
+          argument: None,
+        },
+      );
+    }
+  }
+
+  /// Records what the selected field `selection` is: the field `field`, or none for `__typename`,
+  /// and the type `ty` of its value.
+  pub(crate) fn set_selected(&mut self, selection: SelectionId, field: Option<MemberId>, ty: TyId) {
+    if let Some(row) = self.model.selections.get_mut(selection.get() as usize)
+      && let SelectionKind::Field(selected) = &mut row.kind
+    {
+      selected.field = field;
+      selected.ty = ty;
+    }
+  }
+
+  /// Records that the argument at `index` of the selected field `selection` gives `argument`.
+  pub(crate) fn set_selection_argument(
+    &mut self,
+    selection: SelectionId,
+    index: u32,
+    argument: MemberId,
+  ) {
+    let Some(row) = self.model.selections.get(selection.get() as usize) else {
+      return;
+    };
+    let run = row.arguments;
+    let at = run.start.saturating_add(index) as usize;
+    if index < run.len
+      && let Some(row) = self.model.selection_arguments.get_mut(at)
+    {
+      row.argument = Some(argument);
     }
   }
 
@@ -1152,7 +1334,8 @@ impl ModelBuilder {
   /// `ty` with the nullness `non_null`: itself when it has it already, and otherwise its other
   /// form, interned if nothing has. The unresolved type has no nullness, and answers itself.
   ///
-  /// It reads `ty`'s arguments to make the other form's key, and so costs `ty`'s size.
+  /// The two forms are kept with each other, so that `ty`'s arguments are read once, to make the
+  /// other form's key, however often either form is asked for.
   pub(crate) fn intern_nullness(&mut self, ty: TyId, non_null: bool) -> TyId {
     let Some(&row) = self.model.tys.get(ty.get() as usize) else {
       return ty;
@@ -1160,8 +1343,23 @@ impl ModelBuilder {
     if row.shape == KIND_UNRESOLVED || row.non_null == non_null {
       return ty;
     }
+    if let Some(&other) = self.sides.get(ty.get() as usize)
+      && other != ty
+    {
+      return other;
+    }
     let args: Vec<TyId> = row.args.of(&self.model.ty_args).to_vec();
-    self.intern_type(TyRow { non_null, ..row }, &args)
+    #[cfg(test)]
+    {
+      self.arguments_read = self.arguments_read.saturating_add(args.len());
+    }
+    let other = self.intern_type(TyRow { non_null, ..row }, &args);
+    for (one, its) in [(ty, other), (other, ty)] {
+      if let Some(side) = self.sides.get_mut(one.get() as usize) {
+        *side = its;
+      }
+    }
+    other
   }
 
   /// Adds `application` to the applications of `def`'s contribution `contribution`, after those it
@@ -1695,6 +1893,7 @@ impl ModelBuilder {
     let id = TyId::new(dense(self.model.tys.len()));
     row.args = append(&mut self.model.ty_args, args);
     self.model.tys.push(row);
+    self.sides.push(id);
     self.types.insert(key.into_boxed_slice(), id);
     id
   }
@@ -1712,7 +1911,10 @@ impl ModelBuilder {
       .values
       .iter()
       .any(|row: &ValueRow| row.ty == UNSET_TY);
-    if !exprs && !values {
+    let selections = self.model.selections.iter().any(
+      |row: &SelectionRow| matches!(row.kind, SelectionKind::Field(field) if field.ty == UNSET_TY),
+    );
+    if !exprs && !values && !selections {
       return;
     }
     let unresolved = self.intern_type(unresolved_ty(), &[]);
@@ -1724,6 +1926,13 @@ impl ModelBuilder {
     for row in &mut self.model.values {
       if row.ty == UNSET_TY {
         row.ty = unresolved;
+      }
+    }
+    for row in &mut self.model.selections {
+      if let SelectionKind::Field(field) = &mut row.kind
+        && field.ty == UNSET_TY
+      {
+        field.ty = unresolved;
       }
     }
   }
@@ -1876,6 +2085,20 @@ impl Model {
         row.marked = true;
       }
     }
+    self.refused.append(&mut spans);
+    self.refused.sort_unstable();
+    self.refused.dedup();
+  }
+
+  /// Whether one of the errors that [`mark`](Self::mark) was told of stands within `at`.
+  pub(crate) fn refused_within(&self, at: Location) -> bool {
+    holds_any(&self.refused, at)
+  }
+
+  /// Forgets where the errors stand: what the model answers afterwards is what
+  /// [`mark`](Self::mark) has marked.
+  pub(crate) fn forget_refusals(&mut self) {
+    self.refused = Vec::new();
   }
 }
 
@@ -1948,8 +2171,8 @@ fn type_key(
 }
 
 /// A location an error was reported at: its source and its span.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Mark {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Mark {
   /// The source.
   source: u32,
   /// Where the span starts.

@@ -181,7 +181,7 @@
 
 use core::{convert::Infallible, num::NonZeroU32};
 use std::{
-  collections::{BTreeMap, BTreeSet},
+  collections::{BTreeMap, BTreeSet, btree_map},
   format,
   string::String,
   vec,
@@ -198,8 +198,8 @@ use morandi_parser::graphqlx::ast::{
   DescribedTypeSystemDefinition, DescribedVariableDefinition, EnumValueDefinition,
   ExecutableDirectiveLocation, Expression, ExtensionName, FieldDefinition, ImplementInterfaces,
   InputValueDefinition, Name, PackageItem, Path, PrefixOperatorKind, RootOperationTypeDefinition,
-  StringValue, TermOperators, Type, TypeDefinition, TypeExtension, TypePath, TypeSystemDefinition,
-  TypeSystemDirectiveLocation, TypeSystemExtension, WhereClause,
+  SelectionSet, StringValue, TermOperators, Type, TypeDefinition, TypeExtension, TypePath,
+  TypeSystemDefinition, TypeSystemDirectiveLocation, TypeSystemExtension, WhereClause,
 };
 use tokora::{
   SimpleSpan,
@@ -213,7 +213,7 @@ use tokora::{
 
 use super::{
   builtin::{TYPE, spelled},
-  code::{DiagnosticKind, schema},
+  code::{DiagnosticKind, schema, validation},
   collect::{Items, unknown_item},
   declare::{Binding, Declaration, Declarations, Entry, Item},
   diagnostic::{Diagnostic, Excerpt, Reporter},
@@ -267,6 +267,7 @@ pub(crate) fn lower<'p>(
     reporter,
     scopes,
     limits,
+    selections: limits.max_selections(),
     supplied: sources.package_sources(ROOT).start(),
     values: RawValues::new(texts, limits.max_values()),
     text: String::new(),
@@ -334,6 +335,8 @@ struct Lowering<'l, 'x, 'p> {
   /// The analysis's limits: the bounds on a field's and a directive's arguments and on a written
   /// type's wrappers.
   limits: &'l Limits,
+  /// What `Limits::max_selections` has left.
+  selections: u32,
   /// The first source of a supplied package: every source below it is the built-in library's,
   /// whose shapes and literals no bound counts.
   supplied: u32,
@@ -576,6 +579,8 @@ enum Occurrences {
   Applications,
   /// What each member holds, each direct member's and then its arguments'.
   Members,
+  /// What stands in the braces of an operation or of a fragment.
+  Selections,
   /// The definition's own default, a scalar's, an enum's or an interface's.
   Default,
 }
@@ -640,6 +645,8 @@ struct Shape<'d, S> {
   enum_values: &'d [EnumValueDefinition<S>],
   /// An operation's variables.
   variables: &'d [DescribedVariableDefinition<S>],
+  /// The braces of an operation or of a fragment.
+  selections: Option<&'d SelectionSet<S>>,
   /// A scalar's, an enum's or an interface's own default.
   default: Option<&'d DefaultInputValue<S>>,
 }
@@ -949,6 +956,9 @@ impl Lowering<'_, '_, '_> {
     let own = self
       .builder
       .push_contribution(def, declaration.location, declaration.extent);
+    if matches!(declaration.kind, DefKind::Operation | DefKind::Fragment) {
+      self.reporter.document(declaration.extent);
+    }
     self.field_ids.clear();
     self.next_field = 0;
     let direct = self.next_member;
@@ -1475,7 +1485,11 @@ impl Lowering<'_, '_, '_> {
     let replaces = replaces_built_in(&*self.builder, def, declaration);
     let steps: &[Occurrences] = match declaration.kind {
       DefKind::Alias => &[Occurrences::Generics, Occurrences::AliasedType],
-      DefKind::Operation | DefKind::Fragment => &[Occurrences::Condition, Occurrences::Members],
+      DefKind::Operation | DefKind::Fragment => &[
+        Occurrences::Condition,
+        Occurrences::Members,
+        Occurrences::Selections,
+      ],
       _ => &[
         Occurrences::Generics,
         Occurrences::Implements,
@@ -1631,7 +1645,7 @@ impl Lowering<'_, '_, '_> {
       }
       Occurrences::Condition => {
         if let Some(condition) = shape.condition {
-          let Some(ty) = self.type_path(part.site, condition, Position::Type) else {
+          let Some(ty) = self.type_path(part.site, condition, Position::Condition) else {
             return;
           };
           self.builder.set_condition(part.def, ty);
@@ -1669,6 +1683,11 @@ impl Lowering<'_, '_, '_> {
         }
       }
       Occurrences::Members => self.member_occurrences(part.site, &shape),
+      Occurrences::Selections => {
+        if let Some(braces) = shape.selections {
+          self.selections(part.site, part.def, braces);
+        }
+      }
       Occurrences::Default => {
         if let Some(default) = shape.default
           && let Some(tree) = self.value(part.site, default.value(), true)
@@ -1886,6 +1905,7 @@ impl Lowering<'_, '_, '_> {
         let mut shape = shape_of(None, None, None, None);
         shape.condition = heading.condition;
         shape.variables = heading.variables;
+        shape.selections = heading.selections;
         Some(shape)
       }
       PackageItem::Use(_) | PackageItem::Mod(_) => None,
@@ -2143,7 +2163,11 @@ impl Lowering<'_, '_, '_> {
     default: Option<&DefaultInputValue<S>>,
     directives: Option<&ConstDirectives<S>>,
   ) {
-    let Some(ty) = self.ty(site, ty, Position::Type) else {
+    let position = match self.builder.member_kind(member) {
+      Some(MemberKind::Variable) => Position::Variable,
+      _ => Position::Type,
+    };
+    let Some(ty) = self.ty(site, ty, position) else {
       return;
     };
     self.builder.set_member_type(member, ty);
@@ -2292,6 +2316,7 @@ impl Lowering<'_, '_, '_> {
     let source = site.source.get();
     let mut kept: Vec<(MemberId, Location, &ConstInputValue<S>)> =
       Vec::with_capacity(written.len());
+    let mut unknown: Vec<(&Name<S>, Location)> = Vec::new();
     for argument in written {
       let name = argument.name();
       let at = Location::new(source, *name.as_span());
@@ -2304,11 +2329,18 @@ impl Lowering<'_, '_, '_> {
         .and_then(|sym: Sym| self.arguments.get(&(directive, sym)).copied());
       match declared {
         Some(member) => kept.push((member, at, argument.value())),
-        None => self.unknown_argument(directive, path, spelled.as_bytes(), at),
+        None => unknown.push((name, at)),
       }
     }
     // A stable sort: two of one name keep their written order.
     kept.sort_by_key(|&(member, _, _): &(MemberId, Location, &ConstInputValue<S>)| member);
+    if !unknown.is_empty() {
+      let given: BTreeSet<MemberId> = kept.iter().map(|&(member, ..)| member).collect();
+      for (name, at) in unknown {
+        let spelled = String::from_utf8_lossy(name.source().as_ref());
+        self.unknown_argument(directive, path, spelled.as_bytes(), at, &given);
+      }
+    }
     for (member, at, value) in kept {
       let given = match stated.take_if(|stated: &mut Stated| stated.argument == member) {
         Some(stated) => self.stated_default(site, stated, value).map(Given::Quoted),
@@ -2359,21 +2391,30 @@ impl Lowering<'_, '_, '_> {
 
   /// Reports the argument `written`, written at `at`, of an application of `directive`, named by
   /// `path`, which declares no argument of that name: with the nearest name it does declare in the
-  /// help, when one is within reach and the analysis's budget for near misses lasts.
+  /// help, but one of those the application gives, `given`, when one is within reach and the
+  /// analysis's budget for near misses lasts.
   fn unknown_argument<S: AsRef<[u8]>>(
     &mut self,
     directive: DefId,
     path: &Path<S>,
     written: &[u8],
     at: Location,
+    given: &BTreeSet<MemberId>,
   ) {
     let builder: &ModelBuilder = &*self.builder;
     let first = (directive, Sym::new(0));
     let last = (directive, Sym::new(u32::MAX));
-    let mut candidates = self
-      .arguments
-      .range(first..=last)
-      .map(|(&(_, sym), _): (&(DefId, Sym), &MemberId)| builder.spelling(sym));
+    let mut candidates =
+      self
+        .arguments
+        .range(first..=last)
+        .map(|(&(_, sym), member): (&(DefId, Sym), &MemberId)| {
+          if given.contains(member) {
+            resolve::GIVEN
+          } else {
+            builder.spelling(sym)
+          }
+        });
     let near: Option<String> = self
       .scopes
       .nearest(written, &mut candidates)
@@ -2655,7 +2696,7 @@ impl Lowering<'_, '_, '_> {
         ConstInputValue::Typed(typed) => RawKind::Typed(self.head(site, typed.ty())?),
         ConstInputValue::TypedObject(typed) => {
           let head = self.head(site, typed.ty())?;
-          let first = self.object_fields(typed.fields());
+          let first = self.object_fields(site.source, typed.fields());
           let rest = SimpleSpan::new(typed.ty().span().end(), raw_span.end());
           RawKind::TypedObject(self.values.push_typed_object(head, first, source, rest))
         }
@@ -2666,7 +2707,9 @@ impl Lowering<'_, '_, '_> {
         ConstInputValue::List(_) => RawKind::List,
         ConstInputValue::Set(_) => RawKind::Set,
         ConstInputValue::Map(_) => RawKind::Map,
-        ConstInputValue::Object(object) => RawKind::Object(self.object_fields(object.fields())),
+        ConstInputValue::Object(object) => {
+          RawKind::Object(self.object_fields(site.source, object.fields()))
+        }
       };
       // The head just read is this node's.
       let open = matches!(kind, RawKind::Typed(_) | RawKind::TypedObject(_))
@@ -2772,11 +2815,40 @@ impl Lowering<'_, '_, '_> {
   /// Appends the rows of `fields`, the whole run an object writes, before any object nested in it
   /// is entered: the first. A field's name is interned as a member's is, so a name never interned
   /// is no member's.
-  fn object_fields<S: AsRef<[u8]>>(&mut self, fields: &[ConstObjectField<S>]) -> u32 {
+  ///
+  /// One written again is reported here, where no type is expected yet: an object literal gives a
+  /// field once, whatever takes it.
+  fn object_fields<S: AsRef<[u8]>>(
+    &mut self,
+    source: SourceId,
+    fields: &[ConstObjectField<S>],
+  ) -> u32 {
     let first = dense(self.values.fields.len());
+    let mut given: BTreeMap<&[u8], SimpleSpan> = BTreeMap::new();
     for field in fields {
       let name = field.name();
       let spelled = String::from_utf8_lossy(name.source().as_ref());
+      if fields.len() > 1 {
+        match given.entry(name.source().as_ref()) {
+          btree_map::Entry::Vacant(empty) => {
+            empty.insert(*name.as_span());
+          }
+          btree_map::Entry::Occupied(first) => self.reporter.report(
+            Diagnostic::builder(
+              validation::INPUT_OBJECT_FIELD_UNIQUENESS,
+              Location::new(source.get(), *name.as_span()),
+            )
+            .message(format!("`{}` is given twice", Excerpt(spelled.as_bytes())))
+            .primary_label("given again")
+            .label(
+              Location::new(source.get(), *first.get()),
+              "given here first",
+            )
+            .help("give it once")
+            .build(),
+          ),
+        }
+      }
       let found = self.builder.find(spelled.as_bytes());
       self.values.fields.push(RawField {
         name: found,
@@ -3069,7 +3141,7 @@ impl Lowering<'_, '_, '_> {
           if list.is_none() {
             self.past_wrappers(site, ty);
           }
-          let Some(id) = self.occurrence(site, ty, Position::Type) else {
+          let Some(id) = self.occurrence(site, ty, position.nested()) else {
             continue;
           };
           match list {
@@ -3286,7 +3358,7 @@ impl Lowering<'_, '_, '_> {
         if self.builder.names_refused() {
           break;
         }
-        let Some(argument) = self.ty(site, argument, Position::Type) else {
+        let Some(argument) = self.ty(site, argument, position.nested()) else {
           break;
         };
         self.type_args.push(argument);
@@ -3927,6 +3999,7 @@ fn shape_of<'d, S>(
     input_values: &[],
     enum_values: &[],
     variables: &[],
+    selections: None,
     default: None,
   }
 }

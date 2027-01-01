@@ -9,8 +9,8 @@ use crate::graphqlx::{
   diagnostic::Reporter,
   id::{ApplicationId, DefId, MemberId, ModuleId, PackageId, TypeExprId, ValueId, dense},
   model::{
-    Application, Contribution, Def, Expr, Member, Model, Root, RootOperation, Schema, TypeExpr,
-    TypeExprKind, ValueKind,
+    Application, Contribution, Def, Expr, Member, Model, Root, RootOperation, Schema,
+    SelectionKind, TypeExpr, TypeExprKind, ValueKind,
   },
   source::SourceMap,
 };
@@ -255,6 +255,19 @@ impl<'a> Walk<'a> {
           self.walk_member(visitor, member);
         }
       }
+    }
+    if let Some(own) = def.contributions().next()
+      && self.writes(&own, home)
+    {
+      self.cx.contribution = Some(own);
+      for selection in def.selected() {
+        self.cx.selection = Some(selection);
+        visitor.selection(&mut self.cx, selection);
+        if let SelectionKind::Inline(Some(condition)) = model.selection(selection).kind() {
+          self.walk_types(visitor, condition, Site::TypeCondition);
+        }
+      }
+      self.cx.selection = None;
     }
     if let Some(default) = def.default()
       && let Some(own) = def.contributions().next()

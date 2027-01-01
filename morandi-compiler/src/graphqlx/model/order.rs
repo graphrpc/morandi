@@ -17,7 +17,8 @@
 //!       alias's aliased type, or the type a fragment is on;
 //!    3. its applications, every contribution's in order;
 //!    4. its direct members, in id order;
-//!    5. its own default;
+//!    5. what it selects, in written order: an inline fragment's type condition;
+//!    6. its own default;
 //! 2. each member: its type; its default; its applications; then, for a field, each argument the
 //!    same way;
 //! 3. each application: itself; its type arguments; then each argument's value, its arguments in
@@ -38,7 +39,7 @@ use std::{vec, vec::Vec};
 use tokora::{SimpleSpan, diagnostic::Location};
 
 use crate::graphqlx::{
-  id::{ApplicationId, DefId, MemberId, SourceId, Sym, TypeExprId, ValueId, dense},
+  id::{ApplicationId, DefId, IdRange, MemberId, SourceId, Sym, TypeExprId, ValueId, dense},
   set::ROOT,
 };
 
@@ -47,6 +48,7 @@ use super::{
   member::MemberKind,
   module::ModuleKind,
   schema::Root,
+  selection::SelectionKind,
   table::{
     ApplicationRow, ContributionRow, DefRow, ExecutableRow, KIND_LIST, KIND_NAMED, KIND_UNRESOLVED,
     MemberRow, ModuleRow, NO_EXPR, PackageRow, Run, UNSET_MODULE, UNSET_TY, VALUE_LIST, VALUE_MAP,
@@ -240,9 +242,11 @@ fn defs(model: &Model) {
 }
 
 /// What operations and fragments have beside their rows: by definition, and one for each of them
-/// that lowering reached.
+/// that lowering reached. What they select is one run for each, in the same order, in which a
+/// selection's braces end within those that it stands in.
 fn executables(model: &Model) {
   let mut previous: Option<DefId> = None;
+  let mut selected = 0;
   for (index, row) in model.executables.iter().enumerate() {
     assert!(
       previous.is_none_or(|before: DefId| before < row.def),
@@ -263,7 +267,35 @@ fn executables(model: &Model) {
       "only a fragment is on a type"
     );
     previous = Some(row.def);
+    if row.selections.is_empty() {
+      continue;
+    }
+    assert_eq!(
+      row.selections.start(),
+      selected,
+      "what operation or fragment {index} selects follows what the one before it does"
+    );
+    selected = row.selections.end();
+    let mut open = vec![selected];
+    for id in row.selections {
+      let id = id.get();
+      while open.last().is_some_and(|&end: &u32| end <= id) {
+        open.pop();
+      }
+      let selection = &model.selections[id as usize];
+      assert_eq!(selection.owner, row.def, "selection {id} is of its owner");
+      assert!(
+        id < selection.after && open.last().is_some_and(|&end: &u32| selection.after <= end),
+        "the braces of selection {id} end behind it, and within those that it stands in"
+      );
+      open.push(selection.after);
+    }
   }
+  assert_eq!(
+    selected as usize,
+    model.selections.len(),
+    "every selection is of an operation or a fragment"
+  );
 }
 
 /// Contributions: a definition's own first, then only extensions, and only an extension of a
@@ -544,10 +576,9 @@ fn walk(model: &Model) {
       );
       cursor.type_expr(model, aliased);
     }
-    if let Some(row) =
-      executables.next_if(|row: &&ExecutableRow| row.def == DefId::new(dense(index)))
-      && let Some(condition) = row.condition
-    {
+    let executable =
+      executables.next_if(|row: &&ExecutableRow| row.def == DefId::new(dense(index)));
+    if let Some(condition) = executable.and_then(|row: &ExecutableRow| row.condition) {
       cursor.type_expr(model, condition);
     }
     if let Some(ty) = def.constant_ty {
@@ -574,6 +605,12 @@ fn walk(model: &Model) {
       let field = &model.members[member.get() as usize];
       for argument in field.arguments {
         cursor.member(model, argument);
+      }
+    }
+    for selection in executable.map_or(IdRange::new(0, 0), |row: &ExecutableRow| row.selections) {
+      let selection = &model.selections[selection.get() as usize];
+      if let SelectionKind::Inline(Some(condition)) = selection.kind {
+        cursor.type_expr(model, condition);
       }
     }
     if let Some(default) = def.default {

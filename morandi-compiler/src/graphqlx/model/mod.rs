@@ -16,6 +16,7 @@ pub mod plan;
 mod planned;
 mod satisfy;
 mod schema;
+mod selection;
 mod table;
 mod ty;
 mod value;
@@ -28,7 +29,8 @@ use derive_more::IsVariant;
 pub use application::{Application, ApplicationArgument, Resolution};
 pub use build::ModelBuilder;
 pub(crate) use build::{
-  Applied, Bytes, Occurrence, Segments, Shape, Stored, Text, Written, WrittenParam,
+  Applied, Bytes, Executable, Occurrence, Segments, Selected, Shape, Stored, Text, Written,
+  WrittenParam,
 };
 pub(crate) use def::Rank;
 pub use def::{
@@ -41,6 +43,7 @@ pub use name::{CanonicalName, Description, Namespace};
 pub use planned::Plan;
 pub(crate) use satisfy::{Keys, Steps};
 pub use schema::{Builtins, Root, RootOperation, Schema};
+pub use selection::{SelectedField, Selection, SelectionArgument, SelectionKind, Selections};
 pub(crate) use table::Run;
 pub use ty::{
   AliasTypeExpr, NamedTy, NamedTypeExpr, Path, PathRoot, Ty, TyKind, TypeExpr, TypeExprKind,
@@ -62,8 +65,8 @@ use super::{
 };
 use table::{
   AliasRow, ApplicationRow, BuiltinsRow, ContributionRow, DefRow, ExecutableRow, ExternRow,
-  FloatRow, IntRow, LiteralRow, MemberRow, ModuleRow, PackageRow, SchemaRow, TyRow, TypeExprRow,
-  TypeParamRow, ValueRow,
+  FloatRow, IntRow, LiteralRow, MemberRow, ModuleRow, PackageRow, SchemaRow, SelectionArgumentRow,
+  SelectionRow, TyRow, TypeExprRow, TypeParamRow, ValueRow,
 };
 
 /// What the analyzed packages declare, resolved: the descriptor every consumer reads.
@@ -100,6 +103,10 @@ pub struct Model {
   defs: Vec<DefRow>,
   /// What each operation and each fragment has beside its row, by definition.
   executables: Vec<ExecutableRow>,
+  /// What each of them writes in its braces.
+  selections: Vec<SelectionRow>,
+  /// Every selected field's arguments.
+  selection_arguments: Vec<SelectionArgumentRow>,
   /// Every definition's contributions, then the schema's.
   contributions: Vec<ContributionRow>,
   /// The names each extension's own type parameter list writes, each with where it is written,
@@ -172,6 +179,9 @@ pub struct Model {
   /// What each union is, found once every occurrence had its type: nothing, for a model finished
   /// before that and for one built by hand.
   unions: UnionFacts,
+  /// Where the errors stand that [`mark`](Self::mark) has been told of, sorted: for the analysis
+  /// alone, whose end forgets them.
+  refused: Vec<build::Mark>,
 }
 
 /// Which kind of package a package is.
@@ -197,6 +207,8 @@ impl Model {
       module_children: Vec::new(),
       defs: Vec::new(),
       executables: Vec::new(),
+      selections: Vec::new(),
+      selection_arguments: Vec::new(),
       contributions: Vec::new(),
       written_params: Vec::new(),
       type_params: Vec::new(),
@@ -239,6 +251,7 @@ impl Model {
       text: String::new(),
       has_aliases: false,
       unions: UnionFacts::default(),
+      refused: Vec::new(),
     }
   }
 

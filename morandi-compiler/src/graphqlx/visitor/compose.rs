@@ -8,7 +8,7 @@
 use std::boxed::Box;
 
 use crate::graphqlx::id::{
-  ApplicationId, DefId, MemberId, ModuleId, PackageId, TypeExprId, ValueId,
+  ApplicationId, DefId, MemberId, ModuleId, PackageId, SelectionId, TypeExprId, ValueId,
 };
 
 use super::{Cx, Visitor};
@@ -69,6 +69,12 @@ impl<V: Visitor> Visitor for Option<V> {
   fn exit_member(&mut self, cx: &mut Cx<'_>, member: MemberId) {
     if let Some(visitor) = self {
       V::exit_member(visitor, cx, member);
+    }
+  }
+
+  fn selection(&mut self, cx: &mut Cx<'_>, selection: SelectionId) {
+    if let Some(visitor) = self {
+      V::selection(visitor, cx, selection);
     }
   }
 
@@ -141,6 +147,10 @@ impl<V: Visitor + ?Sized> Visitor for &mut V {
     V::exit_member(self, cx, member);
   }
 
+  fn selection(&mut self, cx: &mut Cx<'_>, selection: SelectionId) {
+    V::selection(self, cx, selection);
+  }
+
   fn type_expr(&mut self, cx: &mut Cx<'_>, ty: TypeExprId) {
     V::type_expr(self, cx, ty);
   }
@@ -199,6 +209,10 @@ impl<V: Visitor + ?Sized> Visitor for Box<V> {
 
   fn exit_member(&mut self, cx: &mut Cx<'_>, member: MemberId) {
     V::exit_member(self, cx, member);
+  }
+
+  fn selection(&mut self, cx: &mut Cx<'_>, selection: SelectionId) {
+    V::selection(self, cx, selection);
   }
 
   fn type_expr(&mut self, cx: &mut Cx<'_>, ty: TypeExprId) {
@@ -262,6 +276,10 @@ macro_rules! tuple {
 
       fn exit_member(&mut self, cx: &mut Cx<'_>, member: MemberId) {
         $( $name::exit_member(&mut self.$index, cx, member); )+
+      }
+
+      fn selection(&mut self, cx: &mut Cx<'_>, selection: SelectionId) {
+        $( $name::selection(&mut self.$index, cx, selection); )+
       }
 
       fn type_expr(&mut self, cx: &mut Cx<'_>, ty: TypeExprId) {

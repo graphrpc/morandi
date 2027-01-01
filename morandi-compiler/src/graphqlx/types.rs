@@ -37,15 +37,19 @@
 //! They also carry the analysis's limits and options for the phases after lowering, which read
 //! them through `Types::limits` and `Types::options` and keep no copy of their own.
 
+use core::fmt::Write as _;
 use std::{
   collections::{BTreeMap, BTreeSet},
+  string::String,
+  vec,
   vec::Vec,
 };
 
 use tokora::{SimpleSpan, diagnostic::Location};
 
 use crate::graphqlx::{
-  id::{DefId, TyId},
+  diagnostic::Excerpt,
+  id::{DefId, TyId, dense},
   limits::Limits,
   model::{ModelBuilder, Shape, TypeParamRef},
   options::Options,
@@ -105,6 +109,7 @@ pub(crate) struct TyCursor {
 }
 
 /// A budget of steps: the most it may spend, and what it has spent.
+#[derive(Clone, Copy)]
 pub(crate) struct Counter {
   max: u32,
   spent: u32,
@@ -203,6 +208,8 @@ pub(crate) enum Spent {
   ExpressionSteps,
   /// `Limits::max_implementation_steps`, the implementation check's.
   Implementation,
+  /// `Limits::max_selection_steps`, the steps spent on what documents select.
+  Selections,
   /// A limit on the types a phase builds or derives.
   Built(Limit),
 }
@@ -255,6 +262,108 @@ pub(crate) struct Types {
   /// What coercion spent of its budgets.
   #[cfg(feature = "test-support")]
   pub(crate) spent: super::test_support::Spent,
+}
+
+/// `ty` as a message names it, with its type arguments, such as `NonZero<u16>`, `BTreeSet<u8>` and
+/// `HashMap<u8, i32>`, and with its own `!` where `whole` asks for it. It is written iteratively
+/// and under a fixed bound of nodes and of bytes, so that the text is short whatever the type's
+/// nesting, its arity and its names.
+pub(crate) fn shown(builder: &ModelBuilder, ty: TyId, whole: bool) -> String {
+  shown_by(builder, ty, whole, |def: DefId| {
+    std::format!("{}", Excerpt(builder.def_name(def)))
+  })
+}
+
+/// [`shown`], with each definition by what `name` calls it.
+pub(crate) fn shown_by(
+  builder: &ModelBuilder,
+  ty: TyId,
+  whole: bool,
+  mut name: impl FnMut(DefId) -> String,
+) -> String {
+  const MAX_NODES: usize = 16;
+  const MAX_ARGS: usize = 8;
+  // Past these no name more is begun.
+  const MAX_BYTES: usize = 256;
+
+  #[derive(Clone, Copy)]
+  enum Part {
+    Ty { ty: TyId, show_non_null: bool },
+    Text(&'static str),
+  }
+
+  let mut out = String::new();
+  let mut stack: Vec<Part> = vec![Part::Ty {
+    ty,
+    show_non_null: whole,
+  }];
+  let mut budget: usize = MAX_NODES;
+  while let Some(part) = stack.pop() {
+    match part {
+      Part::Text(text) => out.push_str(text),
+      Part::Ty { ty, show_non_null } => {
+        let non_null = show_non_null && builder.ty_non_null(ty);
+        if budget == 0 || out.len() > MAX_BYTES {
+          out.push('…');
+          if non_null {
+            out.push('!');
+          }
+          continue;
+        }
+        budget -= 1;
+        match builder.ty_shape(ty) {
+          Some(Shape::Named(def)) => {
+            out.push_str(&name(def));
+            if non_null {
+              stack.push(Part::Text("!"));
+            }
+            let args = builder.ty_args(ty);
+            if !args.is_empty() {
+              let forced_first = builder.def_collection(def).is_some();
+              let shown = args.len().min(MAX_ARGS);
+              stack.push(Part::Text(">"));
+              if args.len() > shown {
+                stack.push(Part::Text(", …"));
+              }
+              for index in (0..shown).rev() {
+                stack.push(Part::Ty {
+                  ty: args[index],
+                  show_non_null: !(forced_first && index == 0),
+                });
+                if index > 0 {
+                  stack.push(Part::Text(", "));
+                }
+              }
+              stack.push(Part::Text("<"));
+            }
+          }
+          Some(Shape::List(element)) => {
+            out.push('[');
+            if non_null {
+              stack.push(Part::Text("!"));
+            }
+            stack.push(Part::Text("]"));
+            stack.push(Part::Ty {
+              ty: element,
+              show_non_null: true,
+            });
+          }
+          Some(Shape::Param(param)) => {
+            if let Some(written) = builder.type_param(param.def(), param.index()) {
+              let _ = core::write!(out, "{}", Excerpt(builder.spelling(written.name)));
+            } else {
+              out.push('_');
+            }
+            if non_null {
+              out.push('!');
+            }
+          }
+          Some(Shape::Unresolved) | None => out.push('_'),
+        }
+      }
+    }
+  }
+  out
 }
 
 /// Where a report is written: its source, and where its span starts and ends.
@@ -415,7 +524,8 @@ impl Derived {
   /// instantiation of `def`, in place of them, each as it is: interned, a node's arguments or
   /// element before it, each distinct node of `open` once, completed as an occurrence's type is.
   /// `steps` pays one step for the root, and one for each argument or element of a node rebuilt,
-  /// as it is looked at; `library` says that the type is the built-in library's.
+  /// as it is looked at, and of an argument whose non-null form is made; `library` says that the type
+  /// is the built-in library's.
   ///
   /// `Err` when `steps`, or a limit on what it derives, stopped it; `Ok(None)` for a type parameter
   /// of another definition, and for a node that cannot be rebuilt.
@@ -480,7 +590,7 @@ impl Derived {
         continue;
       }
       self.frames.pop();
-      let Some(made) = self.rebuilt_node(builder, library, node, args, def)? else {
+      let Some(made) = self.rebuilt_node(builder, steps, library, node, args, def)? else {
         return Ok(None);
       };
       if self.frames.is_empty() {
@@ -496,6 +606,7 @@ impl Derived {
   fn rebuilt_node(
     &mut self,
     builder: &mut ModelBuilder,
+    steps: &mut Counter,
     library: bool,
     node: TyId,
     args: RebuildArgs<'_>,
@@ -520,11 +631,16 @@ impl Derived {
         let Some(argument) = argument else {
           return Ok(None);
         };
-        Ok(Some(if non_null {
-          self.non_null_of(builder, argument)
-        } else {
-          argument
-        }))
+        if !non_null || builder.ty_non_null(argument) {
+          return Ok(Some(argument));
+        }
+        // It is made of all the arguments of its other form, once.
+        if !self.non_null.contains_key(&argument)
+          && !steps.charge(dense(builder.ty_args(argument).len()))
+        {
+          return Err(Stop::Steps);
+        }
+        Ok(Some(self.non_null_of(builder, argument)))
       }
       Some(Shape::List(element)) => {
         let element = if builder.ty_closed(element) {
