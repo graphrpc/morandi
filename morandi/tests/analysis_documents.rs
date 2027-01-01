@@ -42,6 +42,8 @@ const PAGE: i32 = 20\n\
 directive @on_variable(of: string) on VARIABLE_DEFINITION\n\
 directive @on_field on FIELD\n\
 directive @tagged(type: TypeRef!) on OBJECT\n\
+directive @uses(of: Anything) on FIELD | INLINE_FRAGMENT\n\
+scalar Anything\n\
 type Query { products(first: i32! = PAGE, by: Find): Page<Product>! }\n\
 type Page<T> { next: string  items: [T!]! }\n\
 type Product { id: id!  stock: HashMap<string, Stock!>! }\n\
@@ -68,6 +70,24 @@ fn shop(document: &str) -> Analysis {
     Layout::Flat,
     &[("shop.graphqlx", SHOP), ("z.graphqlx", document)],
   )
+}
+
+/// `document`, whose query uses each variable that it declares, where no type is asked of it: what
+/// is asked here is of their definitions.
+fn using(document: &str) -> String {
+  let (name, (head, rest)) = ["__typename", "a"]
+    .into_iter()
+    .find_map(|name| Some((name, document.split_once(&format!(" {{ {name} }}"))?)))
+    .expect("a query that chooses one field");
+  let mut names: Vec<&str> = head
+    .split('$')
+    .skip(1)
+    .filter_map(|after| after.split(':').next())
+    .collect();
+  names.sort_unstable();
+  names.dedup();
+  let list = names.join(", $");
+  format!("{head} {{ {name} @uses(of: [${list}]) }}{rest}")
 }
 
 /// Each diagnostic's code, with what it points at in `document`, which each of them stands in.
@@ -113,7 +133,9 @@ fn an_operation_and_a_fragment_are_definitions_of_their_module() {
   let document = "\
     use ~::{Page, Product}\n\
     \"Searches.\"\n\
-    query Search(\"How many.\" $first: i32! = 5, $by: ~::Find) { __typename }\n\
+    query Search(\"How many.\" $first: i32! = 5, $by: ~::Find) {\n\
+      products(first: $first, by: $by) { next }\n\
+    }\n\
     mutation Rate { __typename }\n\
     subscription Rated { __typename }\n\
     \"What a list shows.\"\n\
@@ -372,7 +394,7 @@ fn a_fragment_is_refused_where_a_type_is_wanted() {
     ("type A { f(a: [Card!]): Int }", "Card"),
     ("type A { f: Page<Card> }", "Card"),
     ("fragment F on Card { __typename }", "Card"),
-    ("query Q($a: Card) { __typename }", "Card"),
+    ("query Q($a: Card) { __typename @uses(of: [$a]) }", "Card"),
     ("union U = Product | Card", "Card"),
     ("extend type Card { a: Int }", "Card"),
     ("type A implements Card { a: Int }", "Card"),
@@ -740,8 +762,9 @@ fn a_variable_is_judged_as_an_argument_is() {
     ),
   ];
   for &(document, expected) in rows {
-    let analysis = shop(document);
-    let found: Vec<(&str, &str)> = reported(&analysis, document)
+    let document = using(document);
+    let analysis = shop(&document);
+    let found: Vec<(&str, &str)> = reported(&analysis, &document)
       .into_iter()
       .map(|(code, at)| (code, at.trim_start_matches('@')))
       .collect();
@@ -786,10 +809,23 @@ fn a_consumers_report_has_the_code_of_its_place() {
   );
 }
 
-/// None of the language's own directives may stand on a variable, and each that does is told once, by
-/// its location: what else is said of it where it may stand is not said there.
+/// None of the language's own directives may stand in a document, but for `@skip` and `@include` on
+/// what is selected, and each that does is told once, by its location: what else is said of it
+/// where it may stand is not said there.
 #[test]
-fn a_directive_of_the_languages_own_is_told_once_on_a_variable() {
+fn a_directive_of_the_languages_own_is_told_once_in_a_document() {
+  let selected = [
+    ("query Q { __typename ", " }"),
+    ("query Q { ... ", " { __typename } }"),
+    ("fragment F on Query { __typename } query Q { ...F ", " }"),
+  ];
+  let places = [
+    ("query Q($a: i32! ", ") { __typename @uses(of: [$a]) }"),
+    ("query Q ", " { __typename }"),
+    ("fragment F on Product ", " { __typename }"),
+  ]
+  .into_iter()
+  .chain(selected);
   for directive in [
     "@marker",
     "@set",
@@ -803,13 +839,20 @@ fn a_directive_of_the_languages_own_is_told_once_on_a_variable() {
     "@specifiedBy(url: \"a\")",
     "@oneOf",
   ] {
-    let document = format!("query Q($a: i32! {directive}) {{ __typename }}");
-    let analysis = shop(&document);
-    for (code, _) in reported(&analysis, &document) {
-      assert_eq!(code, LOCATION, "{directive}: {:#?}", analysis.diagnostics());
+    for (before, after) in places.clone() {
+      let document = format!("{before}{directive}{after}");
+      let analysis = shop(&document);
+      for (code, _) in reported(&analysis, &document) {
+        assert_eq!(code, LOCATION, "{document}: {:#?}", analysis.diagnostics());
+      }
+      let stands = directive.contains("if:") && selected.contains(&(before, after));
+      let count = if stands {
+        0
+      } else {
+        directive.matches('@').count()
+      };
+      assert_eq!(analysis.diagnostics().iter().count(), count, "{document}");
     }
-    let count = directive.matches('@').count();
-    assert_eq!(analysis.diagnostics().iter().count(), count, "{directive}");
   }
 }
 
@@ -834,7 +877,7 @@ fn a_variables_reports_name_it() {
       "applied to the variable `$a` of `Q` again",
     ),
   ] {
-    let analysis = shop(document);
+    let analysis = shop(&using(document));
     let report = analysis.diagnostics().iter().next().expect("one report");
     assert!(report.to_string().contains(says), "{document}: {report}");
   }
@@ -851,6 +894,17 @@ fn a_document_writes_the_primitives_it_names() {
     (
       "query Q { products { ... on Page<i64> { next } } }",
       "^::core::i64",
+    ),
+    // As the suffix of a number alone, in what an argument and a directive are given.
+    ("query Q { products(first: 5u16) { next } }", "^::core::u16"),
+    (
+      "query Q { products { ... @uses(of: { a: [5u128] }) { next } } }",
+      "^::core::u128",
+    ),
+    ("query Q @uses(of: [5u64]) { __typename }", "^::core::u64"),
+    (
+      "fragment F on Query @uses(of: [5u8]) { __typename }",
+      "^::core::u8",
     ),
   ] {
     let analysis = shop(document);
@@ -958,9 +1012,9 @@ fn a_visitor_reaches_variables_and_conditions() {
     }
   }
 
-  let analysis = shop(
+  let analysis = shop(&using(
     "query Q($a: i32, $b: [string]) { __typename } fragment F on Page<Product> { __typename }",
-  );
+  ));
   let mut reached = Reached::default();
   let reports = visit(&analysis, Packages::Supplied, &mut reached);
   assert!(reports.is_empty());
@@ -971,21 +1025,23 @@ fn a_visitor_reaches_variables_and_conditions() {
 /// A package's tier holds what its documents write, and a definition has the tier of what it writes.
 #[test]
 fn a_documents_types_count_for_the_tier() {
-  let text = "type Query { a: i32 } type T { a: i32 }";
+  let text = "type Query { a: i32 } type T { a: i32 } \
+              directive @uses(of: Anything) on FIELD scalar Anything";
   for (document, expected) in [
     ("query Q($a: i32) { a } fragment F on T { a }", &[][..]),
     ("query Q($a: [i32!]) { a }", &[(TIER, "[i32!]")]),
     // `@heap` has no meaning on a variable: it is refused there, and asks nothing of the tier.
     ("query Q($a: i32 @heap) { a }", &[(LOCATION, "heap")]),
   ] {
+    let listed = document.contains('[');
+    let document = using(document);
     let root: Package<&str> = Package::new("app", Layout::Flat, Tier::Core).with_files([
       SourceFile::new("a.graphqlx", text),
-      SourceFile::new("z.graphqlx", document),
+      SourceFile::new("z.graphqlx", document.as_str()),
     ]);
     let analysis = analyze(&root, &[], &Limits::new(), &Options::new());
-    assert_eq!(reported(&analysis, document), expected, "{document}");
+    assert_eq!(reported(&analysis, &document), expected, "{document}");
     let query = named(analysis.model(), Namespace::Operation, "query ^::app::Q");
-    let listed = document.contains('[');
     assert_eq!(query.tier() == Tier::Core, !listed, "{document}");
   }
   let analysis = shop(
@@ -1008,8 +1064,8 @@ fn a_documents_types_count_for_the_tier() {
 #[test]
 fn a_document_is_no_part_of_the_lowered_schema() {
   use morandi::analysis::graphqlx::Lowering;
-  let document = "query Q($a: i32) { __typename } fragment F on Stock { __typename }";
-  let (with, without) = (shop(document), shop(""));
+  let document = using("query Q($a: i32) { __typename } fragment F on Stock { __typename }");
+  let (with, without) = (shop(&document), shop(""));
   assert!(with.is_ok(), "{:#?}", with.diagnostics());
   let sdl = |analysis: &Analysis| {
     let lowered = Lowering::new().lower(analysis).expect("it is GraphQL");

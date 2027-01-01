@@ -77,7 +77,7 @@ rule_set! {
 #[test]
 fn the_set_morandi_ships_lists_each_rule_with_its_codes() {
   let table: &[(&str, &[Code])] = Rules::TABLE;
-  assert_eq!(table.len(), 35);
+  assert_eq!(table.len(), 36);
   assert_eq!(table[0].0, "DuplicateSchemaDefinition");
   assert_eq!(
     table[0].1,
@@ -292,6 +292,11 @@ fn the_set_morandi_ships_lists_each_rule_with_its_codes() {
   assert_eq!(
     table[34].1,
     &[Code::new("morandi::graphqlx::operation-outside-root")]
+  );
+  assert_eq!(table[35].0, "UnusedVariable");
+  assert_eq!(
+    table[35].1,
+    &[Code::new("morandi::validation::all-variables-used")]
   );
 }
 

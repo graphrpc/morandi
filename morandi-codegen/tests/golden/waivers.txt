@@ -149,4 +149,6 @@ morandi::validation::directives-are-in-valid-locations denied
 morandi::validation::directives-are-unique-per-location denied
 morandi::validation::variable-uniqueness denied
 morandi::validation::variables-are-input-types denied
+morandi::validation::all-variables-used denied
+morandi::validation::all-variable-usages-are-allowed denied
 morandi::validation::no-schema-introspection denied

@@ -1726,7 +1726,7 @@ fn the_schemas_mistake_is_said_once() {
 fn a_name_that_is_no_type_has_the_code_of_its_place() {
   let (on, of) = (CONDITION, validation::VARIABLES_ARE_INPUT_TYPES.as_str());
   let text = "type Page<T> { x: T } type Query { x: Nope } query Q($a: Gone $b: [Page<Lost>!]) \
-              { ... on Missing { x } ... on Page<Away> { x } } fragment F on None { x }";
+              { x @include(if: $a) @skip(if: $b) ... on Missing { x } ... on Page<Away> { x } } fragment F on None { x }";
   assert_eq!(
     told(&alone(text, &Limits::new()), &[text]),
     [

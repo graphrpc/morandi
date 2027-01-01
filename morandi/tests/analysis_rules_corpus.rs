@@ -910,7 +910,9 @@ fn holds(extent: Location, at: Location) -> bool {
 
 /// Tolerance, for `analysis`, named `what` when it fails: no diagnostic whose code a rule lists
 /// has its primary location within an extent, a contribution's or a member's, that also holds the
-/// primary location of an error a phase reported. Such a diagnostic would repeat the phase's.
+/// primary location of an error a phase reported. Such a diagnostic would repeat the phase's. An
+/// operation, a fragment and a variable are no such extents: they hold many things that have nothing
+/// to do with each other.
 fn tolerant(analysis: &Analysis, what: &str) {
   let rules = rule_codes();
   let diagnostics = analysis.diagnostics();
@@ -934,6 +936,12 @@ fn tolerant(analysis: &Analysis, what: &str) {
   let test_support::Counts { members, .. } = test_support::counts(model);
   let mut extents: Vec<Location> = Vec::new();
   for def in model.defs() {
+    if matches!(
+      model.def(def).kind(),
+      DefKind::Operation | DefKind::Fragment
+    ) {
+      continue;
+    }
     for part in model.def(def).contributions() {
       extents.push(part.extent());
     }
@@ -942,7 +950,10 @@ fn tolerant(analysis: &Analysis, what: &str) {
     extents.push(part.extent());
   }
   for index in 0..members {
-    extents.push(model.member(MemberId::new(index)).extent());
+    let member = model.member(MemberId::new(index));
+    if !member.kind().is_variable() {
+      extents.push(member.extent());
+    }
   }
   for rule in reported {
     for extent in &extents {

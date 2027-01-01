@@ -64,6 +64,23 @@ fn what_was_passed_over_is_said_where_nothing_else_is() {
   assert_eq!(said(&analysis, false, |_: &mut HeldBack| {}), []);
 }
 
+/// A value that nothing was made of is refused as a value, where nothing else is said.
+#[test]
+fn a_value_that_was_passed_over_is_said_as_a_value() {
+  let analysis = alone("type Query { x: i32 }");
+  let mut held_back = HeldBack::default();
+  held_back.pass_over_value(at(1));
+  held_back.pass_over(at(0));
+  let mut reporter = Reporter::new(8);
+  held_back.tell(analysis.model(), &mut reporter);
+  let (diagnostics, _) = reporter.finish();
+  let said: Vec<_> = diagnostics
+    .iter()
+    .map(|said| (said.code(), said.primary()))
+    .collect();
+  assert_eq!(said, [(validation::VALUES_OF_CORRECT_TYPE, at(1))]);
+}
+
 /// A condition is refused unless an error stands in what it writes, or in a definition that it
 /// names, by way of whatever aliases: what stands elsewhere does not count, and neither does what
 /// was passed over in silence.
