@@ -3,11 +3,12 @@
 //! GraphQL refuses a directive that is not `repeatable` applied twice to one location. A location
 //! is everything applied to one thing: a definition's applications, its own contribution's and
 //! every extension's, which are one location; a member's, a field's argument being a member of
-//! its own; and the schema's, its definition's and every extension's. Each application of a
-//! directive that is not repeatable whose directive an earlier application of its location applies
-//! is reported at its path, with a label at the first application of that directive there, under
-//! the code the same rule has in GraphQL: the schema builder's `duplicate-directive-use`, with its
-//! labels and its help.
+//! its own; the schema's, its definition's and every extension's; and a selection's, a field that a
+//! document selects, a spread or an inline fragment. Each application of a directive that is not
+//! repeatable whose directive an earlier application of its location applies is reported at its
+//! path, with a label at the first application of that directive there, under the code the same
+//! rule has in GraphQL: the schema builder's `duplicate-directive-use`, with its labels and its
+//! help.
 //!
 //! The directive is the definition the application resolved to, whatever its type arguments: a
 //! generic directive applied twice with other type arguments is one directive applied twice. An
@@ -24,20 +25,22 @@ use crate::kernel::duplicates::Duplicates;
 
 use crate::graphqlx::{
   ApplicationId, Contribution, Cx, DefId, DefKind, Diagnostic, MemberId, MemberKind, Model,
-  PackageId, PackageKind, Resolution, Visitor, code::schema, diagnostic::Excerpt,
+  PackageId, PackageKind, Resolution, SelectionId, SelectionKind, Visitor, code::schema,
+  diagnostic::Excerpt,
 };
 
-use super::silent;
+use super::silent_on_application;
 
 /// Reports each application of a directive that is not repeatable which an earlier application of
 /// its location applies.
 ///
 /// It reads a definition's contributions and their applications in the `enter_def` hook, a
-/// member's applications in the `enter_member` hook, and the schema's contributions and their
-/// applications in the `schema` hook: each is one location. It says nothing about an application
-/// whose contribution has its `has_errors()` set, the later application's, where it would point: a
-/// phase already refused something in it, and a second diagnostic within it would repeat the
-/// phase's. A first application inside such a contribution still labels a later one outside it.
+/// member's applications in the `enter_member` hook, a selection's in the `selection` hook, and the
+/// schema's contributions and their applications in the `schema` hook: each is one location. In a
+/// schema it says nothing about an application whose contribution has its `has_errors()` set, the
+/// later application's, where it would point: a phase already refused something in it, and a second
+/// diagnostic within it would repeat the phase's. A first application inside such a contribution
+/// still labels a later one outside it.
 ///
 /// It costs, for each location, one look at each of its applications, and with two or more one
 /// scan of the directives they apply: a scan compares each with the ones before it while the
@@ -68,6 +71,8 @@ enum Holder {
   Def(DefId),
   /// A member.
   Member(MemberId),
+  /// A selection.
+  Selection(SelectionId),
   /// The schema.
   Schema,
 }
@@ -91,7 +96,7 @@ impl DuplicateDirectiveUse {
       self.applied.push(Applied {
         id: *id,
         directive,
-        refused: silent(model, def, part, application.path_location()),
+        refused: silent_on_application(model, def, part),
       });
     }
   }
@@ -119,6 +124,19 @@ impl Visitor for DuplicateDirectiveUse {
       self.push(model, model.member(member).applications(), cx.def(), &part);
     }
     judge(cx, &self.applied, Holder::Member(member));
+  }
+
+  fn selection(&mut self, cx: &mut Cx<'_>, selection: SelectionId) {
+    let model = cx.model();
+    let applications = model.selection(selection).applications();
+    if applications.len() < 2 {
+      return;
+    }
+    self.applied.clear();
+    if let Some(part) = cx.contribution() {
+      self.push(model, applications, cx.def(), &part);
+    }
+    judge(cx, &self.applied, Holder::Selection(selection));
   }
 
   fn schema(&mut self, cx: &mut Cx<'_>) {
@@ -194,6 +212,16 @@ fn judge(cx: &mut Cx<'_>, applied: &[Applied], holder: Holder) {
 fn described(model: &Model, holder: Holder) -> String {
   match holder {
     Holder::Schema => String::from("the schema"),
+    Holder::Selection(selection) => match model.selection(selection).kind() {
+      SelectionKind::Field(field) => {
+        format!(
+          "the field `{}`",
+          Excerpt(model.name(field.key()).as_bytes())
+        )
+      }
+      SelectionKind::Spread(_) => String::from("this spread"),
+      SelectionKind::Inline(_) => String::from("this inline fragment"),
+    },
     Holder::Def(def) => {
       let definition = model.def(def);
       let name = Excerpt(definition.name().as_bytes());

@@ -310,8 +310,10 @@ impl Analysis {
 ///   order, one whose selections are more than [`Limits::max_selections`] has left being
 ///   `resource-limit` once, at its name, with none of them. A spread's path is resolved to its
 ///   fragment, one that names none being `fragment-spread-target-defined`, and type arguments on
-///   it, which mean nothing, `generic-executable`. The directives on it and in its braces, and what
-///   an argument is given, are not lowered yet.
+///   it, which mean nothing, `generic-executable`. The directives on an operation, on a fragment
+///   and in their braces are applications as any other. What an argument is given there is read as
+///   it is written: a variable in it is the one of its name that its operation or its fragment
+///   declares, or else one that only what spreads the fragment can declare.
 ///   An application whose directive resolves keeps its type
 ///   arguments and the arguments its directive declares, in the directive's order, an argument
 ///   written twice twice; one it does not declare is `undefined-directive-argument`, with the
@@ -410,9 +412,9 @@ impl Analysis {
 ///   has some, are `leaf-field-selections`. An argument that the field does not take is
 ///   `argument-names`, with the nearest one in its help; a name that is given again is
 ///   `argument-uniqueness` alone, whether the field takes it or not; and an argument that is
-///   non-null, has no default and is not given is `required-arguments`, at the field. What an
-///   argument is given is not judged yet. A spread and an inline fragment stand where some object
-///   is both of the type there and of the type they are on, a type being of itself, or each is
+///   non-null, has no default and is not given is `required-arguments`, at the field. A spread and
+///   an inline fragment stand where some object is both of the type there and of the type they are
+///   on, a type being of itself, or each is
 ///   `fragment-spread-is-possible`: an interface's objects are those that write it among what they
 ///   implement, a generic one's instantiations each read under its arguments, also those that the
 ///   program does not write; and a union's are its flattened members'. Where an entry or a member
@@ -422,8 +424,10 @@ impl Analysis {
 ///   instantiation that a document alone writes is a type here like any other, and the schema that
 ///   they lower to has none of it. It is not said yet that two fields under one key ask for
 ///   different things, that a subscription asks for more than one field of its root or for
-///   `__typename`, or that a field is `@deprecated`. **Two things differ from the rules that
-///   GraphQL's validator holds a document to unless it is told otherwise:** `__schema` and `__type`
+///   `__typename`, that a field is `@deprecated`, or that an operation uses a variable, itself or
+///   by a fragment that it spreads, which it does not declare: GraphQL's
+///   `all-variable-uses-defined`. **Two things differ from the rules that GraphQL's validator holds
+///   a document to unless it is told otherwise:** `__schema` and `__type`
 ///   are refused, since a document becomes types of the program and theirs are not in it; and a
 ///   fragment that nobody spreads is not, since it is a type of its own, which a library can offer.
 ///   What GraphQL has a rule for in a schema and in a document, a directive and its arguments, a
@@ -472,9 +476,9 @@ impl Analysis {
 ///   object literal each object, a constant by the type it declares; else the one it fits by
 ///   coercion. More than one at a step is `ambiguous-union-value`, at the value, with how to write
 ///   each, and none does not fit, the members in the help; and no lone value stands for a list
-///   there. Any other scalar takes any literal, kept as written, and so does a type that still names a type parameter or
-///   can take no value, with nothing said. A prefix, or a type value's path, that names nothing is the
-///   resolver's to report, and one path read both ways that fails at one place for one reason is
+///   there. Any other scalar takes any literal, kept as written, and so does a type that still
+///   names a type parameter or can take no value, with nothing said. A prefix, or a type value's
+///   path, that names nothing is the resolver's to report, and one path read both ways that fails at one place for one reason is
 ///   reported once. A value
 ///   that does not fit is reported where it is written, with GraphQL's
 ///   `invalid-default-value` or `invalid-directive-argument-value`, but for a number out of the
@@ -559,6 +563,20 @@ impl Analysis {
 ///   a name interner refusal at the arena's stated limit stops the analysis immediately without
 ///   committing any placeholder, and text past what the model's `u32` offsets address is reported
 ///   after coercion, each as `resource-limit` at the root package's package source.
+/// - Makes what a document gives the arguments of its fields in the same walk, each by the type of
+///   its argument under the type arguments of the type that has the field. What does not fit is
+///   `values-of-correct-type`, and of an input object's literal `input-object-field-names` and
+///   `input-object-required-fields`; what has a code of morandi's own has it here too. `null` for an
+///   argument that is non-null and has no default leaves it out: that is `required-arguments`, at
+///   the argument's name. A literal that a custom scalar keeps as it is written holds the variables
+///   in it, [`Literal::variables`](super::Literal::variables), of which no type is wanted. Any other
+///   variable
+///   stands where its type is the one wanted, or that one but for a `!` more at any depth, and
+///   also, where no `null` may stand, as in a OneOf input object, one that may be `null` when it
+///   has a default that is none, or when the argument or the field that it is given to has a
+///   default. Anywhere else it is `all-variable-usages-are-allowed`, labelled where it is declared.
+///   One that the fragment that writes it does not declare is kept and not judged: only what
+///   spreads the fragment says of which type it is.
 /// - Binds each scalar a supplied package defines to its host types: each application of `core`'s
 ///   `@extern` its own package writes on it, in its definition or in an extension of its own, told
 ///   by what the application resolved to, is one of its externs, in application order, a `lang`
@@ -638,7 +656,10 @@ impl Analysis {
 ///   Each schema definition the root package writes after its first is
 ///   `duplicate-schema-definition`, with a label at the first. Each schema definition and each
 ///   schema extension a dependency writes is `schema-outside-root`, and no duplicate of the root
-///   package's; and each operation one writes is `operation-outside-root`, at its name.
+///   package's; and each operation one writes is `operation-outside-root`, at its name. Each
+///   variable of an operation that neither it nor a fragment that it reaches uses is
+///   `all-variables-used`, at the variable, but where a spread on the way names no fragment or
+///   something there that holds a variable, or may, was refused before it was read.
 ///   An extension of a definition another supplied package defines is
 ///   `orphan-extension`, at its target path, with a label at the definition's name; and so is an
 ///   extension of a definition of `core`, `alloc` or `std`, a GraphQL built-in the root package
@@ -820,7 +841,9 @@ impl Analysis {
 ///   So a root package with no query root is not ok, as in GraphQL, and a consumer that analyzes a
 ///   library as the root package filters that code. A rule says nothing about a contribution a
 ///   phase already refused something in, but in an operation and in a fragment, which hold many
-///   things that have nothing to do with each other, only about what a phase refused itself; and
+///   things that have nothing to do with each other, only about what a phase refused itself, and
+///   there it is always said that a directive stands where it may not, that it stands twice and
+///   that an argument of it does; and
 ///   the two rules on the roots' types, `root-operation-type-not-object` and
 ///   `shared-root-operation-type`, say nothing while any of the schema's contributions holds a
 ///   phase's error.
@@ -1078,7 +1101,7 @@ fn finish_with<'a>(
   types::grow(&mut builder, &sources, meanings, &raw);
   types::relate(&mut builder, &sources);
   let mut held_back = HeldBack::default();
-  select::select(
+  let unused = select::select(
     &declarations,
     &scopes,
     &sources,
@@ -1097,6 +1120,7 @@ fn finish_with<'a>(
     &mut types,
     &mut builder,
     &mut reporter,
+    &mut held_back,
     // The implementation check builds types of its own, and each type of the model is asked whether
     // it has a default.
     |types: &mut Types, builder: &mut ModelBuilder, reporter: &mut Reporter| {
@@ -1124,7 +1148,7 @@ fn finish_with<'a>(
       held_back,
       limits,
       options,
-      &mut Rules::of(options),
+      &mut Rules::of(options).with_unused(unused),
     ),
     &types,
   )

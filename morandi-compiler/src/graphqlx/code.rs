@@ -1140,6 +1140,8 @@ pub mod validation {
     DIRECTIVES_ARE_UNIQUE_PER_LOCATION,
     VARIABLE_UNIQUENESS,
     VARIABLES_ARE_INPUT_TYPES,
+    ALL_VARIABLES_USED,
+    ALL_VARIABLE_USAGES_ARE_ALLOWED,
     NO_SCHEMA_INTROSPECTION,
   ];
 
@@ -1289,6 +1291,14 @@ pub mod validation {
   /// A variable's type is no input type, or names no type: the validator's `VariablesAreInputTypes`.
   pub const VARIABLES_ARE_INPUT_TYPES: Code =
     Code::new("morandi::validation::variables-are-input-types");
+
+  /// An operation declares a variable that neither it nor a fragment that it reaches uses: the
+  /// validator's `AllVariablesUsed`.
+  pub const ALL_VARIABLES_USED: Code = Code::new("morandi::validation::all-variables-used");
+
+  /// A variable stands where its type does not fit: the validator's `AllVariableUsagesAreAllowed`.
+  pub const ALL_VARIABLE_USAGES_ARE_ALLOWED: Code =
+    Code::new("morandi::validation::all-variable-usages-are-allowed");
 
   /// A document asks for `__schema` or `__type`: the validator's `NoSchemaIntrospection`, which a
   /// server can ask for and the analysis always holds.

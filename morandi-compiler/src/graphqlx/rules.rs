@@ -108,6 +108,9 @@ mod type_ref_misuse;
 mod unbounded_instantiation;
 mod union_members;
 mod unsupported_directive_location;
+mod unused_variable;
+
+use std::vec::Vec;
 
 use self::{
   alias_misuse::AliasMisuse, circular_input_field::CircularInputField,
@@ -132,13 +135,13 @@ use self::{
   shared_root_operation_type::SharedRootOperationType,
   specified_by_on_built_in_scalar::SpecifiedByOnBuiltInScalar, tier_violation::TierViolation,
   type_ref_misuse::TypeRefMisuse, union_members::UnionMembers,
-  unsupported_directive_location::UnsupportedDirectiveLocation,
+  unsupported_directive_location::UnsupportedDirectiveLocation, unused_variable::UnusedVariable,
 };
 use tokora::diagnostic::Location;
 
 use super::{
-  ApplicationId, Contribution, Cx, DefId, DefKind, Model, PackageId, PackageKind, Resolution,
-  SourceMap, TypeExprId, TypeExprKind, id::dense, options::Options,
+  ApplicationId, Contribution, Cx, DefId, DefKind, MemberId, Model, PackageId, PackageKind,
+  Resolution, SourceMap, TypeExprId, TypeExprKind, id::dense, options::Options,
 };
 
 pub use self::unbounded_instantiation::UnboundedInstantiation;
@@ -211,19 +214,38 @@ pub(super) fn one_of_in(model: &Model, sources: &SourceMap, def: DefId) -> bool 
 /// rule in all of it. An operation and a fragment hold many things that have nothing to do with each
 /// other, so there the error has to stand within `at`.
 fn silent(model: &Model, def: Option<DefId>, part: &Contribution<'_>, at: Location) -> bool {
-  let document = |def: DefId| {
+  part.has_errors() && (!in_document(model, def) || model.refused_within(at))
+}
+
+/// Whether a rule on where a directive stands, or on what is written twice, says nothing of an
+/// application in `part`, a contribution to `def`, or to the schema: as [`silent`] says in a schema,
+/// and never in an operation or a fragment. No phase judges either of these, and what one reports of
+/// an application, such as an argument that is missing, is another mistake. Of a directive that did
+/// not resolve such a rule says nothing by itself.
+fn silent_on_application(model: &Model, def: Option<DefId>, part: &Contribution<'_>) -> bool {
+  part.has_errors() && !in_document(model, def)
+}
+
+/// Whether `def` is an operation or a fragment.
+fn in_document(model: &Model, def: Option<DefId>) -> bool {
+  def.is_some_and(|def: DefId| {
     matches!(
       model.def(def).kind(),
       DefKind::Operation | DefKind::Fragment
     )
-  };
-  part.has_errors() && (!def.is_some_and(document) || model.refused_within(at))
+  })
 }
 
 /// [`silent`], of what stands at `at` where the walk `cx` is: never outside a contribution.
 fn silent_here(cx: &Cx<'_>, at: Location) -> bool {
   cx.contribution()
     .is_some_and(|part: Contribution<'_>| silent(cx.model(), cx.def(), &part, at))
+}
+
+/// [`silent_on_application`], of an application where the walk `cx` is.
+fn silent_on_application_here(cx: &Cx<'_>) -> bool {
+  cx.contribution()
+    .is_some_and(|part: Contribution<'_>| silent_on_application(cx.model(), cx.def(), &part))
 }
 
 /// Whether a rule says nothing at the occurrence the walk has reached in `type_expr`: a phase
@@ -454,10 +476,10 @@ macro_rules! rule_set {
 rule_set! {
   /// morandi's own rules, which `analyze` runs over every supplied package once its phases have
   /// written the model: a program defines its schema at most once; only the root package defines
-  /// or extends the schema, and only it
-  /// defines an operation; a package extends its own definitions alone, but for the directives
-  /// the root package adds to a built-in, none of which may give it a built-in meaning or a host
-  /// type; an enum takes no type parameter; a marker has no field and is named only in `implements`
+  /// or extends the schema, and only it defines an operation, each of whose variables is used; a
+  /// package extends its own definitions alone, but for the directives the root package adds to a
+  /// built-in, none of which may give it a built-in meaning or a host type; an enum takes no type
+  /// parameter; a marker has no field and is named only in `implements`
   /// and in bounds, and a scalar, an enum, an input object or a union implements markers alone; a
   /// set has one type parameter and a map two; `TypeRef` stands only in a directive's arguments,
   /// and no field's argument reaches an input object that holds one, nor, at each instantiation,
@@ -589,6 +611,7 @@ rule_set! {
     alias_misuse: AliasMisuse => [super::DiagnosticKind::AliasMisuse.code()],
     operation_outside_root: OperationOutsideRoot
       => [super::DiagnosticKind::OperationOutsideRoot.code()],
+    unused_variable: UnusedVariable => [super::code::validation::ALL_VARIABLES_USED],
   }
 }
 
@@ -603,6 +626,13 @@ impl Rules {
     let mut rules = Self::default();
     rules.tier_violation.judge_metadata = options.judged_metadata();
     rules
+  }
+
+  /// The rules, with the variables of operations that nothing uses, in id order: a phase found
+  /// them.
+  pub(crate) fn with_unused(mut self, unused: Vec<MemberId>) -> Self {
+    self.unused_variable.unused = unused;
+    self
   }
 }
 
