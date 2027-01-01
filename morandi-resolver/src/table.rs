@@ -942,6 +942,28 @@ where
 
 /// The same by a plain function, whose events are an iterator. To open it and to ask it for the next
 /// one may block.
+///
+/// Either has to come back from time to time. Nobody can end it from outside: until it returns it has
+/// its thread, also when nobody waits for the event any more, and a server that stops waits for it. So a
+/// step waits with a limit, and ends the source there, or gives an event or an error:
+///
+/// ```
+/// use std::{iter, sync::mpsc, time::Duration};
+///
+/// let (sender, changes) = mpsc::channel();
+/// let mut events = iter::from_fn(move || {
+///   match changes.recv_timeout(Duration::from_millis(10)) {
+///     Ok(change) => Some(Ok::<i32, String>(change)),
+///     // Nothing for so long: a client that still wants it subscribes again.
+///     Err(_) => None,
+///   }
+/// });
+/// sender.send(1).unwrap();
+/// assert_eq!(events.next(), Some(Ok(1)));
+/// assert_eq!(events.next(), None);
+/// ```
+///
+/// In a call without a server the thread that polls the operation is the one that waits.
 pub fn blocking_source<R, A, I, T, X, E, K, F>(open: F) -> Answer<R, Root, K>
 where
   R: Resolver,

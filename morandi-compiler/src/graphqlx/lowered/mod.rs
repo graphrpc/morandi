@@ -424,6 +424,16 @@ impl Lowered<'_> {
     &self.sdl
   }
 
+  /// How many brackets (`{`, `(`, `[`) are open at once in [`sdl`](Self::sdl) where it nests deepest.
+  /// Whoever parses the text allows as many: a default can nest deeper than a parser lets a text by
+  /// itself.
+  #[cfg(feature = "graphql")]
+  #[cfg_attr(docsrs, doc(cfg(feature = "graphql")))]
+  #[inline]
+  pub const fn nesting_depth(&self) -> usize {
+    self.max_nesting_depth
+  }
+
   /// Where in GraphQLx the text at `offset` of [`sdl`](Self::sdl) comes from: what the last word
   /// that begins at or before it comes from, a type's or member's name, a type or a default. `None`
   /// before the first of them.

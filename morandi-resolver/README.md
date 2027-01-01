@@ -245,7 +245,8 @@ assert_eq!(
 - **A panic is "internal error"** to a client, and ends the call that it is in, not the program,
   where a panic unwinds. A destructor of yours must not panic: the process may end then, as anywhere in
   Rust where a destructor panics while another panic unwinds.
-- **What `blocking` answers holds the thread** that polls the operation, for as long as it takes.
+- **What `blocking` answers holds the thread** that polls the operation, for as long as it takes, and so
+  does each step of a `blocking_source`. No server is there to hand it to another thread.
 
 ### A subscription
 
