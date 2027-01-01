@@ -42,14 +42,12 @@ mod token;
   any(feature = "std", feature = "alloc"),
   any(feature = "graphql", feature = "graphqlx")
 ))]
-pub(crate) use enclosed::{Enclosed, enclosed, not_closed};
-#[cfg(all(any(feature = "std", feature = "alloc"), feature = "graphqlx"))]
-pub(crate) use memory::list_of;
+pub(crate) use enclosed::{Enclosed, enclosed, enclosed_short, not_closed};
 #[cfg(all(
   any(feature = "std", feature = "alloc"),
   any(feature = "graphql", feature = "graphqlx")
 ))]
-pub(crate) use memory::{list, make_room, nest};
+pub(crate) use memory::{list, list_of, make_room, nest};
 pub use token::*;
 pub use tokora::{SliceOf, utils::Equivalent};
 

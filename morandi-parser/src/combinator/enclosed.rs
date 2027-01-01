@@ -11,7 +11,7 @@ use tokora::{
   utils::Expected,
 };
 
-use super::memory::{list, make_room};
+use super::memory::{list, make_room, make_room_short};
 
 type Token<'inp, C> = <<C as Context<'inp>>::Lexer as Lexer<'inp>>::Token;
 type Kind<'inp, C> = KindOf<'inp, <C as Context<'inp>>::Lexer>;
@@ -51,6 +51,43 @@ pub(crate) struct Enclosed<T, A: Allocator = Global> {
 #[inline(always)]
 pub(crate) fn enclosed<'inp, C, D, T>(
   inp: &mut Input<'inp, C>,
+  element: impl FnMut(
+    &mut Input<'inp, C>,
+    Kind<'inp, C>,
+    &mut Vec<T, C::Alloc>,
+  ) -> PResult<'inp, bool, C>,
+) -> PResult<'inp, Enclosed<T, C::Alloc>, C>
+where
+  C: Context<'inp, Lexer: Lexer<'inp, Offset = usize, Span = SimpleSpan>>,
+  C::Error:
+    From<UnexpectedTokenOf<'inp, C>> + From<UnexpectedEndOf<'inp, C>> + From<UnclosedOf<'inp, C>>,
+  D: Pair<'inp, Token<'inp, C>>,
+{
+  enclosed_with::<C, D, T, false>(inp, element)
+}
+
+/// As [`enclosed`], reserving room for one element alone on the first allocation.
+#[inline(always)]
+pub(crate) fn enclosed_short<'inp, C, D, T>(
+  inp: &mut Input<'inp, C>,
+  element: impl FnMut(
+    &mut Input<'inp, C>,
+    Kind<'inp, C>,
+    &mut Vec<T, C::Alloc>,
+  ) -> PResult<'inp, bool, C>,
+) -> PResult<'inp, Enclosed<T, C::Alloc>, C>
+where
+  C: Context<'inp, Lexer: Lexer<'inp, Offset = usize, Span = SimpleSpan>>,
+  C::Error:
+    From<UnexpectedTokenOf<'inp, C>> + From<UnexpectedEndOf<'inp, C>> + From<UnclosedOf<'inp, C>>,
+  D: Pair<'inp, Token<'inp, C>>,
+{
+  enclosed_with::<C, D, T, true>(inp, element)
+}
+
+#[inline(always)]
+fn enclosed_with<'inp, C, D, T, const SHORT: bool>(
+  inp: &mut Input<'inp, C>,
   mut element: impl FnMut(
     &mut Input<'inp, C>,
     Kind<'inp, C>,
@@ -80,7 +117,11 @@ where
         closer: (opener.end() > start).then_some(close),
       });
     }
-    make_room(inp, &mut elements)?;
+    if SHORT {
+      make_room_short(inp, &mut elements)?;
+    } else {
+      make_room(inp, &mut elements)?;
+    }
     if !element(inp, kind, &mut elements)? {
       break;
     }
