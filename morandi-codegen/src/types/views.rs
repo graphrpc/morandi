@@ -209,22 +209,22 @@ fn vec_views(tree: &Tree, elem_ty: &Type) -> (RoleView, RoleView) {
 }
 
 #[inline(never)]
-fn packvec_utf8_view() -> RoleView {
+fn packvec_utf8_view(packvec: &Path) -> RoleView {
   RoleView::new(
     ViewSpec::Pinned(PinnedView::new(
       parse_quote!(&::core::primitive::str),
-      parse_quote!(<::packvec::Utf8Bytes>::as_str),
+      parse_quote!(<#packvec::Utf8Bytes>::as_str),
     )),
     false,
   )
 }
 
 #[inline(never)]
-fn packvec_bytes_view() -> RoleView {
+fn packvec_bytes_view(packvec: &Path) -> RoleView {
   RoleView::new(
     ViewSpec::Pinned(PinnedView::new(
       parse_quote!(&[::core::primitive::u8]),
-      parse_quote!(<::packvec::Bytes>::as_slice),
+      parse_quote!(<#packvec::Bytes>::as_slice),
     )),
     false,
   )
@@ -286,8 +286,20 @@ fn classify_non_option(
         (Shape::Plain, by_copy(), by_ref(), true, true)
       }
       Leaf::NonZero { .. } => (Shape::Plain, by_copy(), by_ref(), true, false),
-      Leaf::String | Leaf::Id => (Shape::Plain, packvec_utf8_view(), by_ref(), false, true),
-      Leaf::Bytes => (Shape::Plain, packvec_bytes_view(), by_ref(), false, true),
+      Leaf::String | Leaf::Id => (
+        Shape::Plain,
+        packvec_utf8_view(&options.packvec()),
+        by_ref(),
+        false,
+        true,
+      ),
+      Leaf::Bytes => (
+        Shape::Plain,
+        packvec_bytes_view(&options.packvec()),
+        by_ref(),
+        false,
+        true,
+      ),
       Leaf::Map { key, value, .. } => (
         Shape::Map {
           key: Some(render.ty(key)?),

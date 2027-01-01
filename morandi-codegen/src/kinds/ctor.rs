@@ -14,7 +14,7 @@ use syn::{Ident, parse_quote};
 use vitrina_codegen::CtorModel;
 
 use crate::{
-  DiagnosticKind, GenCx, Shape,
+  CodegenOptions, DiagnosticKind, GenCx, Shape,
   driver::Tables,
   graph,
   names::Names,
@@ -70,6 +70,8 @@ pub(crate) struct Ctors {
   defaults: BTreeMap<MemberId, Result<Lowered, Refused>>,
   /// The structs whose `new` is `const`, with every field the schema gives them.
   const_structs: BTreeSet<Whose>,
+  /// The parameters that are made of any text, by a call that is not `const`.
+  texts: BTreeSet<MemberId>,
 }
 
 impl Ctors {
@@ -80,13 +82,15 @@ impl Ctors {
       params: BTreeMap::new(),
       defaults: BTreeMap::new(),
       const_structs: BTreeSet::new(),
+      texts: BTreeSet::new(),
     }
   }
 
   /// How `new` starts each field of each emitted struct. Read before any default is lowered: a
   /// literal asks which parameters another struct's `new` has.
-  pub(crate) fn starts(model: &Model, tables: &Tables) -> Self {
+  pub(crate) fn starts(model: &Model, tables: &Tables, options: &CodegenOptions) -> Self {
     let mut ctors = Self::empty();
+    let takes_any_text = options.text_params().is_some();
     for (whose, members) in tables.outline().structs() {
       let mut params = Vec::new();
       for &member in members {
@@ -111,6 +115,9 @@ impl Ctors {
         };
         if start == Start::Param {
           params.push(member);
+          if takes_any_text && is_text(rust_type.lower()) {
+            ctors.texts.insert(member);
+          }
         }
         ctors.starts.insert(member, start);
       }
@@ -190,7 +197,8 @@ impl Ctors {
     let mut queue: Vec<Whose> = Vec::new();
     for (&member, &start) in &self.starts {
       let own_const = match start {
-        Start::Param | Start::Empty | Start::Absent => true,
+        Start::Param => !self.texts.contains(&member),
+        Start::Empty | Start::Absent => true,
         Start::Rust => false,
         Start::Schema(_) => match defaults.get(&member) {
           Some(Ok(lowered)) => {
@@ -253,7 +261,8 @@ impl Ctors {
   /// Whether `new` starts `member` at a `const` expression.
   pub(crate) fn starts_const(&self, member: MemberId) -> bool {
     match self.start(member) {
-      Some(Start::Param | Start::Empty | Start::Absent) => true,
+      Some(Start::Param) => !self.texts.contains(&member),
+      Some(Start::Empty | Start::Absent) => true,
       Some(Start::Schema(_)) => {
         matches!(self.default(member), Some(Ok(lowered)) if self.is_const_value(lowered))
       }
@@ -540,6 +549,11 @@ pub(crate) fn build_new(
       ));
     }
   }
+  let defaults = members.iter().copied();
+  let non_const = { defaults }.find(|&id| {
+    let is_param = ctors.start(id) == Some(Start::Param);
+    !is_param && !ctors.starts_const(id)
+  });
   if let Some(non_const) = non_const {
     doc.push_str(&format!(
       "\n\nNot `const`, because the default of `{}` is not `const`.",
@@ -548,6 +562,11 @@ pub(crate) fn build_new(
   }
   ctor.common_mut().set_doc(doc);
   (ctor, item_too_many_args)
+}
+
+/// Whether `lower` is a text of the schema, and nothing around one.
+pub(crate) const fn is_text(lower: &Lower) -> bool {
+  matches!(lower, Lower::Leaf(Leaf::String | Leaf::Id))
 }
 
 /// Renders the schema text of a bare-parameter default for `new`'s documentation.

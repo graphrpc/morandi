@@ -25,7 +25,7 @@ pub(crate) struct Render<'a> {
   pub(crate) model: &'a Model,
   pub(crate) tree: &'a Tree,
   pub(crate) names: &'a Names,
-  /// They say through which path the output reaches vitrina's `Presence`.
+  /// They say through which paths the output reaches vitrina and packvec.
   pub(crate) options: &'a CodegenOptions,
   /// The module the type is written in; `None` for the tree's root.
   pub(crate) from: Option<ModuleId>,
@@ -77,8 +77,14 @@ impl Render<'_> {
         let int = int(*signed, *width);
         parse_quote!(::core::num::NonZero<::core::primitive::#int>)
       }
-      Leaf::String | Leaf::Id => parse_quote!(::packvec::Utf8Bytes),
-      Leaf::Bytes => parse_quote!(::packvec::Bytes),
+      Leaf::String | Leaf::Id => {
+        let packvec = self.options.packvec();
+        parse_quote!(#packvec::Utf8Bytes)
+      }
+      Leaf::Bytes => {
+        let packvec = self.options.packvec();
+        parse_quote!(#packvec::Bytes)
+      }
       Leaf::Param {
         def,
         index,

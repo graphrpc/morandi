@@ -13,7 +13,7 @@ use vitrina_codegen::{
 };
 
 use crate::{
-  GenCx, Generator, Item, Items, Role, Shape,
+  CodegenOptions, GenCx, Generator, Item, Items, Role, Shape,
   docs::{of_definition, rustdoc},
   kinds::{
     camel_allow_attr, check_implements,
@@ -28,6 +28,7 @@ use crate::{
   names::methods,
   options::DeriveKind,
   outline::Whose,
+  rust_type::Lower,
   types::views::record,
   values,
 };
@@ -129,7 +130,10 @@ pub(crate) fn with_members(
       {
         need_snake_allow = true;
       }
-      if cx.field_type(member_id).is_some_and(has_packvec_key) {
+      if cx
+        .field_type(member_id)
+        .is_some_and(|rt| has_packvec_key(rt, &cx.options().packvec()))
+      {
         need_mutable_key_allow = true;
       }
       if let FieldIdent::Named(name) = field.ident() {
@@ -261,11 +265,17 @@ struct PresenceSetters<'a> {
   vitrina: Path,
   /// The field's stem.
   stem: String,
+  /// The trait of what a text is made from, where the value is one and is.
+  text: Option<Path>,
 }
 
 impl PresenceSetters<'_> {
   /// What makes the field of the value `set_x` and `with_x` take.
   fn value(&self) -> Conversion {
+    if let Some(path) = &self.text {
+      let func = FnConversion::new(parse_quote!(<_ as #path>::into_present));
+      return Conversion::from(func.with_ty(parse_quote!(impl #path)));
+    }
     let vitrina = &self.vitrina;
     let func = FnConversion::new(parse_quote!(#vitrina::Presence::Value));
     Conversion::from(func.with_ty(self.inner.clone()))
@@ -304,11 +314,22 @@ impl PresenceSetters<'_> {
   }
 }
 
+/// What makes a text of whatever a caller has, where
+/// [`with_text_params`](crate::CodegenOptions::with_text_params) says by which trait and `lower` is a
+/// text.
+fn text_param(options: &CodegenOptions, lower: &Lower) -> Option<Conversion> {
+  let path = options.text_params().filter(|_| ctor::is_text(lower))?;
+  let func = FnConversion::new(parse_quote!(<_ as #path>::into_text));
+  Some(Conversion::from(func.with_ty(parse_quote!(impl #path))))
+}
+
+/// `text` makes the value that `set_x` and `with_x` take, where that is a text.
 #[inline(never)]
 fn build_families(
   rt: &crate::RustType,
   plan: &crate::kinds::families::FieldPlan,
   presence: Option<&PresenceSetters<'_>>,
+  text: Option<Conversion>,
 ) -> Families {
   let mut families = Families::new();
   for &skipped in plan.skipped() {
@@ -375,6 +396,12 @@ fn build_families(
         let mut setter = SetterSpec::new().with_common(mutator_common(is_const));
         if let Some(presence) = presence {
           setter.set_conversion(presence.value());
+          if presence.text.is_some() {
+            setter.common_mut().set_constness(false);
+          }
+        } else if let Some(text) = &text {
+          setter.set_conversion(text.clone());
+          setter.common_mut().set_constness(false);
         }
         families.push_setter(setter);
       }
@@ -382,6 +409,12 @@ fn build_families(
         let mut with = WithSpec::new().with_common(mutator_common(is_const));
         if let Some(presence) = presence {
           with.set_conversion(presence.value());
+          if presence.text.is_some() {
+            with.common_mut().set_constness(false);
+          }
+        } else if let Some(text) = &text {
+          with.set_conversion(text.clone());
+          with.common_mut().set_constness(false);
         }
         families.push_with(with);
       }
@@ -463,10 +496,19 @@ pub(crate) fn default_field<G: Generator + ?Sized>(
       inner,
       vitrina: cx.options().vitrina(),
       stem: methods::field_stem(&ident),
+      text: match &**rt.lower() {
+        Lower::Presence(inner) => cx.options().text_params().filter(|_| ctor::is_text(inner)),
+        _ => None,
+      },
     }),
     _ => None,
   };
-  let families = build_families(rt, plan, presence.as_ref());
+  let held = match &**rt.lower() {
+    Lower::Option(inner) => inner,
+    lower => lower,
+  };
+  let text = text_param(cx.options(), held);
+  let families = build_families(rt, plan, presence.as_ref(), text);
 
   let mut model = FieldModel::new(FieldIdent::Named(ident), rt.ty().clone())
     .with_shape(shape)
@@ -495,6 +537,10 @@ pub(crate) fn default_field<G: Generator + ?Sized>(
     None => {}
     // It stays a parameter: what its type is worth is `Default`'s to say, and not `new`'s.
     Some(Start::Param) => {
+      let mut role = CtorRole::new();
+      if let Some(text) = text_param(cx.options(), rt.lower()) {
+        role.set_conversion(text);
+      }
       if has_own_default(cx, whose)
         && let Some(ty) = field.ty()
       {
@@ -503,10 +549,13 @@ pub(crate) fn default_field<G: Generator + ?Sized>(
           Ok(lowered) => {
             let source = DefaultSource::Value(lowered.expr().clone());
             model.set_default(FieldDefault::new(source));
-            model.push_ctor_role(CtorRole::new().with_arg(true));
+            role.set_arg(true);
           }
           Err(refused) => cx.refuse(&refused, field.location()),
         }
+      }
+      if role != CtorRole::new() {
+        model.push_ctor_role(role);
       }
     }
     Some(Start::Empty) => {
@@ -523,7 +572,7 @@ pub(crate) fn default_field<G: Generator + ?Sized>(
     Some(Start::Rust) => {
       if let Some(expr) = cx.tables().rust_attrs().default(field.id()) {
         let default = FieldDefault::new(DefaultSource::Value(expr.clone()));
-        let default = with_helpers(default, plan, false, rt.ty());
+        let default = with_helpers(default, plan, false, rt.ty(), &cx.options().packvec());
         model.set_default(for_serde(cx, whose, default, plan, &ident_stem, false));
       }
     }
@@ -531,7 +580,7 @@ pub(crate) fn default_field<G: Generator + ?Sized>(
       Some(Ok(lowered)) => {
         let default = FieldDefault::new(DefaultSource::Value(lowered.expr().clone()));
         let constant = ctors.starts_const(field.id());
-        let default = with_helpers(default, plan, constant, rt.ty());
+        let default = with_helpers(default, plan, constant, rt.ty(), &cx.options().packvec());
         model.set_default(for_serde(cx, whose, default, plan, &ident_stem, constant));
       }
       Some(Err(refused)) => cx.refuse(refused, cx.model().value(value).location()),
@@ -576,6 +625,7 @@ fn with_helpers(
   plan: &FieldPlan,
   constant: bool,
   ty: &Type,
+  packvec: &Path,
 ) -> FieldDefault {
   let public = || CommonOptions::new().with_vis(parse_quote!(pub));
   if plan.default_fn() {
@@ -584,7 +634,7 @@ fn with_helpers(
   }
   if constant && plan.default_const() {
     let mut common = public();
-    if let Some(attr) = interior_mutable_allow_attr(ty) {
+    if let Some(attr) = interior_mutable_allow_attr(ty, packvec) {
       common.push_attr(attr);
     }
     default = default.with_constant(DefaultConstSpec::new().with_common(common));

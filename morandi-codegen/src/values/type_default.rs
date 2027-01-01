@@ -239,8 +239,8 @@ pub(super) fn dispatch(
         Some(zero) => ValueResult::new(zero, true, 1),
         None => return Err(refused(cx, named, asked)),
       },
-      Leaf::String => utf8(""),
-      Leaf::Bytes => bytes(&[]),
+      Leaf::String => utf8(&cx.options().packvec(), ""),
+      Leaf::Bytes => bytes(&cx.options().packvec(), &[]),
       Leaf::Map { kind, .. } => {
         let heap = (*kind == MapKind::BTree).then_some(Heap::BTreeMap);
         empty_collection(cx, heap, None, asked)?

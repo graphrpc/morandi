@@ -98,10 +98,10 @@ pub(crate) fn default_interface(cx: &mut GenCx<'_, '_>, def: Def<'_>) -> Items {
     attrs.push(snake_allow_attr());
   }
   // clippy reads the signatures that a trait declares, and not those of an impl of it.
-  if getters
-    .iter()
-    .any(|getter| cx.field_type(getter.field).is_some_and(has_packvec_key))
-  {
+  if getters.iter().any(|getter| {
+    cx.field_type(getter.field)
+      .is_some_and(|rt| has_packvec_key(rt, &cx.options().packvec()))
+  }) {
     attrs.push(mutable_key_allow_attr());
   }
   for getter in getters.iter() {

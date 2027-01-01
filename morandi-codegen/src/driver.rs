@@ -1357,7 +1357,7 @@ impl<G: Generator + ?Sized> Visitor for Driver<'_, G> {
     tables.ordered_enums = ordered_enums;
     // How `new` starts each field, which items implement `Default` by that, and so which fields
     // do: the claims read it.
-    tables.ctors = Ctors::starts(model, &tables);
+    tables.ctors = Ctors::starts(model, &tables, self.options);
     let gen_cx = GenCx::new(cx, &tables, self.options, None, &self.reports);
     let defaultable = Defaultable::read(&gen_cx);
     tables.defaultable = defaultable;

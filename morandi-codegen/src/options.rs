@@ -41,6 +41,10 @@ pub struct CodegenOptions {
   scope: String,
   /// A path, printed.
   vitrina: String,
+  /// The same.
+  packvec: String,
+  /// The path of a trait, printed.
+  text_params: Option<String>,
   tier: Option<Tier>,
   waived: Vec<Code>,
   extern_packages: Vec<ExternPackage>,
@@ -60,7 +64,7 @@ pub struct CodegenOptions {
 
 impl CodegenOptions {
   /// The defaults: the base as a package of its own named `codegen`, the scope marker
-  /// `Scope`, vitrina at `::vitrina`, the tree's tier read off what it emits, no code waived, no
+  /// `Scope`, vitrina at `::vitrina` and packvec at `::packvec`, the tree's tier read off what it emits, no code waived, no
   /// package stated, the derives of [`Derives::new`], no [`Accessor`] asked for, a span table, and on each
   /// item where it is defined.
   pub fn new() -> Self {
@@ -69,6 +73,8 @@ impl CodegenOptions {
       base_names: BaseNames::new(),
       scope: String::from("Scope"),
       vitrina: String::from("::vitrina"),
+      packvec: String::from("::packvec"),
+      text_params: None,
       tier: None,
       waived: Vec::new(),
       extern_packages: Vec::new(),
@@ -166,6 +172,46 @@ impl CodegenOptions {
   #[must_use]
   pub fn with_vitrina(mut self, path: Path) -> Self {
     self.vitrina = printed(&path, "vitrina's path");
+    self
+  }
+
+  /// The path through which the output reaches packvec, whose `Utf8Bytes` and `Bytes` are its text and
+  /// its byte string: `::packvec`.
+  pub fn packvec(&self) -> Path {
+    reparse(&self.packvec)
+  }
+
+  /// The same options, with packvec reached through `path`. Its two types are known by that where they
+  /// stand in a type of the schema's or of the Rust API's, and as `packvec::Utf8Bytes` too.
+  ///
+  /// # Panics
+  ///
+  /// As [`with_vitrina`](Self::with_vitrina).
+  #[must_use]
+  pub fn with_packvec(mut self, path: Path) -> Self {
+    self.packvec = printed(&path, "packvec's path");
+    self
+  }
+
+  /// The trait of what [`with_text_params`](Self::with_text_params) has a text made from, or `None`
+  /// where a method takes the text itself.
+  pub fn text_params(&self) -> Option<Path> {
+    self.text_params.as_deref().map(reparse)
+  }
+
+  /// The same options, where `new`, `set_x` and `with_x` take an `impl path` for a text, a `String` or an `ID` of
+  /// the schema, and make it by the trait's `into_text(self) -> Utf8Bytes`. So a caller passes whatever
+  /// text it has. A `new` with such a parameter is not `const`.
+  ///
+  /// A field that tells absent from null is set by the trait's
+  /// `into_present(self) -> Presence<Utf8Bytes>`, which is the `Presence::Value` of that text.
+  ///
+  /// # Panics
+  ///
+  /// As [`with_vitrina`](Self::with_vitrina).
+  #[must_use]
+  pub fn with_text_params(mut self, path: Option<Path>) -> Self {
+    self.text_params = path.map(|path| printed(&path, "the path of a text's trait"));
     self
   }
 

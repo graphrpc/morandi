@@ -919,28 +919,28 @@ fn dispatch_leaf(
     },
     Leaf::String => match value.kind() {
       ValueKind::String(text) => {
-        results.push(utf8(text));
+        results.push(utf8(&cx.options().packvec(), text));
         Ok(())
       }
       _ => Err(unlowered_value(model, value_id)),
     },
     Leaf::Id => match value.kind() {
       ValueKind::String(text) => {
-        results.push(utf8(text));
+        results.push(utf8(&cx.options().packvec(), text));
         Ok(())
       }
       ValueKind::Int(int) => {
         let digits = number::decimal(int)
           .or_else(|| one_number(int.text()))
           .ok_or_else(|| unlowered_value(model, value_id))?;
-        results.push(utf8(&digits));
+        results.push(utf8(&cx.options().packvec(), &digits));
         Ok(())
       }
       _ => Err(unlowered_value(model, value_id)),
     },
     Leaf::Bytes => match value.kind() {
       ValueKind::Bytes(held) => {
-        results.push(bytes(held));
+        results.push(bytes(&cx.options().packvec(), held));
         Ok(())
       }
       _ => Err(unlowered_value(model, value_id)),
@@ -1053,15 +1053,15 @@ fn empty_collection(
 }
 
 /// `text` as the text type of the output.
-fn utf8(text: &str) -> ValueResult {
-  let expr = parse_quote!(<::packvec::Utf8Bytes>::from_static(#text));
+fn utf8(packvec: &Path, text: &str) -> ValueResult {
+  let expr = parse_quote!(<#packvec::Utf8Bytes>::from_static(#text));
   ValueResult::new(expr, true, 1)
 }
 
 /// `bytes` as the byte string of the output.
-fn bytes(bytes: &[u8]) -> ValueResult {
+fn bytes(packvec: &Path, bytes: &[u8]) -> ValueResult {
   let lit = LitByteStr::new(bytes, Span::call_site());
-  let expr = parse_quote!(<::packvec::Bytes>::from_static(#lit));
+  let expr = parse_quote!(<#packvec::Bytes>::from_static(#lit));
   ValueResult::new(expr, true, 1)
 }
 
