@@ -374,9 +374,9 @@ mod lossless {
   }
 
   /// The same broken line in a type that closes after it. The argument list meets the type's
-  /// `}`, reports it as the value that is missing and as its own `)`, and leaves it, so the type
-  /// closes on it and the definition after it is read whole. The literal used to run to the end of
-  /// the text, the brace and the next definition with it.
+  /// `}`, reports it once, and leaves it, so the type closes on it and the definition after it is
+  /// read whole. The literal used to run to the end of the text, the brace and the next definition
+  /// with it.
   #[test]
   fn a_string_its_line_ends_keeps_the_definition_after_it() {
     let text = "type Query {\n  a: String @deprecated(reason: \"oops)\n}\n\
@@ -400,7 +400,6 @@ mod lossless {
       [
         "morandi::syntax::unterminated-string",
         "morandi::syntax::unexpected-token",
-        "morandi::syntax::unexpected-token"
       ]
     );
   }
@@ -665,7 +664,7 @@ mod lossless {
         "directive @d(a: Int { b: Int }",
         K::InputValueDefinition,
         &["a: Int", "b: Int"][..],
-        5,
+        4,
       ),
     ] {
       assert_eq!(written(&read(text).tree, member), members, "{text}");

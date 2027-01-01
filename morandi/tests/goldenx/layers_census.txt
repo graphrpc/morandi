@@ -14,7 +14,7 @@ invalid_const_directive_on_field_definition.graphqlx: lossless 1 first morandi::
 invalid_const_directive_on_object_type.graphqlx: lossless 1 first morandi::syntax::unexpected-token at 13..14; syntactic 1 first morandi::syntax::unexpected-token at 13..14; code same, span same, message differs
 invalid_const_directive_on_scalar.graphqlx: lossless 1 first morandi::syntax::unexpected-token at 15..16; syntactic 1 first morandi::syntax::unexpected-token at 15..16; code same, span same, message differs
 invalid_const_directive_on_schema.graphqlx: lossless 1 first morandi::syntax::unexpected-token at 13..14; syntactic 1 first morandi::syntax::unexpected-token at 13..14; code same, span same, message differs
-invalid_definition_body_fails_mid_way.graphqlx: lossless 3 first morandi::syntax::unexpected-token at 19..22; syntactic 1 first morandi::syntax::unexpected-token at 19..22; code same, span same, message same
+invalid_definition_body_fails_mid_way.graphqlx: lossless 2 first morandi::syntax::unexpected-token at 19..22; syntactic 1 first morandi::syntax::unexpected-token at 19..22; code same, span same, message same
 invalid_described_extension.graphqlx: lossless 1 first morandi::syntax::unexpected-token at 36..42; syntactic 1 first morandi::syntax::unexpected-token at 36..42; code same, span same, message differs
 invalid_directive_location_unknown.graphqlx: lossless 1 first morandi::syntax::unexpected-token at 16..23; syntactic 1 first morandi::syntax::unexpected-token at 16..23; code same, span same, message differs
 invalid_empty_arguments_definition.graphqlx: lossless 1 first morandi::syntax::unexpected-token at 13..14; syntactic 1 first morandi::syntax::unexpected-token at 13..14; code same, span same, message differs
@@ -78,7 +78,7 @@ invalid_x_empty_selection_set.graphqlx: lossless 4 first morandi::syntax::unexpe
 invalid_x_empty_type_generics.graphqlx: lossless 1 first morandi::syntax::unexpected-token at 20..21; syntactic 1 first morandi::syntax::unexpected-token at 20..21; code same, span same, message differs
 invalid_x_empty_use_group.graphqlx: lossless 1 first morandi::syntax::unexpected-token at 11..12; syntactic 1 first morandi::syntax::unexpected-token at 11..12; code same, span same, message differs
 invalid_x_empty_variables_definition.graphqlx: lossless 6 first morandi::syntax::unexpected-token at 0..5; syntactic 1 first morandi::syntax::unexpected-token at 0..5; code same, span same, message differs
-invalid_x_extension_default.graphqlx: lossless 3 first morandi::syntax::unexpected-token at 14..15; syntactic 1 first morandi::syntax::unexpected-token at 14..15; code same, span same, message differs
+invalid_x_extension_default.graphqlx: lossless 2 first morandi::syntax::unexpected-token at 14..15; syntactic 1 first morandi::syntax::unexpected-token at 14..15; code same, span same, message differs
 invalid_x_implements_after_directives.graphqlx: lossless 2 first morandi::syntax::unexpected-token at 14..24; syntactic 1 first morandi::syntax::unexpected-token at 14..24; code same, span same, message differs
 invalid_x_input_object_default.graphqlx: lossless 1 first morandi::syntax::unexpected-token at 19..20; syntactic 1 first morandi::syntax::unexpected-token at 19..20; code same, span same, message same
 invalid_x_interface_typed_object_default.graphqlx: lossless 1 first morandi::syntax::unexpected-token at 30..31; syntactic 1 first morandi::syntax::unexpected-token at 30..31; code same, span same, message same
