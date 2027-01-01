@@ -1207,7 +1207,7 @@ fn more_than_one_member_is_a_tie() {
     analysis.diagnostics()
   );
   for (index, wanted) in [
-    (0, "300u8"),
+    (0, "300u16"),
     (2, "1.5f32"),
     (3, "E1::SHARED"),
     (4, "InA { … }"),
@@ -1873,6 +1873,165 @@ fn a_way_is_paid_for() {
     "{got:?}"
   );
   assert!(count(analysis.model()).into_iter().sum::<usize>() <= 1024);
+}
+
+/// Whether a path names a constant is found once, however many members of a union it is tried by:
+/// that there is a constant at all costs the same turns beside many members as beside few.
+#[test]
+fn a_path_is_looked_up_once_for_all_members() {
+  let turns = |members: usize, constant: &str| {
+    let enums: String = (0..members)
+      .map(|at| format!("enum E{at} {{ V{at} }} "))
+      .collect();
+    let all: Vec<String> = (0..members).map(|at| format!("E{at}")).collect();
+    let schema = format!(
+      "{enums} union All = {} {constant} directive @of(one: All) on OBJECT \
+       type Query @of(one: V0) {{ a: Int }}",
+      all.join(" | ")
+    );
+    let analysis = analyze_text(&schema);
+    assert!(analysis.is_ok(), "{:#?}", analysis.diagnostics());
+    test_support::work(&analysis)
+  };
+  let more = |members: usize| turns(members, "const ONE: Int = 1") - turns(members, "");
+  assert_eq!(more(64), more(128));
+}
+
+/// The way down to a member is as long as the unions are deep, and is made when its rows are paid
+/// for, and not before: a list whose every element is refused costs its elements and one way.
+#[test]
+fn a_way_that_is_not_paid_for_is_not_made() {
+  let turns = |n: usize| {
+    let src = format!(
+      "type Query {{ ok: i32 }}\nunion U0 = i32\n{}\ninput I {{ xs: [U{n}] = [{}] }}",
+      items(n, "\n", |i: usize| format!("union U{} = U{i}", i + 1)),
+      items(n, ", ", |_: usize| String::from("1")),
+    );
+    let limits = Limits::new().with_max_values(u32::try_from(n + 1).unwrap());
+    let analysis = analyze_with_opts(&src, &limits, &Options::new());
+    assert!(codes(&analysis).contains(&RESOURCE_LIMIT));
+    test_support::work(&analysis)
+  };
+  let (small, large) = (turns(256), turns(512));
+  assert!(
+    large * 10 <= small * 22,
+    "{small} turns at 256, and {large} at twice that"
+  );
+}
+
+/// What a number that is a value of more than one member could be written as is a member that holds
+/// it.
+#[test]
+fn a_ties_help_names_a_member_that_holds_the_number() {
+  for (union, number, help) in [
+    ("i8 | i16", "300", Some("300i16")),
+    ("i8 | i16", "3", Some("3i8")),
+    ("u8 | i16", "-3", Some("-3i16")),
+    ("i8 | u8", "-128", Some("-128i8")),
+    ("i8 | i16", "0x7fff", Some("0x7fffi16")),
+    ("i8 | i16", "40000", None),
+  ] {
+    let src = format!("type Query {{ ok: i32 }}\nunion N = {union}\ninput I {{ x: N = {number} }}");
+    let analysis = analyze_text(&src);
+    assert_eq!(codes(&analysis), [AMBIGUOUS], "{src}");
+    let said = self::help(&analysis, 0);
+    match help {
+      Some(help) => assert!(said.contains(&format!("`{help}`")), "{src}: {said}"),
+      None => assert!(!said.contains(number), "{src}: {said}"),
+    }
+  }
+}
+
+/// A number with the type after it that a tie's help writes is taken where the number stands, and is
+/// the same number: in a block with the sign that stands before it. A member whose range does not
+/// hold the number is not proposed, and no text is where none holds it or it is too long to quote.
+#[test]
+fn what_a_ties_help_writes_is_taken() {
+  let long = format!("1{}", "0".repeat(37));
+  let past = format!("2{}", "0".repeat(38));
+  let none = "340282366920938463463374607431768211456";
+  let zeros = format!("{}5", "0".repeat(128));
+  for (union, number, proposed) in [
+    ("i8 | i16", "const { -5 }", Some("-5i8")),
+    ("i8 | i16", "const { -128 }", Some("-128i8")),
+    ("i8 | i16", "const { -129 }", Some("-129i16")),
+    ("u8 | i8", "const { - 5 }", Some("-5i8")),
+    ("f32 | f64", "const { -1.5 }", Some("-1.5f32")),
+    ("f32 | f64", "1.5", Some("1.5f32")),
+    ("f32 | f64", "1e300", Some("1e300f64")),
+    ("f32 | f64", "0x1p1000", Some("0x1p1000f64")),
+    ("f32 | f64", "1e400", None),
+    ("i128 | u128 | u8", &long, Some("i128")),
+    ("i128 | u128 | u8", &past, Some("u128")),
+    ("u128 | i8", &format!("-{past}"), None),
+    ("i128 | u128 | u8", none, None),
+    ("i8 | i16", &zeros, None),
+  ] {
+    let source =
+      |value: &str| format!("union N = {union}\ntype Query {{ a(x: N = {value}): i32 }}");
+    let analysis = analyze_text(&source(number));
+    assert_eq!(codes(&analysis), [AMBIGUOUS], "{number}");
+    let said = self::help(&analysis, 0);
+    let Some(proposed) = proposed else {
+      assert!(!said.contains("…0") && !said.contains(number), "{said}");
+      continue;
+    };
+    let quoted = said.split('`').nth(1).unwrap_or_default();
+    assert!(quoted.ends_with(proposed), "{number}: {said}");
+    let value = if number.starts_with("const") {
+      format!("const {{ {quoted} }}")
+    } else {
+      String::from(quoted)
+    };
+    let analysis = analyze_text(&source(&value));
+    assert!(analysis.is_ok(), "{value}: {:#?}", analysis.diagnostics());
+  }
+  let said = self::help(
+    &analyze_text(&format!(
+      "union F = f32 | f64\ntype Query {{ a(x: F = 1{}): i32 }}",
+      "0".repeat(60)
+    )),
+    0,
+  );
+  assert_eq!(
+    said,
+    "write a member's type before the value, such as `f64(…)`"
+  );
+}
+
+/// A string that a custom scalar would keep too is told the form of the member that there is.
+#[test]
+fn a_strings_tie_proposes_a_member() {
+  for (union, form) in [("bytes | Json", "bytes"), ("id | Json", "ID")] {
+    let source = |value: &str| {
+      format!("scalar Json\nunion N = {union}\ntype Query {{ a(x: N = {value}): i32 }}")
+    };
+    let analysis = analyze_text(&source("\"a\""));
+    assert_eq!(codes(&analysis), [AMBIGUOUS], "{union}");
+    assert_eq!(
+      self::help(&analysis, 0),
+      format!("write the member's type before the string, `{form}(\"…\")`")
+    );
+    let analysis = analyze_text(&source(&format!("{form}(\"a\")")));
+    assert!(analysis.is_ok(), "{:#?}", analysis.diagnostics());
+  }
+}
+
+/// A list's type has no name to write before a value, also where a custom scalar ties with it.
+#[test]
+fn a_lists_tie_with_a_custom_scalar_names_the_list() {
+  let source = |more: &str, value: &str| {
+    format!("scalar Json\nunion N = [f64!] | Json\n{more}type Query {{ a(x: N = {value}): i32 }}")
+  };
+  let analysis = analyze_text(&source("", "[1]"));
+  assert_eq!(codes(&analysis), [AMBIGUOUS]);
+  assert_eq!(
+    self::help(&analysis, 0),
+    "give the list's type a name, such as `type Items = [f64!]`, and write it before the list, as \
+     `Items([…])` does"
+  );
+  let analysis = analyze_text(&source("type Items = [f64!]\n", "Items([1])"));
+  assert!(analysis.is_ok(), "{:#?}", analysis.diagnostics());
 }
 
 /// A use of a constant writes the list and the way made for it, and its own value, which alone has

@@ -10,7 +10,7 @@ use morandi::{
     MemberKind, Model, Namespace, Options, Package, Packages, RootOperation, Site, SourceFile,
     SourceId, Tier, TyKind, TypeExprId, ValueKind, Visitor, analyze, schema, validation, visit,
   },
-  diagnostic::{Diagnose, DiagnoseExt, Location},
+  diagnostic::{Code, Diagnose, DiagnoseExt, Location},
 };
 
 const INVALID_BOUND: &str = DiagnosticKind::InvalidBound.code().as_str();
@@ -26,11 +26,11 @@ const OVERFLOW: &str = DiagnosticKind::WidthOverflow.code().as_str();
 const LIMIT: &str = DiagnosticKind::ResourceLimit.code().as_str();
 const DUPLICATE_TYPE: &str = schema::DUPLICATE_TYPE_NAME.as_str();
 const RESERVED_TYPE: &str = schema::RESERVED_TYPE_NAME.as_str();
-const UNDEFINED_TYPE: &str = schema::UNDEFINED_TYPE.as_str();
-const UNDEFINED_DIRECTIVE: &str = schema::UNDEFINED_DIRECTIVE.as_str();
-const LOCATION: &str = schema::UNSUPPORTED_DIRECTIVE_LOCATION.as_str();
-const REPEATED: &str = schema::DUPLICATE_DIRECTIVE_USE.as_str();
-const INVALID_DEFAULT: &str = schema::INVALID_DEFAULT_VALUE.as_str();
+const CONDITION: &str = validation::FRAGMENT_SPREAD_TYPE_EXISTENCE.as_str();
+const UNDEFINED_DIRECTIVE: &str = validation::DIRECTIVES_ARE_DEFINED.as_str();
+const LOCATION: &str = validation::DIRECTIVES_ARE_IN_VALID_LOCATIONS.as_str();
+const REPEATED: &str = validation::DIRECTIVES_ARE_UNIQUE_PER_LOCATION.as_str();
+const INVALID_DEFAULT: &str = validation::VALUES_OF_CORRECT_TYPE.as_str();
 const OPERATIONS: &str = validation::OPERATION_NAME_UNIQUENESS.as_str();
 const FRAGMENTS: &str = validation::FRAGMENT_NAME_UNIQUENESS.as_str();
 const VARIABLES: &str = validation::VARIABLE_UNIQUENESS.as_str();
@@ -287,11 +287,28 @@ fn which_names_stand_in_each_others_way() {
     ("type __T { a: Int }", &[(RESERVED_TYPE, "__T")]),
     // The prelude's names are not a module's.
     ("fragment i8 on Product { __typename }", &[(SHADOWED, "i8")]),
+    (
+      "fragment Int on Product { __typename } scalar Int",
+      &[(DUPLICATE_TYPE, "Int")],
+    ),
   ];
   for &(document, expected) in rows {
     let analysis = shop(document);
     assert_eq!(reported(&analysis, document), expected, "{document}");
   }
+  // A scalar takes the place of GraphQL's own behind a fragment of its name as it does without one.
+  let meant = |document: &str| -> String {
+    let analysis = shop(document);
+    let model = analysis.model();
+    let scalar = model
+      .lookup(Namespace::Type, "^::app::Int")
+      .expect("the scalar");
+    model.canonical_name(scalar).to_string()
+  };
+  assert_eq!(
+    meant("fragment Int on Product { __typename } scalar Int"),
+    meant("scalar Int")
+  );
 }
 
 /// The type binds a name that a fragment has too, so nothing else in the program changes its
@@ -384,7 +401,7 @@ fn a_fragment_hides_a_type_that_is_brought_from_its_own_condition() {
     Layout::Directory,
     &[("shop.graphqlx", SHOP), ("cards/a.graphqlx", document)],
   );
-  assert_eq!(reported(&analysis, document), [(UNDEFINED_TYPE, "Product")]);
+  assert_eq!(reported(&analysis, document), [(CONDITION, "Product")]);
   let report = analysis.diagnostics().iter().next().expect("one report");
   assert_eq!(
     report.to_string(),
@@ -411,6 +428,112 @@ fn no_fragment_is_offered_where_a_type_is_misspelt() {
   assert_eq!(slice(document, report.primary()), "Stok");
   let help = report.help().unwrap_or_default();
   assert!(help.contains("did you mean `Stock`?"), "{report:#?}");
+}
+
+/// Only what may stand where a name is misspelt is offered for it: for a fragment's condition what
+/// has selections, for a variable what is given, and for a path's earlier segment a module.
+#[test]
+fn a_suggestion_is_of_a_kind_that_may_stand_there() {
+  for (document, at, offered) in [
+    (
+      "input Widget { n: i32 } query Q { ... on Widgeet { __typename } }",
+      "Widgeet",
+      None,
+    ),
+    (
+      "input Widget { n: i32 } interface Widgeets { n: i32 } \
+       query Q { ... on Widgeet { __typename } }",
+      "Widgeet",
+      Some("Widgeets"),
+    ),
+    (
+      "enum Widget { A } fragment F on Widgeet { __typename }",
+      "Widgeet",
+      None,
+    ),
+    // What a type argument may be is no matter of the condition.
+    (
+      "type Wrap<T> { n: i32 } enum Widget { A } query Q { ... on Wrap<Widgeet> { n } }",
+      "Widgeet",
+      Some("Widget"),
+    ),
+    (
+      "type Widget { n: i32 } query Q($x: Widgeet) { __typename }",
+      "Widgeet",
+      None,
+    ),
+    (
+      "type Widget { n: i32 } input Widgeets { n: i32 } query Q($x: [Widgeet]) { __typename }",
+      "Widgeet",
+      Some("Widgeets"),
+    ),
+    (
+      "type Widget { n: i32 } query Q { ... on Widgeet::Card { __typename } }",
+      "Widgeet",
+      None,
+    ),
+    (
+      "mod widget { type Card { n: i32 } } query Q { ... on widgeet::Card { __typename } }",
+      "widgeet",
+      Some("widget"),
+    ),
+  ] {
+    let analysis = shop(document);
+    let report = analysis
+      .diagnostics()
+      .iter()
+      .find(|report| slice(document, report.primary()) == at)
+      .unwrap_or_else(|| panic!("{document}: {:#?}", analysis.diagnostics()));
+    let help = report.help().unwrap_or_default();
+    match offered {
+      Some(name) => assert!(
+        help.starts_with(&format!("did you mean `{name}`?")),
+        "{document}: {help}"
+      ),
+      None => assert!(!help.contains("did you mean"), "{document}: {help}"),
+    }
+  }
+}
+
+/// The help of a variable's default that is a value of two members writes nothing that a document
+/// cannot hold.
+#[test]
+fn a_tie_in_a_variables_default_names_what_a_document_holds() {
+  let types = "input A { n: i32 } input B { n: i32 } union U = A | B union N = i8 | i16 \
+               const K: A = { n: 1 }";
+  for (variable, help, taken) in [
+    (
+      "$x: U = { n: 1 }",
+      "name a constant that is declared with a member's type, such as `A`: no type can stand \
+       before a value here",
+      "$x: U = K",
+    ),
+    (
+      "$x: N = 300",
+      "write the number's type after it, `300i16`, or name a constant that is declared with a \
+       member's type, such as `i16`",
+      "$x: N = 300i16",
+    ),
+  ] {
+    let document = |variable: &str| format!("{types} query Q({variable}) {{ __typename }}");
+    let analysis = shop(&document(variable));
+    let helps: Vec<Option<&str>> = analysis
+      .diagnostics()
+      .iter()
+      .filter(|report| report.code().as_str().ends_with("ambiguous-union-value"))
+      .map(|report| report.help())
+      .collect();
+    assert_eq!(helps, [Some(help)], "{variable}");
+    let analysis = shop(&document(taken));
+    assert!(
+      !analysis
+        .diagnostics()
+        .iter()
+        .any(|report| report.code().as_str() != "morandi::validation::all-variables-used"),
+      "{taken}: {:#?}",
+      analysis.diagnostics()
+    );
+  }
 }
 
 /// An operation has a name.
@@ -561,7 +684,7 @@ fn a_variable_is_judged_as_an_argument_is() {
     ),
     (
       "query Q($a: Nothing) { __typename }",
-      &[(UNDEFINED_TYPE, "Nothing")],
+      &[(VARIABLE_TYPE, "Nothing")],
     ),
     (
       "query Q($a: TypeRef) { __typename }",
@@ -603,6 +726,18 @@ fn a_variable_is_judged_as_an_argument_is() {
       "query Q($a: i32 @on_variable @on_variable) { __typename }",
       &[(REPEATED, "@on_variable")],
     ),
+    (
+      "query Q($a: i32 @on_variable(of: \"a\", of: \"b\")) { __typename }",
+      &[(validation::ARGUMENT_UNIQUENESS.as_str(), "of")],
+    ),
+    (
+      "query Q($a: i32 @on_variable(off: \"a\")) { __typename }",
+      &[(validation::ARGUMENT_NAMES.as_str(), "off")],
+    ),
+    (
+      "query Q($a: i32 @on_variable(of: 1)) { __typename }",
+      &[(INVALID_DEFAULT, "1")],
+    ),
   ];
   for &(document, expected) in rows {
     let analysis = shop(document);
@@ -616,6 +751,39 @@ fn a_variable_is_judged_as_an_argument_is() {
       .collect();
     assert_eq!(found, expected, "{document}: {:#?}", analysis.diagnostics());
   }
+}
+
+/// What a visitor of a consumer's reports in a document has a document's codes too, where GraphQL
+/// has a code for the rule on both sides; what it reports in a schema, and a code of its own, stay.
+#[test]
+fn a_consumers_report_has_the_code_of_its_place() {
+  struct Reports;
+  impl Visitor for Reports {
+    fn enter_def(&mut self, cx: &mut Cx<'_>, def: DefId) {
+      let at = cx.model().def(def).location();
+      for code in [schema::UNDEFINED_DIRECTIVE, Code::new("own::code")] {
+        cx.report(Diagnostic::builder(code, at).message("x").build());
+      }
+    }
+  }
+  let analysis = shop("query Q { __typename }");
+  let reports = visit(&analysis, Packages::Supplied, &mut Reports);
+  let model = analysis.model();
+  let query = named(model, Namespace::Operation, "query ^::app::Q").location();
+  for report in &reports {
+    let document = report.primary() == query;
+    let expected = match report.code().as_str() {
+      "own::code" => "own::code",
+      _ if document => "morandi::validation::directives-are-defined",
+      _ => "morandi::schema::undefined-directive",
+    };
+    assert_eq!(report.code().as_str(), expected);
+  }
+  assert!(
+    reports
+      .iter()
+      .any(|report| report.code() == validation::DIRECTIVES_ARE_DEFINED)
+  );
 }
 
 /// None of the language's own directives may stand on a variable, and each that does is told once, by
@@ -672,14 +840,18 @@ fn a_variables_reports_name_it() {
   }
 }
 
-/// A primitive that a document alone writes is there: in a variable's type, in its default's suffix
-/// and in the type a fragment is on.
+/// A primitive that a document alone writes is there: in a variable's type and in the types that a
+/// fragment and an inline fragment are on.
 #[test]
 fn a_document_writes_the_primitives_it_names() {
   for (document, primitive) in [
     ("query Q($a: i16) { __typename }", "^::core::i16"),
     ("query Q($a: [u64!]) { __typename }", "^::core::u64"),
     ("fragment F on Page<i128> { __typename }", "^::core::i128"),
+    (
+      "query Q { products { ... on Page<i64> { next } } }",
+      "^::core::i64",
+    ),
   ] {
     let analysis = shop(document);
     assert!(
@@ -801,16 +973,10 @@ fn a_visitor_reaches_variables_and_conditions() {
 fn a_documents_types_count_for_the_tier() {
   let text = "type Query { a: i32 } type T { a: i32 }";
   for (document, expected) in [
-    (
-      "query Q($a: i32) { __typename } fragment F on T { __typename }",
-      &[][..],
-    ),
-    ("query Q($a: [i32!]) { __typename }", &[(TIER, "[i32!]")]),
+    ("query Q($a: i32) { a } fragment F on T { a }", &[][..]),
+    ("query Q($a: [i32!]) { a }", &[(TIER, "[i32!]")]),
     // `@heap` has no meaning on a variable: it is refused there, and asks nothing of the tier.
-    (
-      "query Q($a: i32 @heap) { __typename }",
-      &[(LOCATION, "heap")],
-    ),
+    ("query Q($a: i32 @heap) { a }", &[(LOCATION, "heap")]),
   ] {
     let root: Package<&str> = Package::new("app", Layout::Flat, Tier::Core).with_files([
       SourceFile::new("a.graphqlx", text),
@@ -823,14 +989,15 @@ fn a_documents_types_count_for_the_tier() {
     assert_eq!(query.tier() == Tier::Core, !listed, "{document}");
   }
   let analysis = shop(
-    "fragment F on Product { __typename } fragment G on Stock { __typename } \
+    "fragment F on Product { __typename } fragment G on Stock { count } \
      query Q($a: id) { __typename }",
   );
   let model = analysis.model();
   for (namespace, name, tier) in [
     (Namespace::Type, "^::app::F", Tier::Std),
     (Namespace::Type, "^::app::G", Tier::Core),
-    (Namespace::Operation, "query ^::app::Q", Tier::Alloc),
+    // The root that it asks holds a map.
+    (Namespace::Operation, "query ^::app::Q", Tier::Std),
   ] {
     assert_eq!(named(model, namespace, name).tier(), tier, "{name}");
   }

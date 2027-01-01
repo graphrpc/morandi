@@ -885,26 +885,50 @@ fn a_hexadecimal_letter_after_the_exponent_is_the_lexers_refusal() {
 }
 
 #[test]
-fn id_takes_a_string_or_a_32_bit_integer() {
+fn id_takes_a_string_or_an_integer_of_any_size() {
   let text = "input D {\n  a: ID = \"x\"\n  b: ID = 7\n  c: ID = 2147483648\n  d: ID = 1.5\n}\n";
   let analysis = analyze_text(text, &Limits::new());
   let schema = schema_file(&analysis);
   assert_eq!(
     found(&analysis),
-    [
-      (DEFAULT, after(schema, text, "c: ID = ", "2147483648")),
-      (DEFAULT, after(schema, text, "d: ID = ", "1.5")),
-    ]
+    [(DEFAULT, after(schema, text, "d: ID = ", "1.5"))]
   );
   let model = analysis.model();
   assert_eq!(shown_default(model, "D", "a"), "String \"x\"");
   assert_eq!(shown_default(model, "D", "b"), "Int 7");
-  for name in ["a", "b"] {
+  assert_eq!(shown_default(model, "D", "c"), "Int 2147483648");
+  for name in ["a", "b", "c"] {
     assert_eq!(
       model.value(default(model, "D", name)).ty(),
       member_ty(model, input_field(model, "D", name))
     );
   }
+}
+
+/// An `id` is its digits, whatever their number is and in whatever radix they are written: two that
+/// spell one are one element of a set.
+#[test]
+fn an_id_of_any_size_is_its_digits() {
+  let wide = "340282366920938463463374607431768211456";
+  let hex = format!("0x1{}", "0".repeat(32));
+  for (one, other, same) in [
+    ("3000000000", "\"3000000000\"", true),
+    ("-3000000000", "\"-3000000000\"", true),
+    (wide, hex.as_str(), true),
+    (wide, &format!("\"{wide}\""), true),
+    (hex.as_str(), "\"1000000000\"", false),
+    ("0x0", "\"0\"", true),
+  ] {
+    let text = format!("input D {{ a: HashSet<id> = set!{{{one}, {other}}} }}");
+    let analysis = analyze_text(&text, &Limits::new());
+    assert_eq!(clean(&analysis), !same, "{text}: {:#?}", found(&analysis));
+  }
+  // What it costs to write a long one in decimal is paid for.
+  let text = format!("input D {{ a: id = 0x{} }}", "f".repeat(4000));
+  let limits = Limits::new().with_max_value_steps(1000);
+  let analysis = analyze_text(&text, &limits);
+  assert_eq!(found(&analysis).len(), 1, "{:#?}", found(&analysis));
+  assert!(clean(&analyze_text(&text, &Limits::new())));
 }
 
 #[test]

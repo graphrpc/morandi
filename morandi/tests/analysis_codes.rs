@@ -437,14 +437,89 @@ fn every_registered_code_is_reported_or_listed() {
 /// rule it is, and a document that makes the analysis report it.
 const SHARED_VALIDATION: &[(Code, Rule, &str)] = &[
   (
+    validation::OPERATION_TYPE_EXISTENCE,
+    Rule::OperationTypeExistence,
+    "mutation M { a }",
+  ),
+  (
     validation::OPERATION_NAME_UNIQUENESS,
     Rule::OperationNameUniqueness,
     "query Q { a } query Q { a }",
   ),
   (
+    validation::FIELD_SELECTIONS,
+    Rule::FieldSelections,
+    "query Q { b }",
+  ),
+  (
+    validation::LEAF_FIELD_SELECTIONS,
+    Rule::LeafFieldSelections,
+    "query Q { a { b } }",
+  ),
+  (
+    validation::ARGUMENT_NAMES,
+    Rule::ArgumentNames,
+    "query Q { a(b: 1) }",
+  ),
+  (
+    validation::ARGUMENT_UNIQUENESS,
+    Rule::ArgumentUniqueness,
+    "type A { a(b: Int): Int } fragment F on A { a(b: 1, b: 2) }",
+  ),
+  (
+    validation::REQUIRED_ARGUMENTS,
+    Rule::RequiredArguments,
+    "type A { a(b: Int!): Int } fragment F on A { a }",
+  ),
+  (
     validation::FRAGMENT_NAME_UNIQUENESS,
     Rule::FragmentNameUniqueness,
     "fragment F on Query { a } fragment F on Query { a }",
+  ),
+  (
+    validation::FRAGMENT_SPREAD_TYPE_EXISTENCE,
+    Rule::FragmentSpreadTypeExistence,
+    "fragment F on Nowhere { a }",
+  ),
+  (
+    validation::FRAGMENTS_ON_COMPOSITE_TYPES,
+    Rule::FragmentsOnCompositeTypes,
+    "fragment F on Int { a }",
+  ),
+  (
+    validation::VALUES_OF_CORRECT_TYPE,
+    Rule::ValuesOfCorrectType,
+    "query Q($a: Int = true) { a }",
+  ),
+  (
+    validation::INPUT_OBJECT_FIELD_NAMES,
+    Rule::InputObjectFieldNames,
+    "input I { a: Int } query Q($a: I = {b: 1}) { a }",
+  ),
+  (
+    validation::INPUT_OBJECT_FIELD_UNIQUENESS,
+    Rule::InputObjectFieldUniqueness,
+    "input I { a: Int } query Q($a: I = {a: 1, a: 2}) { a }",
+  ),
+  (
+    validation::INPUT_OBJECT_REQUIRED_FIELDS,
+    Rule::InputObjectRequiredFields,
+    "input I { a: Int! } query Q($a: I = {}) { a }",
+  ),
+  (
+    validation::DIRECTIVES_ARE_DEFINED,
+    Rule::DirectivesAreDefined,
+    "query Q($a: Int @b) { a }",
+  ),
+  (
+    validation::DIRECTIVES_ARE_IN_VALID_LOCATIONS,
+    Rule::DirectivesAreInValidLocations,
+    "query Q($a: Int @skip(if: true)) { a }",
+  ),
+  (
+    validation::DIRECTIVES_ARE_UNIQUE_PER_LOCATION,
+    Rule::DirectivesAreUniquePerLocation,
+    "directive @d on VARIABLE_DEFINITION query Q($a: Int @d @d) { a }",
   ),
   (
     validation::VARIABLE_UNIQUENESS,
@@ -455,6 +530,11 @@ const SHARED_VALIDATION: &[(Code, Rule, &str)] = &[
     validation::VARIABLES_ARE_INPUT_TYPES,
     Rule::VariablesAreInputTypes,
     "query Q($a: Query) { a }",
+  ),
+  (
+    validation::NO_SCHEMA_INTROSPECTION,
+    Rule::NoSchemaIntrospection,
+    "query Q { __schema { a } }",
   ),
 ];
 

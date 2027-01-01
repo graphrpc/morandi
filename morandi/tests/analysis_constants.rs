@@ -625,6 +625,7 @@ fn constants_match_by_value_across_scalar_types() {
                 as_f64: f64 = KB\n\
                 as_f32: f32 = KB\n\
                 as_id: id = KB\n\
+                wide_id: id = BIG_ID\n\
                 as_nz: NonZeroU32 = KB\n\
                 s_id: id = MSG\n\
                 s_bytes: bytes = MSG\n\
@@ -637,14 +638,13 @@ fn constants_match_by_value_across_scalar_types() {
               input Bad {\n\
                 narrow: u8 = KB\n\
                 nz_zero: NonZeroU32 = ZERO\n\
-                wide_id: id = BIG_ID\n\
                 non_null: i32! = NOTHING\n\
               }\n";
   let analysis = analyze_text(text);
   let diags = reported(&analysis);
   assert_eq!(
     diags.iter().map(|d| d.code().as_str()).collect::<Vec<_>>(),
-    [WIDTH, ZERO, DEFAULT, DEFAULT]
+    [WIDTH, ZERO, DEFAULT]
   );
   // Every constant mismatch is labelled at the constant's definition.
   for d in &diags {
