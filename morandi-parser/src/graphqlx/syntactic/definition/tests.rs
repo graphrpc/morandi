@@ -688,3 +688,221 @@ fn package_methods_read_executables_while_type_system_functions_refuse_them() {
     );
   }
 }
+
+#[test]
+fn field_definition_handles_all_optional_combinations_and_errors() {
+  struct Case {
+    source: &'static str,
+    described: bool,
+    has_args: bool,
+    has_default: bool,
+    directives: usize,
+  }
+
+  let cases = [
+    Case {
+      source: "id: ID!",
+      described: false,
+      has_args: false,
+      has_default: false,
+      directives: 0,
+    },
+    Case {
+      source: "\"doc\" name: String",
+      described: true,
+      has_args: false,
+      has_default: false,
+      directives: 0,
+    },
+    Case {
+      source: "\"\"\"doc\"\"\" title: String",
+      described: true,
+      has_args: false,
+      has_default: false,
+      directives: 0,
+    },
+    Case {
+      source: "count: Int = 0",
+      described: false,
+      has_args: false,
+      has_default: true,
+      directives: 0,
+    },
+    Case {
+      source: "tag: String @a @b(x: 1)",
+      described: false,
+      has_args: false,
+      has_default: false,
+      directives: 2,
+    },
+    Case {
+      source: "\"doc\" rank: Int = 1 @a @b",
+      described: true,
+      has_args: false,
+      has_default: true,
+      directives: 2,
+    },
+    Case {
+      source: "find(id: ID!): User",
+      described: false,
+      has_args: true,
+      has_default: false,
+      directives: 0,
+    },
+    Case {
+      source: "find(id: ID!): Int = 1",
+      described: false,
+      has_args: true,
+      has_default: true,
+      directives: 0,
+    },
+    Case {
+      source: "find(id: ID!): User @a",
+      described: false,
+      has_args: true,
+      has_default: false,
+      directives: 1,
+    },
+    Case {
+      source: "\"doc\" find(id: ID!): Int = 1 @a",
+      described: true,
+      has_args: true,
+      has_default: true,
+      directives: 1,
+    },
+  ];
+
+  for case in cases {
+    let field = drive_str(ast::FieldDefinition::graphqlx, case.source).expect(case.source);
+    assert_eq!(
+      field.span(),
+      &SimpleSpan::new(0, case.source.len()),
+      "{}",
+      case.source
+    );
+    assert_eq!(field.node().span(), field.span(), "{}", case.source);
+    assert_eq!(
+      field.description().is_some(),
+      case.described,
+      "{}",
+      case.source
+    );
+    assert_eq!(
+      field.node().arguments_definition().is_some(),
+      case.has_args,
+      "{}",
+      case.source
+    );
+    assert_eq!(
+      field.node().default_value().is_some(),
+      case.has_default,
+      "{}",
+      case.source
+    );
+    assert_eq!(
+      field
+        .node()
+        .directives()
+        .map_or(0, |dirs| dirs.directives().len()),
+      case.directives,
+      "{}",
+      case.source
+    );
+
+    let field_bytes =
+      drive_slice(ast::FieldDefinition::graphqlx, case.source.as_bytes()).expect(case.source);
+    assert_eq!(field_bytes.span(), field.span(), "{}", case.source);
+
+    let enclosed = std::format!("{{{}}}", case.source);
+    let fields = drive_str(ast::FieldsDefinition::graphqlx, &enclosed).expect(&enclosed);
+    assert_eq!(fields.field_definitions().len(), 1, "{enclosed}");
+    let member = &fields.field_definitions()[0];
+    assert_eq!(
+      member.span(),
+      &SimpleSpan::new(1, 1 + case.source.len()),
+      "{enclosed}"
+    );
+    assert_eq!(member.description().is_some(), case.described, "{enclosed}");
+    assert_eq!(
+      member.node().arguments_definition().is_some(),
+      case.has_args,
+      "{enclosed}"
+    );
+    assert_eq!(
+      member.node().default_value().is_some(),
+      case.has_default,
+      "{enclosed}"
+    );
+    assert_eq!(
+      member
+        .node()
+        .directives()
+        .map_or(0, |dirs| dirs.directives().len()),
+      case.directives,
+      "{enclosed}"
+    );
+
+    let fields_bytes =
+      drive_slice(ast::FieldsDefinition::graphqlx, enclosed.as_bytes()).expect(&enclosed);
+    assert_eq!(fields_bytes.field_definitions().len(), 1, "{enclosed}");
+  }
+
+  for (source, expected, found, span) in [
+    ("", Expectation::Name, None, SimpleSpan::new(0, 0)),
+    (
+      ":",
+      Expectation::Name,
+      Some(SyntacticTokenKind::Colon),
+      SimpleSpan::new(0, 1),
+    ),
+    (
+      "\"doc\" :",
+      Expectation::Name,
+      Some(SyntacticTokenKind::Colon),
+      SimpleSpan::new(6, 7),
+    ),
+    (
+      "f Int",
+      Expectation::Colon,
+      Some(SyntacticTokenKind::Identifier),
+      SimpleSpan::new(2, 5),
+    ),
+    (
+      "f(a: Int) Int",
+      Expectation::Colon,
+      Some(SyntacticTokenKind::Identifier),
+      SimpleSpan::new(10, 13),
+    ),
+  ] {
+    let error = drive_str(ast::FieldDefinition::graphqlx, source)
+      .expect_err(source)
+      .into_iter()
+      .next()
+      .expect("typed error");
+    assert_eq!(error.span(), span, "{source}");
+    assert!(
+      matches!(
+        error.into_data(),
+        ErrorData::UnexpectedToken(unexpected)
+          if unexpected.expected() == &expected && unexpected.found().copied() == found
+      ),
+      "{source}"
+    );
+  }
+
+  let empty_err = drive_str(ast::FieldsDefinition::graphqlx, "{}")
+    .expect_err("empty fields definition")
+    .into_iter()
+    .next()
+    .expect("typed error");
+  assert_eq!(empty_err.span(), SimpleSpan::new(1, 2));
+  assert!(matches!(
+    empty_err.into_data(),
+    ErrorData::UnexpectedToken(unexpected)
+      if unexpected.expected() == &Expectation::Name
+        && unexpected.found().copied() == Some(SyntacticTokenKind::RBrace)
+  ));
+
+  assert!(drive_str(ast::FieldDefinition::graphqlx, "f: Int = 1 + 2").is_err());
+  assert!(drive_str(ast::FieldsDefinition::graphqlx, "{ f: Int = 1 + 2 }").is_err());
+}
