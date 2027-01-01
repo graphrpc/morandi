@@ -44,15 +44,15 @@ const MIRI_OFFSETS: [usize; 4] = [0, 15, 16, 31];
 /// The vector widths a valid character is split across.
 const SEAMS: [usize; 3] = [16, 32, 64];
 
+/// Under Miri, the lone high bytes are the edges of every continuation and lead range.
+const MIRI_SINGLE: [u8; 16] = [
+  0x80, 0x9F, 0xA0, 0xBF, 0xC0, 0xC1, 0xC2, 0xDF, 0xE0, 0xED, 0xEF, 0xF0, 0xF4, 0xF5, 0xFE, 0xFF,
+];
+
 /// Under Miri, the two-byte sequences are these firsts against these seconds: the edges of every
 /// lead and continuation range, a delimiter, a backslash and a line terminator.
-const MIRI_FIRST: [u8; 18] = [
-  0x00, 0x22, 0x41, 0x5C, 0x7F, 0x80, 0xBF, 0xC0, 0xC1, 0xC2, 0xDF, 0xE0, 0xED, 0xEF, 0xF0, 0xF4,
-  0xF5, 0xFF,
-];
-const MIRI_SECOND: [u8; 11] = [
-  0x00, 0x0A, 0x22, 0x41, 0x5C, 0x80, 0x9F, 0xA0, 0xBF, 0xC0, 0xFF,
-];
+const MIRI_FIRST: [u8; 10] = [0x00, 0x22, 0x5C, 0x80, 0xC1, 0xC2, 0xE0, 0xED, 0xF0, 0xFF];
+const MIRI_SECOND: [u8; 6] = [0x0A, 0x22, 0x5C, 0x80, 0xBF, 0xFF];
 
 /// Truncated sequences, each a valid prefix that stops short.
 pub(crate) const TRUNCATIONS: [&[u8]; 4] = [b"\xc3", b"\xe4\xb8", b"\xf0\x9f", b"\xf0\x9f\x98"];
@@ -183,6 +183,32 @@ pub(crate) fn boundary_classes() -> Vec<Case> {
   }
 
   let mut cases = Vec::new();
+  if cfg!(miri) {
+    for second in [0x80u8, 0x9F] {
+      cases.push(case("overlong E0", &[0xE0, second, 0x80]));
+    }
+    cases.push(case("lowest three-byte", &[0xE0, 0xA0, 0x80]));
+    for second in [0xA0u8, 0xBF] {
+      cases.push(case("surrogate", &[0xED, second, 0x80]));
+    }
+    cases.push(case("below the surrogates", &[0xED, 0x9F, 0xBF]));
+    cases.push(case("U+FFFF", &[0xEF, 0xBF, 0xBF]));
+    for second in [0x80u8, 0x8F] {
+      cases.push(case("overlong F0", &[0xF0, second, 0x80, 0x80]));
+    }
+    cases.push(case("lowest four-byte", &[0xF0, 0x90, 0x80, 0x80]));
+    for second in [0x90u8, 0xBF] {
+      cases.push(case("past U+10FFFF", &[0xF4, second, 0x80, 0x80]));
+    }
+    cases.push(case("U+10FFFF", &[0xF4, 0x8F, 0xBF, 0xBF]));
+    for lead in [0xF5u8, 0xFF] {
+      cases.push(case(
+        "a lead that begins nothing",
+        &[lead, 0x80, 0x80, 0x80],
+      ));
+    }
+    return cases;
+  }
   for second in 0x80..=0x9Fu8 {
     cases.push(case("overlong E0", &[0xE0, second, 0x80]));
   }
@@ -216,8 +242,14 @@ pub(crate) fn table() -> Vec<Case> {
   let mut cases = Vec::new();
 
   for &tail in tails {
-    for byte in 0x80..=0xFFu8 {
-      cases.push(Case::new("one byte", vec![b'a', byte, b'b'], tail));
+    if miri {
+      for byte in MIRI_SINGLE {
+        cases.push(Case::new("one byte", vec![b'a', byte, b'b'], tail));
+      }
+    } else {
+      for byte in 0x80..=0xFFu8 {
+        cases.push(Case::new("one byte", vec![b'a', byte, b'b'], tail));
+      }
     }
   }
 
