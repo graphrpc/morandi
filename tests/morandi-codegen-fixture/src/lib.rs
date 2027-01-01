@@ -48,6 +48,16 @@ impl<Row, Ty> Column<Row, Ty> {
 #[derive(Debug, Clone)]
 pub struct Inline<T>(pub T);
 
+/// A custom wrapper around `u64` whose own serde decides its wire form under `@repr`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct CustomWide(pub u64);
+
+/// A generic scalar wrapper whose own serde decides its wire form.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct Ref<T>(pub T);
+
 /// The types of the fixture's own that the `facts` tree says something of.
 pub mod facts_types {
   use core::{borrow::Borrow, marker::PhantomData};
@@ -459,6 +469,76 @@ pub mod aliases {
 )]
 pub mod arguments {
   include!(concat!(env!("OUT_DIR"), "/arguments.rs"));
+}
+
+#[allow(
+  dead_code,
+  missing_docs,
+  unused_qualifications,
+  clippy::style,
+  clippy::complexity,
+  clippy::perf,
+  clippy::pedantic,
+  clippy::nursery
+)]
+pub mod lowered {
+  include!(concat!(env!("OUT_DIR"), "/lowered.rs"));
+}
+
+#[allow(
+  dead_code,
+  missing_docs,
+  unused_qualifications,
+  clippy::style,
+  clippy::complexity,
+  clippy::perf,
+  clippy::pedantic,
+  clippy::nursery
+)]
+pub mod lowered_native {
+  include!(concat!(env!("OUT_DIR"), "/lowered_native.rs"));
+}
+
+#[allow(
+  dead_code,
+  missing_docs,
+  unused_qualifications,
+  clippy::style,
+  clippy::complexity,
+  clippy::perf,
+  clippy::pedantic,
+  clippy::nursery
+)]
+pub mod lowered_serialize {
+  include!(concat!(env!("OUT_DIR"), "/lowered_serialize.rs"));
+}
+
+#[allow(
+  dead_code,
+  missing_docs,
+  unused_qualifications,
+  clippy::style,
+  clippy::complexity,
+  clippy::perf,
+  clippy::pedantic,
+  clippy::nursery
+)]
+pub mod lowered_deserialize {
+  include!(concat!(env!("OUT_DIR"), "/lowered_deserialize.rs"));
+}
+
+#[allow(
+  dead_code,
+  missing_docs,
+  unused_qualifications,
+  clippy::style,
+  clippy::complexity,
+  clippy::perf,
+  clippy::pedantic,
+  clippy::nursery
+)]
+pub mod lowered_root {
+  include!(concat!(env!("OUT_DIR"), "/lowered_root.rs"));
 }
 
 #[allow(

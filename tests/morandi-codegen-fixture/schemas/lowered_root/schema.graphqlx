@@ -1,0 +1,31 @@
+schema @repr(for: HashMap, lang: "rust", type: "BTreeMap")
+       @repr(for: SchemaRef, lang: "rust", type: "crate::Ref") {
+  query: Page<Ref<u64!>!>
+}
+
+scalar Ref<T> @extern(lang: "rust", type: "crate::Ref")
+scalar SchemaRef<T>
+
+type Page<T> {
+  n: T
+  wide: u64!
+}
+
+interface Node<T> {
+  id: T
+}
+
+type Item implements Node<u64!> {
+  id: u64!
+}
+
+type RoutedMap {
+  entries: HashMap<u64, bytes!>!
+  positionRepr: HashMap<u64, bytes!>! @repr(lang: "rust", type: "BTreeMap<u64, ::packvec::Bytes>")
+}
+
+type RoutedScalar {
+  direct: Ref<u64!>!
+  list: [Ref<[u64!]!>!]!
+  schemaRouted: SchemaRef<u64!>!
+}
