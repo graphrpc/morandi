@@ -129,7 +129,9 @@ morandi::schema::circular-one-of-input-field denied
 morandi::schema::input-object-default-value-cycle denied
 morandi::validation::operation-type-existence denied
 morandi::validation::operation-name-uniqueness denied
+morandi::validation::single-root-field denied
 morandi::validation::field-selections denied
+morandi::validation::field-selection-merging denied
 morandi::validation::leaf-field-selections denied
 morandi::validation::argument-names denied
 morandi::validation::argument-uniqueness denied
@@ -149,6 +151,7 @@ morandi::validation::directives-are-in-valid-locations denied
 morandi::validation::directives-are-unique-per-location denied
 morandi::validation::variable-uniqueness denied
 morandi::validation::variables-are-input-types denied
+morandi::validation::all-variable-uses-defined denied
 morandi::validation::all-variables-used denied
 morandi::validation::all-variable-usages-are-allowed denied
 morandi::validation::no-schema-introspection denied

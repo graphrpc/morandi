@@ -447,9 +447,19 @@ const SHARED_VALIDATION: &[(Code, Rule, &str)] = &[
     "query Q { a } query Q { a }",
   ),
   (
+    validation::SINGLE_ROOT_FIELD,
+    Rule::SingleRootField,
+    "type Subscription { a: Int b: Int } subscription S { a b }",
+  ),
+  (
     validation::FIELD_SELECTIONS,
     Rule::FieldSelections,
     "query Q { b }",
+  ),
+  (
+    validation::FIELD_SELECTION_MERGING,
+    Rule::FieldSelectionMerging,
+    "extend type Query { b: Int } query Q { a a: b }",
   ),
   (
     validation::LEAF_FIELD_SELECTIONS,
@@ -545,6 +555,11 @@ const SHARED_VALIDATION: &[(Code, Rule, &str)] = &[
     validation::VARIABLES_ARE_INPUT_TYPES,
     Rule::VariablesAreInputTypes,
     "extend type Query { b(c: Int): Int } query Q($a: Query) { b(c: $a) }",
+  ),
+  (
+    validation::ALL_VARIABLE_USES_DEFINED,
+    Rule::AllVariableUsesDefined,
+    "extend type Query { b(c: Int): Int } query Q { b(c: $d) }",
   ),
   (
     validation::ALL_VARIABLES_USED,

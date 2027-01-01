@@ -855,7 +855,8 @@ fn a_directives_name_makes_no_type() {
   }
 }
 
-/// What was found of an operation is said, also where the steps run out in a later one.
+/// What was found of an operation is said, also where the steps run out in a later one, or when a
+/// plan is made behind them all.
 #[test]
 fn an_unused_variable_is_told_where_a_later_operation_runs_out() {
   let text = "type Query { f: bool } query A($x: bool) { __typename } \
@@ -867,7 +868,8 @@ fn an_unused_variable_is_told_where_a_later_operation_runs_out() {
     reported(&analyze(&root, &[], &limits, &Options::new()), text)
   };
   assert_eq!(found(2), [(UNUSED, "$x"), (LIMIT, "B")]);
-  assert_eq!(found(3), [(UNUSED, "$x")]);
+  assert_eq!(found(3), [(LIMIT, "A"), (UNUSED, "$x")]);
+  assert_eq!(found(64), [(UNUSED, "$x")]);
 }
 
 /// A mistake in an operation keeps nobody from being told another: what a rule says of a variable

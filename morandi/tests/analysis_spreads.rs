@@ -1497,13 +1497,16 @@ fn the_steps_of_looking_for_an_object() {
 /// where they share none: what one more fragment costs is itself and what is looked at for it.
 #[test]
 fn a_fragment_pays_for_what_is_looked_at() {
+  // A fragment that spreads itself is told once all are held against types, and takes no step: what
+  // is asked behind that takes steps of its own.
   let steps = |text: &str| {
+    let text = &format!("{text} fragment Loop on Nope {{ ...Loop }}");
     let runs_out = |max: u32| {
       let limits = Limits::new().with_max_selection_steps(max);
-      analyze_files(Layout::Flat, &[("a.graphqlx", text)], &limits)
+      !analyze_files(Layout::Flat, &[("a.graphqlx", text)], &limits)
         .diagnostics()
         .iter()
-        .any(|report: &Diagnostic| report.code().as_str() == LIMIT)
+        .any(|report: &Diagnostic| report.code().as_str() == CIRCLE)
     };
     let (mut short, mut enough) = (0, 4096);
     assert!(runs_out(short) && !runs_out(enough), "{text}");
@@ -1534,15 +1537,16 @@ fn a_fragment_pays_for_what_is_looked_at() {
       "U",
       3,
     ),
-    // `J<string>` is one more instantiation that is written, each of which is looked at for the
-    // objects. Then one pair of interfaces, and the one generic object that both have. It is one
-    // definition with two entries. The first is `I<T>`, a type and its argument. Of the two that may
-    // be `J<T>` one is, and it is a type and its argument, beside what is known of the one of `T`.
+    // `J<string>` and `string` are two more types that are written, each of which is looked at for
+    // the objects that it leads to. Then one pair of interfaces, and the one generic object that
+    // both have. It is one definition with two entries. The first is `I<T>`, a type and its argument.
+    // Of the two that may be `J<T>` one is, and it is a type and its argument, beside what is known
+    // of the one of `T`.
     (
       "type Query { place: I<i32> } interface I<T> { a: T } interface J<T> { a: T } \
        type G<T> implements I<T> & J<T> { a: T }",
       "J<string>",
-      1 + 1 + 1 + (1 + 2) + 2 + 2 + 1 + 2,
+      2 + 1 + 1 + (1 + 2) + 2 + 2 + 1 + 2,
     ),
   ] {
     let document = |fragments: usize| {

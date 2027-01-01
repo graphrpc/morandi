@@ -291,7 +291,7 @@ fn a_place_of_another_analysis_is_refused() {
     .place()
     .expect("the query is planned");
   let root: Package<&str> = Package::new("app", Layout::Flat, Tier::Std)
-    .with_files([SourceFile::new("shop.graphqlx", TEXT)]);
+    .with_files([SourceFile::new("shop.graphqlx", "type Query { a: i32 }")]);
   let other = analyze(&root, &[], &Limits::new(), &Options::new());
   let _ = other.model().place(place);
 }
