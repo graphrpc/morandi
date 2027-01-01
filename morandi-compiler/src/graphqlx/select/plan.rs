@@ -609,8 +609,9 @@ impl Planner<'_, '_, '_, '_, '_> {
     Ok(())
   }
 
-  /// What `application` asks for its selection to be there, when it is a `@skip` or an `@include`:
-  /// nothing, where that was refused.
+  /// What `application` asks for its selection to be there, when it is a `@skip` or an `@include`, by
+  /// its argument `if`: a program can declare the directive with others, in any order. Nothing, where
+  /// that was refused.
   fn condition(&mut self, application: ApplicationId) -> Option<Condition> {
     self.select.types.tick();
     let model = self.select.builder.so_far();
@@ -625,7 +626,11 @@ impl Planner<'_, '_, '_, '_, '_> {
     } else {
       return None;
     };
-    let given = applied.arguments().iter().next();
+    let given = applied.arguments().iter().find(|given| {
+      let builder = &*self.select.builder;
+      let name = builder.member_name(given.argument());
+      name.is_some_and(|name: Sym| builder.spelling(name) == b"if")
+    });
     Some(match given.map(|given| model.value(given.value()).kind()) {
       Some(ValueKind::Bool(value)) if value != wanted => Condition::Never,
       Some(ValueKind::Variable(variable)) => Condition::If(Asks {

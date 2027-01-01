@@ -585,6 +585,21 @@ fn the_plan_of_small_documents() {
 ",
     ),
     (
+      "a condition is asked by its `if`, whatever else the program lets the directive take",
+      "directive @include(extra: bool, if: bool!) on FIELD | FRAGMENT_SPREAD | INLINE_FRAGMENT \
+       directive @skip(extra: bool! = false, if: bool!) on FIELD \
+       query Q($a: bool!) { shop { name @include(if: false, extra: true) id @skip(if: true) \
+       owner @include(extra: false, if: $a) { id } } }",
+      "\
+[Query]
+  shop -> Shop!
+    [Shop]
+      owner -> Customer! if a
+        [Customer]
+          id -> id!
+",
+    ),
+    (
       "a fragment that another brings, and one that comes twice",
       "fragment A on Product { id ...B } fragment B on Product { name } \
        query Q($a: bool!) { products { ...A ...B @include(if: $a) } }",
