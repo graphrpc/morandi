@@ -105,7 +105,7 @@ fn canonical_keys_join_what_section_3_4_lists() {
 
 #[test]
 fn the_builtin_table_is_section_5_2s() {
-  let facts = Facts::builtin(Tier::Std);
+  let facts = Facts::builtin(Tier::Std, &parse_quote!(::packvec));
 
   for ty in [
     parse_quote!(::core::primitive::bool),
@@ -183,7 +183,7 @@ fn the_builtin_table_is_section_5_2s() {
 
 #[test]
 fn the_std_alternatives_carry_their_facts() {
-  let facts = Facts::builtin(Tier::Std);
+  let facts = Facts::builtin(Tier::Std, &parse_quote!(::packvec));
 
   let string = facts.get_type(&parse_quote!(String)).expect("String fact");
   let string_view = string.view().expect("String view");
@@ -212,7 +212,7 @@ fn the_std_alternatives_carry_their_facts() {
   assert!(vec_u8.is_default());
 
   // Alloc tier spells `::alloc::` paths for the std alternatives.
-  let alloc_facts = Facts::builtin(Tier::Alloc);
+  let alloc_facts = Facts::builtin(Tier::Alloc, &parse_quote!(::packvec));
   let alloc_str = alloc_facts
     .get_type(&parse_quote!(String))
     .expect("alloc String fact");
@@ -226,7 +226,7 @@ fn the_std_alternatives_carry_their_facts() {
   );
 
   // Core tier must not record std/alloc `String` or `Vec<u8>` paths.
-  let core_facts = Facts::builtin(Tier::Core);
+  let core_facts = Facts::builtin(Tier::Core, &parse_quote!(::packvec));
   assert!(core_facts.get_type(&parse_quote!(String)).is_none());
   assert!(
     core_facts
@@ -494,5 +494,111 @@ fn a_stated_packages_strings_are_spelled_from_outside() {
       .collect();
     assert_eq!(found, expected, "{said}: {:#?}", output.diagnostics());
     assert_eq!(output.file().is_some(), refused.is_none(), "{said}");
+  }
+}
+
+/// A path means packvec's type where the output reaches it, however long and whatever it is called, and
+/// where the crate itself is. A module of that name elsewhere is another's.
+#[test]
+fn packvec_is_known_by_its_path() {
+  use super::{Packvec, packvec_type};
+
+  let configured: Path = parse_quote!(::kit::texts);
+  for (path, meant) in [
+    (parse_quote!(::kit::texts::Utf8Bytes), Some(Packvec::Text)),
+    (parse_quote!(kit::texts::Bytes), Some(Packvec::Bytes)),
+    (parse_quote!(::packvec::Bytes), Some(Packvec::Bytes)),
+    (parse_quote!(::kit::texts::Other), None),
+    (parse_quote!(::other::packvec::Bytes), None),
+    (parse_quote!(::kit::texts::Bytes<u8>), None),
+    (parse_quote!(Bytes), None),
+  ] {
+    let path: Path = path;
+    assert_eq!(
+      packvec_type(&path, &configured),
+      meant,
+      "{}",
+      quote::quote!(#path)
+    );
+  }
+}
+
+/// `morandi_resolver` re-exports types of two other crates, and each of those has one key and one meaning by
+/// whichever path it is written.
+#[test]
+fn a_re_exported_type_is_the_one_of_its_own_crate() {
+  use super::{Packvec, origin, packvec_type};
+
+  let elsewhere: Path = parse_quote!(::kit::texts);
+  for (paths, meant) in [
+    (
+      [
+        "::packvec::Utf8Bytes",
+        "::morandi_resolver::Utf8Bytes",
+        "morandi_resolver::__private::packvec::Utf8Bytes",
+      ],
+      Some(Packvec::Text),
+    ),
+    (
+      [
+        "packvec::Bytes",
+        "::morandi_resolver::__private::packvec::Bytes",
+        "::r#morandi_resolver::__private::packvec::Bytes",
+      ],
+      Some(Packvec::Bytes),
+    ),
+    (
+      [
+        "::vitrina::Presence<::packvec::Utf8Bytes>",
+        "::morandi_resolver::Presence<::morandi_resolver::Utf8Bytes>",
+        "::morandi_resolver::__private::vitrina::Presence<packvec::Utf8Bytes>",
+      ],
+      None,
+    ),
+  ] {
+    let first = canonical(&syn::parse_str(paths[0]).expect("a type"));
+    for text in paths {
+      let path: Path = syn::parse_str(text).expect("a path");
+      assert_eq!(packvec_type(&path, &elsewhere), meant, "{text}");
+      assert_eq!(
+        canonical(&syn::parse_str(text).expect("a type")),
+        first,
+        "{text}"
+      );
+      #[cfg(feature = "resolver")]
+      assert_eq!(
+        super::is_presence(&path, &elsewhere),
+        meant.is_none(),
+        "{text}"
+      );
+    }
+  }
+
+  // Neither a `r#` that a name does not need nor an empty list of arguments makes another type.
+  let text = canonical(&parse_quote!(::packvec::Utf8Bytes));
+  for ty in [
+    parse_quote!(::packvec::r#Utf8Bytes),
+    parse_quote!(::packvec::Utf8Bytes<>),
+    parse_quote!(::morandi_resolver::r#Utf8Bytes),
+    parse_quote!(::morandi_resolver::__private::r#packvec::r#Utf8Bytes::<>),
+  ] {
+    assert_eq!(canonical(&ty), text);
+  }
+  let bytes: Path = parse_quote!(::morandi_resolver::__private::packvec::Bytes<>);
+  assert_eq!(packvec_type(&bytes, &elsewhere), Some(Packvec::Bytes));
+  let keyword: Path = parse_quote!(::kit::r#type::r#gen);
+  assert_eq!(*origin(&keyword), keyword);
+
+  // What the crate has of its own, and another's module of that name, are as they are written.
+  for text in [
+    "::morandi_resolver::Object",
+    "::morandi_resolver::__private::packvec",
+    "::morandi_resolver::text::Utf8Bytes",
+    "::other::morandi_resolver::Utf8Bytes",
+    "::morandi_resolver::__private::other::Bytes",
+  ] {
+    let path: Path = syn::parse_str(text).expect("a path");
+    assert_eq!(*origin(&path), path, "{text}");
+    assert_eq!(packvec_type(&path, &elsewhere), None, "{text}");
   }
 }

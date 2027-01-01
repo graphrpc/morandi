@@ -1,0 +1,7 @@
+input Node { next: Node }
+
+const A: Node = { next: { next: { next: { next: { next: { next: { next: {} } } } } } } }
+const B: Node = { next: { next: { next: { next: { next: { next: { next: { next: A } } } } } } } }
+const C: Node = { next: { next: { next: { next: { next: { next: { next: { next: B } } } } } } } }
+
+type Query { depth(of: Node! = C): Int! }

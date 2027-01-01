@@ -107,6 +107,26 @@ macro_rules! shops {
         assert_eq!(shop.calls(), ["Query.product: the table `products` is torn"]);
       }
 
+      #[test]
+      fn a_source_gives_one_event_after_another() {
+        let ask = |query: &str| {
+          let query = program().1.prepare(query).expect("the query is valid");
+          let responses = query.call(Visitor { name: "ann".into() }).responses().run();
+          responses.map(|response| response.into_string()).collect::<Vec<_>>()
+        };
+        let price = |cents: i32| {
+          let product = format!(r#"{{"name":"tea","price":{{"cents":{cents}}},"picture":"/1/64.png"}}"#);
+          format!(r#"{{"data":{{"prices":{product}}}}}"#)
+        };
+        let query = r#"subscription { prices(product: "1", to: 2) { name price { cents } picture } }"#;
+        assert_eq!(ask(query), [price(1), price(2)]);
+        let refused = ask(r#"subscription { prices(product: "9", to: 2) { name } }"#);
+        assert!(refused.len() == 1 && refused[0].contains("NOT_FOUND"), "{refused:?}");
+        let counts = ask("subscription { count(to: 9) }");
+        assert_eq!(counts[..2], [r#"{"data":{"count":1}}"#, r#"{"data":{"count":2}}"#]);
+        assert!(counts.len() == 3 && counts[2].contains("NOT_FOUND"), "{counts:?}");
+      }
+
       /// One that waits is polled again, and a plain function is done at once.
       #[test]
       fn a_plain_function_needs_no_second_poll() {
@@ -133,6 +153,18 @@ macro_rules! shops {
 }
 
 shops!(shared: false, local: false, blocking: true);
+
+/// What may be absent is set by any text, as what may not be.
+#[test]
+fn a_patch_is_made_of_any_text() {
+  use morandi_resolver::Presence;
+  use morandi_resolver_shop::shared::shop::ProductPatch;
+
+  let mut patch = ProductPatch::new().with_note(String::from("one"));
+  assert_eq!(patch.note(), Presence::Value("one"));
+  patch.set_note("two");
+  assert_eq!(patch.note(), Presence::Value("two"));
+}
 
 #[test]
 fn served_sdl_matches_across_all_three_shops() {

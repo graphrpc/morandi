@@ -2,17 +2,16 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use morandi_resolver::{Answers, Cx, Each, Failure, Level, Local, Resolver, graphql::Program};
-use packvec::Utf8Bytes;
-use vitrina::Presence;
+use morandi_resolver::{
+  Cx, Each, Failure, Level, Local, Presence, Resolver, Utf8Bytes, graphql::Program,
+};
 
 use crate::db::{Db, DbError, Row};
 
 morandi_resolver::schema!(pub mod shop = "blocking.rs");
 use shop::*;
 
-/// The schema that the build wrote beside them.
-pub const SDL: &str = include_str!(concat!(env!("OUT_DIR"), "/blocking.graphql"));
+pub use shop::SDL;
 
 /// Who asks.
 #[derive(Clone, Debug)]
@@ -52,13 +51,9 @@ impl From<Problem> for Failure {
   }
 }
 
-fn text(text: &str) -> Utf8Bytes {
-  Utf8Bytes::copy_from_str(text)
-}
-
 fn product(row: &Row) -> Product {
   let price = Money::new(row.cents, Currency::Eur);
-  Product::new(text(&row.id), text(&row.name), price, row.added)
+  Product::new(&row.id, &row.name, price, row.added)
 }
 
 impl Shop {
@@ -99,7 +94,7 @@ impl QueryResolver for Shop {
     let who = &*cx.context().name;
     let visitor = who
       .contains(args.words())
-      .then(|| Found::Customer(Customer::new("0".into(), text(who))));
+      .then(|| Found::Customer(Customer::new("0", who)));
     Ok(found.chain(visitor).collect())
   }
 
@@ -127,9 +122,9 @@ impl MutationResolver for Shop {
   ) -> Result<Review, Problem> {
     let new = args.review();
     self.db.row(new.product())?.ok_or(Problem::NoSuchProduct)?;
-    let mut review = Review::new("1-9".into(), new.stars(), "0".into());
+    let mut review = Review::new("1-9", new.stars(), "0");
     if let Some(said) = new.text() {
-      review.set_text(text(said));
+      review.set_text(said);
     }
     Ok(review)
   }
@@ -149,10 +144,39 @@ impl MutationResolver for Shop {
     Ok(row.map(|row| {
       let mut product = product(row);
       if let Some(name) = args.to().name() {
-        product.set_name(text(name));
+        product.set_name(name);
       }
       product
     }))
+  }
+}
+
+impl SubscriptionResolver for Shop {
+  fn prices(
+    &self,
+    args: &SubscriptionPricesArgs,
+    _: ProductCx<'_, Self>,
+  ) -> Result<Box<dyn Iterator<Item = Result<Product, Problem>>>, Problem> {
+    let row = self.db.row(args.product())?.ok_or(Problem::NoSuchProduct)?;
+    let product = product(row);
+    let prices = (1..=args.to()).map(move |cents| {
+      let price = Money::new(cents, Currency::Nzd);
+      let (id, name) = (product.id(), product.name());
+      Ok(Product::new(id, name, price, *product.added()))
+    });
+    Ok(Box::new(prices))
+  }
+
+  fn count(
+    &self,
+    args: &SubscriptionCountArgs,
+    _: Cx<'_, Self>,
+  ) -> Result<Box<dyn Iterator<Item = Result<i32, Problem>>>, Problem> {
+    let count = (1..=args.to()).map(|at| match at {
+      3 => Err(Problem::NoSuchProduct),
+      at => Ok(at),
+    });
+    Ok(Box::new(count))
   }
 }
 
@@ -182,7 +206,7 @@ impl ProductResolver for Shop {
       own
         .map(|one| {
           let id = format!("{}-{}", one.product, one.number);
-          Review::new(id.into(), one.stars, "0".into())
+          Review::new(id, one.stars, "0")
         })
         .collect()
     }))
@@ -197,19 +221,13 @@ impl ReviewResolver for Shop {
   ) -> Result<Each<Option<Customer>>, Problem> {
     self.note(format!("author of {}", reviews.len()));
     let who = &*cx.context().name;
-    Ok(
-      reviews
-        .map(|review| (review.author_id() == "0").then(|| Customer::new("0".into(), text(who)))),
-    )
+    Ok(reviews.map(|review| (review.author_id() == "0").then(|| Customer::new("0", who))))
   }
 }
 
 /// A [`Shop`], and the program that it answers.
 pub fn program() -> (Shop, Program<Shop, Local>) {
-  let answers: Answers<Shop, Local> = answers::<Shop>().collect();
-  let table = answers
-    .check(&crate::schema(SDL))
-    .expect("the build wrote both");
   let shop = Shop::default();
-  (shop.clone(), Program::new(table, shop))
+  let program = shop::graphql(shop.clone()).expect("the build wrote all of it");
+  (shop, program)
 }

@@ -14,9 +14,6 @@ morandi-resolver = { path = "../../morandi-resolver", features = ["graphql"] }
 morandi-reactor = { path = "../../morandi-reactor", features = ["resolver"] }
 futures-util = "0.3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync"] }
-# What the generated types are made of.
-packvec = "0.3"
-vitrina = { version = "0.1.6", default-features = false, features = ["std"] }
 
 [build-dependencies]
 morandi-codegen = { path = "../../morandi-codegen", features = ["resolver"] }

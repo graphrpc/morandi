@@ -1,0 +1,52 @@
+# Each place of a schema that can be `@deprecated`, and each way in which its type is read.
+type Query {
+  plain(now: Int, old: Int @deprecated(reason: "use now")): Int
+  file(old: File @deprecated, note: String @rust(presence: true) @deprecated): Int
+  given(by: Given, full: Full, one: One, file: OneFile, shade: Shade): Int
+  root: Int @deprecated
+  thing: Thing
+  node: Node
+}
+
+type Subscription {
+  event(old: Int @deprecated): Int @deprecated
+}
+
+interface Node {
+  id: ID!
+  old: Int @deprecated
+}
+
+type Thing implements Node {
+  id: ID!
+  old: Int @deprecated(reason: "nobody asks")
+  asked: Int @sync @deprecated
+  shade: Shade
+}
+
+input Given {
+  now: Int
+  old: Int = 3 @deprecated(reason: "use now")
+}
+
+input Full {
+  file: File @deprecated
+  note: String @rust(presence: true) @deprecated
+}
+
+input One @oneOf {
+  now: Int
+  old: Int @deprecated
+}
+
+input OneFile @oneOf {
+  file: File @deprecated
+  url: String
+}
+
+enum Shade {
+  LIGHT
+  DARK @deprecated(reason: "use LIGHT")
+}
+
+scalar File

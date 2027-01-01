@@ -7,13 +7,10 @@ use std::{
   task::{Context, Poll, Waker},
 };
 
-use morandi_resolver::{Answers, Cx, Each, Failure, Level, Resolver, graphql::Program};
-use vitrina::Presence;
+use morandi_resolver::{Cx, Each, Failure, Level, Presence, Resolver};
 
 morandi_resolver::schema!(mod generated = "names.rs");
 use generated::*;
-
-const SDL: &str = include_str!(concat!(env!("OUT_DIR"), "/names.graphql"));
 
 #[derive(Default)]
 struct NamesShop;
@@ -105,11 +102,7 @@ fn done<F: Future>(future: F) -> F::Output {
 
 #[test]
 fn colliding_schema_names_and_empty_interface_compile_and_execute() {
-  let answers: Answers<NamesShop> = answers::<NamesShop>().collect();
-  let table = answers
-    .check(&morandi_resolver_shop::schema(SDL))
-    .expect("generated schema and table match");
-  let program = Program::new(table, NamesShop);
+  let program = generated::graphql(NamesShop).expect("generated schema and table match");
   let query = program
     .prepare(
       r#"{

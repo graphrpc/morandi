@@ -15,6 +15,12 @@ type Mutation {
   change(id: ID!, to: ProductPatch!): Product
 }
 
+type Subscription {
+  "The product at each price, up to this one."
+  prices(product: ID!, to: Int!): Product!
+  count(to: Int!): Int! @sync
+}
+
 interface Node {
   id: ID!
 }
