@@ -116,10 +116,10 @@ and checks a GraphQLx program against morandi's own rules and the rules GraphQLx
 | Parsing | Reads every file that holds a token with the parser layer chosen | `morandi::syntax`: the parser's; `morandi::graphqlx`: 1 |
 | Collection | Builds each package's module tree and collects what each module declares, an operation and a fragment of a document among it | `morandi::graphqlx`: 5 |
 | Declaration | Numbers every module and definition, and checks each module's names | `morandi::schema`: 5; `morandi::validation`: 2; `morandi::graphqlx`: 1 |
-| Name resolution | Builds every module's scope, resolves its `use` items, and resolves each path where it stands | `morandi::schema`: 6; `morandi::validation`: 3; `morandi::graphqlx`: 11 |
+| Name resolution | Builds every module's scope, resolves its `use` items, and resolves each path where it stands | `morandi::schema`: 6; `morandi::validation`: 4; `morandi::graphqlx`: 11 |
 | Lowering | Writes what each definition holds: its contributions, type parameters, members, selections, type occurrences and applications, its values as written (checking suffixed integer widths), and the schema | `morandi::schema`: 5; `morandi::validation`: 2; `morandi::graphqlx`: 7 |
 | Instantiation | Gives every type occurrence its type (expanding type aliases transparently and rejecting alias cycles) and every application its complete type arguments, judges the bounds of every instantiation the program writes, and finds which generic definitions grow and what each union is | `morandi::graphqlx`: 6 |
-| Selection | Holds what the operations and fragments select against the types it is selected from: fields, braces, and arguments by their names | `morandi::validation`: 8; `morandi::graphqlx`: 1 |
+| Selection | Holds what the operations and fragments select against the types it is selected from: fields, braces, arguments by their names, and where a fragment can stand; and finds the circles of fragments | `morandi::validation`: 10; `morandi::graphqlx`: 1 |
 | Coercion | Coerces every value to the type expected where it stands (including exact-type suffixed numbers, `char` with `Options::char_from_string`, constants with `Options::rounded_float_constants`, constant expressions in `const { … }` blocks with `Options::integer_arithmetic` and `Options::integer_operands_in_floats`, and `b"…"`/`i"…"` strings), filling what is left out from its default, but in an output field's default, whose object literals may leave out any field that has one; says which types have a default; a value of a custom scalar that is no collection but `null` (outside a block), or of a type that still names a type parameter, but for a default made of empties alone, is kept as written, and judged at its definition under the default type arguments, for a default, and at each instantiation the program writes or derives through the definitions that do not grow; an extern collection's other literal is kept as written too, under `Options::extern_collections_as_written` | `morandi::schema`: 6; `morandi::validation`: 4; `morandi::graphqlx`: 14 |
 | Binding | Binds each scalar to its host types | none |
 | Implementation | Checks what each definition says it implements, transitively and field by field, and a union's members, at each instantiation the program writes or derives through the definitions that do not grow | `morandi::schema`: 9; `morandi::graphqlx`: 1 |
@@ -128,7 +128,7 @@ and checks a GraphQLx program against morandi's own rules and the rules GraphQLx
 
 `graphqlx::DiagnosticKind::ALL` lists the 62 codes of the analyzer's own family,
 `graphqlx::schema::ALL` the 67 of GraphQL's it shares over types, and `graphqlx::validation::ALL`
-the 20 it shares over documents; the module's documentation names each phase's codes and each rule's.
+the 23 it shares over documents; the module's documentation names each phase's codes and each rule's.
 
 On every GraphQL document of morandi's corpora, given as the one file of a `Flat` package, the
 analyzer gives the schema builder's verdict, but for three capacity ceilings of GraphQL's builder,
