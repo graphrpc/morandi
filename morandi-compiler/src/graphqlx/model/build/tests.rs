@@ -357,3 +357,29 @@ fn refusing_the_first_spelling_leaves_no_placeholder_span() {
   assert_modules_ordered_without_placeholders(&model);
   assert_eq!(model.name_count(), 0);
 }
+
+/// The two forms of a type, with its `!` and without, know each other once either was asked for the
+/// other: its arguments are read then, and no more after.
+#[test]
+fn a_types_other_form_is_made_once() {
+  let (mut builder, app, root, _) = base_builder();
+  let mut def = |name: &str| {
+    let name = builder.intern(name).expect("the name is admitted");
+    let at = Location::entire(app.get());
+    builder.push_def(root, DefKind::Object, name, at, Origin::User)
+  };
+  let (leaf, wide) = (def("Leaf"), def("Wide"));
+  let leaf = builder.intern_named(leaf, &[], false);
+  let args = [leaf; 100];
+  let held = builder.intern_named(wide, &args, true);
+  let bare = builder.intern_nullness(held, false);
+  assert_ne!(held, bare);
+  assert_eq!(builder.intern_nullness(bare, false), bare);
+  assert_eq!(builder.intern_named(wide, &args, false), bare);
+  assert_eq!(builder.arguments_read, 100);
+  for _ in 0..100 {
+    assert_eq!(builder.intern_nullness(held, false), bare);
+    assert_eq!(builder.intern_nullness(bare, true), held);
+  }
+  assert_eq!(builder.arguments_read, 100);
+}

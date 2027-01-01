@@ -8,6 +8,7 @@ use tokora::diagnostic::{Diagnose, Location};
 use super::*;
 use crate::{
   graphqlx::{
+    Namespace, SelectionKind, Selections,
     id::{Sym, dense},
     package::{Layout, SourceFile, Tier},
   },
@@ -411,6 +412,84 @@ fn sibling_interner_refusal_sites_stop_analysis_cleanly() {
         "{label}: committed empty definition name"
       );
     }
+  }
+}
+
+/// `selections` and what stands in the braces of each, as one text.
+fn nested(model: &Model, selections: Selections<'_>) -> String {
+  let mut out = Vec::new();
+  for selection in selections {
+    let name = match selection.kind() {
+      SelectionKind::Field(field) => model.name(field.name()),
+      SelectionKind::Spread => "...F",
+      SelectionKind::Inline(_) => "...",
+    };
+    let below = nested(model, selection.selections());
+    out.push(if below.is_empty() {
+      String::from(name)
+    } else {
+      format!("{name} {{ {below} }}")
+    });
+  }
+  out.join(" ")
+}
+
+/// A definition in which the arena takes no name more selects nothing: neither what stood before the
+/// name, nor what stands behind it, nor any definition after it. One that was read before is whole.
+#[test]
+fn a_refused_name_leaves_a_definition_without_selections() {
+  let long: String = "n".repeat(4096);
+  for selected in [
+    long.clone(),
+    format!("ok: {long}"),
+    format!("{long}: ok"),
+    format!("... on {long} {{ ok }}"),
+    format!("... {{ ok {long} }}"),
+    format!("...F {long}"),
+    // The braces stand behind the argument, and the spreads behind a type whose own argument is
+    // refused: neither has a name that is new.
+    format!("of({long}: 1) {{ ok }}"),
+    format!("... on Wrap<{long}> {{ ...F }} ...F ok"),
+    format!("... on Wrap<Wrap<{long}>> {{ ok }}"),
+  ] {
+    let source = format!(
+      "type Query {{ child: Child }} type Child {{ ok: Int child: Child of(a: Int): Child }} \
+       type Wrap<T> {{ ok: T }} fragment F on Child {{ ok of(a: 1) {{ ok }} }} \
+       query Q {{ child {{ ok child {{ of(a: 1) {{ ok }} {selected} ok }} ok }} child {{ ok }} }} \
+       query R {{ child {{ ok }} }} fragment G on Child {{ ok }}"
+    );
+    let root = Package::new("app", Layout::Flat, Tier::Std)
+      .with_files([SourceFile::new("lib.graphqlx", source.as_str())]);
+    let analysis = analyze_with_builder(&root, &[], |builder| {
+      builder.set_name_limits(3000, MAX_ARENA_SYMBOLS);
+    });
+    assert_refused_cleanly(&analysis);
+    let model = analysis.model();
+    for (namespace, name, expected) in [
+      (Namespace::Type, "^::app::F", "ok of { ok }"),
+      (Namespace::Operation, "query ^::app::Q", ""),
+      (Namespace::Operation, "query ^::app::R", ""),
+      (Namespace::Type, "^::app::G", ""),
+    ] {
+      let def = model
+        .lookup(namespace, name)
+        .expect("it was declared before");
+      let def = model.def(def);
+      assert_eq!(
+        nested(model, def.selections()),
+        expected,
+        "{name}: {selected:.20}"
+      );
+      assert_eq!(def.selected().is_empty(), expected.is_empty(), "{name}");
+    }
+    // Every selection that the model has is one of a definition's, with the arguments that it gives.
+    let arguments: Vec<&str> = model
+      .selections()
+      .into_iter()
+      .flat_map(|id| model.selection(id).arguments())
+      .map(|argument| argument.name())
+      .collect();
+    assert_eq!(arguments, ["a"], "{selected:.20}");
   }
 }
 

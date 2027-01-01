@@ -7,8 +7,8 @@ use std::{
 };
 
 use super::{
-  Float, U128_DIGITS, bit_length, decimal_cost, decimal_float, fits, hex_float, is_power_of_two,
-  magnitude, magnitude_float, max_digits, scan,
+  Float, U128_DIGITS, bit_length, decimal_cost, decimal_float, decimal_len, fits, hex_float,
+  is_power_of_two, magnitude, magnitude_float, max_digits, scan,
 };
 use crate::graphqlx::raw::Radix;
 
@@ -158,6 +158,9 @@ fn a_decimal_integer_longer_than_u128_holds_costs_its_limb_updates() {
   for (digits, cost) in costs {
     assert_eq!(decimal_cost(digits), cost, "{digits} digits");
   }
+  // A magnitude's digits are counted past what 32 bits hold.
+  assert_eq!(decimal_len(1 << 19), 1_262_613);
+  assert_eq!(decimal_len(u32::MAX as usize), 10_343_312_040);
   // The most digits `u128` arithmetic reads, and what they spell; leading zeros are no digits.
   let nines = "9".repeat(usize::try_from(U128_DIGITS).unwrap_or(0));
   let mut expected: Vec<u8> = (10u128.pow(38) - 1).to_le_bytes().to_vec();

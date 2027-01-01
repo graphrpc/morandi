@@ -2,7 +2,7 @@
 //! declare.
 
 use core::cell::RefCell;
-use std::{rc::Rc, vec::Vec};
+use std::{format, rc::Rc, vec::Vec};
 
 use tokora::diagnostic::{Code, Diagnose, Location};
 
@@ -212,19 +212,26 @@ fn the_set_morandi_ships_lists_each_rule_with_its_codes() {
   assert_eq!(table[20].0, "UnsupportedDirectiveLocation");
   assert_eq!(
     table[20].1,
-    &[Code::new("morandi::schema::unsupported-directive-location")]
+    &[
+      Code::new("morandi::schema::unsupported-directive-location"),
+      Code::new("morandi::validation::directives-are-in-valid-locations"),
+    ]
   );
   assert_eq!(table[21].0, "DuplicateDirectiveUse");
   assert_eq!(
     table[21].1,
-    &[Code::new("morandi::schema::duplicate-directive-use")]
+    &[
+      Code::new("morandi::schema::duplicate-directive-use"),
+      Code::new("morandi::validation::directives-are-unique-per-location"),
+    ]
   );
   assert_eq!(table[22].0, "DuplicateDirectiveArgumentUse");
   assert_eq!(
     table[22].1,
-    &[Code::new(
-      "morandi::schema::duplicate-directive-argument-use"
-    )]
+    &[
+      Code::new("morandi::schema::duplicate-directive-argument-use"),
+      Code::new("morandi::validation::argument-uniqueness"),
+    ]
   );
   assert_eq!(table[23].0, "SelfReferentialDirective");
   assert_eq!(
@@ -332,6 +339,32 @@ fn a_set_calls_each_rule_in_field_order_and_keeps_what_each_reports() {
     .map(|diagnostic: &Diagnostic| diagnostic.code())
     .collect::<Vec<Code>>();
   assert_eq!(codes, [FIRST, SECOND]);
+}
+
+/// Every hook that the trait has is one that a set of rules forwards, and each composition of
+/// visitors as often as `begin`: one that is left out is called on nobody.
+#[test]
+fn each_hook_is_forwarded() {
+  let within = |text: &'static str| -> &'static str {
+    let start = text.find("pub trait Visitor {").expect("the trait");
+    let end = text[start..].find("\n}\n").expect("its end");
+    &text[start..start + end]
+  };
+  let hooks: Vec<&str> = within(include_str!("../visitor/mod.rs"))
+    .lines()
+    .filter_map(|line| line.strip_prefix("  fn ")?.split('(').next())
+    .collect();
+  assert!(hooks.contains(&"begin") && hooks.contains(&"selection"));
+  let times = |text: &str, hook: &str| text.matches(&format!("fn {hook}(")).count();
+  let (set, composed) = (
+    include_str!("../rules.rs"),
+    include_str!("../visitor/compose.rs"),
+  );
+  for hook in hooks {
+    assert_eq!(times(set, hook), 1, "a set of rules forwards `{hook}`");
+    let expected = times(composed, "begin");
+    assert_eq!(times(composed, hook), expected, "each forwards `{hook}`");
+  }
 }
 
 /// A walk with all five position-reading rules constructs the table once, and a walk where no rule

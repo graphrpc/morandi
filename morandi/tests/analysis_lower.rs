@@ -2164,7 +2164,11 @@ fn an_unknown_argument_is_reported_and_not_kept() {
     diagnostic.to_string(),
     "the directive `@d` declares no argument named `limt`"
   );
-  assert_eq!(diagnostic.help(), Some("did you mean `limit`?"));
+  // The one it may have meant is given already.
+  assert_eq!(diagnostic.help(), None);
+  let alone =
+    analyze_one("directive @d(limit: Int) on OBJECT\ntype T @d(limt: 1) {\n  f: Int\n}\n");
+  assert_eq!(reported(&alone)[0].help(), Some("did you mean `limit`?"));
 
   // The argument it declares is kept; the other's value is no value of the model.
   let model = analysis.model();

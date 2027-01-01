@@ -23,7 +23,7 @@ use morandi::{
     Primitive, Root, RootOperation, SourceFile, SourceId, Tier, TypeExprId, ValueId, Visitor,
     analyze,
     test_support::{JudgedExtension, RULES, judged_extensions},
-    visit,
+    validation, visit,
   },
   diagnostic::{Code, Diagnose, Location},
   lexer::tokora::SimpleSpan,
@@ -3081,6 +3081,18 @@ const FIXTURES: &[(Code, Fixture)] = &[
     an_application_that_passes_an_argument_twice,
   ),
   (
+    validation::DIRECTIVES_ARE_IN_VALID_LOCATIONS,
+    a_directive_on_a_variable_where_its_definition_does_not_list,
+  ),
+  (
+    validation::DIRECTIVES_ARE_UNIQUE_PER_LOCATION,
+    a_directive_applied_twice_to_a_variable,
+  ),
+  (
+    validation::ARGUMENT_UNIQUENESS,
+    an_application_to_a_variable_that_passes_an_argument_twice,
+  ),
+  (
     Code::new(SELF_REFERENTIAL_DIRECTIVE),
     a_directive_that_refers_to_itself,
   ),
@@ -3437,6 +3449,26 @@ fn a_string_in_a_core_package() -> Analysis {
     "type Query {\n  x: String\n}\n",
   )]);
   analyze(&root, &[], &Limits::new(), &Options::new())
+}
+
+/// A variable with a directive whose definition does not list one.
+fn a_directive_on_a_variable_where_its_definition_does_not_list() -> Analysis {
+  analyze_one("type Query { ok: Int } directive @d on FIELD query Q($a: Int @d) { ok }")
+}
+
+/// A variable with a directive that is not repeatable, twice.
+fn a_directive_applied_twice_to_a_variable() -> Analysis {
+  analyze_one(
+    "type Query { ok: Int } directive @d on VARIABLE_DEFINITION query Q($a: Int @d @d) { ok }",
+  )
+}
+
+/// A variable's directive that is given one argument twice.
+fn an_application_to_a_variable_that_passes_an_argument_twice() -> Analysis {
+  analyze_one(
+    "type Query { ok: Int } directive @d(x: Int) on VARIABLE_DEFINITION \
+     query Q($a: Int @d(x: 1, x: 1)) { ok }",
+  )
 }
 
 /// Two input objects that require each other through non-null fields: the census row.

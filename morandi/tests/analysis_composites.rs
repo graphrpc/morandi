@@ -22,6 +22,8 @@ use morandi::{
 const DEFAULT: &str = "morandi::schema::invalid-default-value";
 /// GraphQL's code for a directive argument's value that does not fit.
 const ARGUMENT: &str = "morandi::schema::invalid-directive-argument-value";
+/// GraphQL's code for a field that an object literal gives twice.
+const FIELD_TWICE: &str = "morandi::validation::input-object-field-uniqueness";
 /// GraphQL's code for an object literal's field its input object does not declare.
 const UNDEFINED: &str = "morandi::schema::undefined-input-object-field";
 /// GraphQL's code for a required field an object literal leaves out or gives `null`.
@@ -340,20 +342,26 @@ fn an_object_holds_its_fields_in_the_input_objects_order() {
   assert!(model.value(object).written());
 }
 
-/// A field written twice is two entries, in written order, and nothing is said. Refuses the second
-/// entry dropped, and a report.
+/// A field written twice is two entries, in written order, and is reported at the second. Refuses
+/// the second entry dropped, and silence.
 #[test]
 fn a_field_written_twice_is_kept_twice() {
   let text = "type Query {\n  x: Int\n}\ninput I {\n  a: Int\n}\n\
               input J {\n  x: I = { a: 1, a: 2 }\n}\n";
   let analysis = analyze_text(text, &Limits::new());
-  assert!(
-    analysis.diagnostics().is_empty(),
+  let model = analysis.model();
+  let schema = schema_file(&analysis);
+  let reports: Vec<(&str, Location)> = analysis
+    .diagnostics()
+    .iter()
+    .map(|report| (report.code().as_str(), report.primary()))
+    .collect();
+  assert_eq!(
+    reports,
+    [(FIELD_TWICE, after(schema, text, "1, ", "a"))],
     "{:#?}",
     analysis.diagnostics()
   );
-  let model = analysis.model();
-  let schema = schema_file(&analysis);
   let object = default(model, "J", "x");
   assert_eq!(shown(model, object), "Object {a: Int 1, a: Int 2}");
   let entries = entries(model, object);
@@ -361,6 +369,53 @@ fn a_field_written_twice_is_kept_twice() {
   assert_eq!((entries[0].field(), entries[1].field()), (a, a));
   assert_eq!(entries[0].name(), Some(after(schema, text, "{ ", "a")));
   assert_eq!(entries[1].name(), Some(after(schema, text, "1, ", "a")));
+}
+
+/// One check holds a field written twice, before any type is expected: in an object with its type
+/// before it, in a directive's argument, nested, and in the literal of a custom scalar; and for a
+/// name that no one declares. Each later one is told once, and labelled at the first.
+#[test]
+fn a_field_written_twice_is_told_whatever_takes_it() {
+  for (program, times) in [
+    ("input J { x: I = I { a: 1, a: 2, a: 3 } }", 2),
+    ("input J { x: Any = { a: 1, b: { c: 1, c: 2 } } }", 1),
+    ("input J { x: [Any] = [{ q: 1, q: 1 }, { q: 1 }] }", 1),
+    (
+      "directive @d(x: Any) on OBJECT type J @d(x: { a: 1, a: 1 }) { y: Int }",
+      1,
+    ),
+    ("const C: Any = { a: 1, a: 1 }", 1),
+    ("input J { x: Any = { a: 1, b: 1 } }", 0),
+  ] {
+    let text = format!("type Query {{ x: Int }} scalar Any input I {{ a: Int }} {program}");
+    let analysis = analyze_text(&text, &Limits::new());
+    let reports = analysis.diagnostics();
+    assert_eq!(reports.iter().count(), times, "{program}: {reports:#?}");
+    for report in reports {
+      assert_eq!(report.code().as_str(), FIELD_TWICE, "{program}");
+      assert_eq!(report.labels(), 1, "{program}");
+    }
+  }
+}
+
+/// A name that the literal gives already is not proposed for one it misspells: it would be there
+/// twice.
+#[test]
+fn a_field_that_is_given_is_not_proposed_again() {
+  for (literal, help) in [
+    ("{ limt: 2 }", Some("did you mean `limit`?")),
+    ("{ limit: 1, limt: 2 }", None),
+    ("{ limt: 2, limit: 1 }", None),
+    ("{ limit: 1, limt: 2, lime: 3 }", None),
+  ] {
+    let text =
+      format!("type Query {{ x: Int }} input I {{ limit: Int }} input J {{ x: I = {literal} }}");
+    let analysis = analyze_text(&text, &Limits::new());
+    for report in analysis.diagnostics() {
+      assert_eq!(report.help(), help, "{literal}");
+    }
+    assert!(!analysis.is_ok(), "{literal}");
+  }
 }
 
 /// The corpus' own document: a field the input object does not declare is reported at its name,
@@ -1206,6 +1261,42 @@ fn a_later_copy_pays_a_step_to_read_its_count() {
   let model = analysis.model();
   assert_eq!(arguments_of(model, "T").len(), 1);
   assert!(arguments_of(model, "U").is_empty());
+}
+
+/// A copy of an integer that an `id` is given pays for its digits: one that the steps left do not
+/// pay for is said where the integer is written, once, however many copies meet it.
+#[test]
+fn a_copied_id_that_is_not_paid_for_is_said() {
+  let id = "0x100000000000000000000000000000000";
+  let text = format!(
+    "input A {{ x: ID = {id} }}\nconst C: A = {{}}\nconst D: A = {{}}\ntype Query {{ f: Int }}"
+  );
+  let mut copied = 0;
+  for steps in 0..300 {
+    let analysis = analyze_text(&text, &Limits::new().with_max_value_steps(steps));
+    let all: Vec<&str> = analysis
+      .diagnostics()
+      .iter()
+      .map(|report| report.code().as_str())
+      .collect();
+    assert!(all.iter().all(|&code| code == LIMIT), "{steps}: {all:?}");
+    let model = analysis.model();
+    let unresolved = ["^::app::C", "^::app::D"].into_iter().any(|name| {
+      let def = model.lookup(Namespace::Type, name).expect("a constant");
+      model
+        .def(def)
+        .constant()
+        .is_some_and(|constant| shown(model, constant.value()).contains("Unresolved"))
+    });
+    assert!(!unresolved || !all.is_empty(), "{steps}");
+    let schema = schema_file(&analysis);
+    copied += usize::from(found(&analysis) == [(LIMIT, after(schema, &text, "x: ID = ", id))]);
+  }
+  assert!(copied > 0, "no budget ends in a copy");
+  assert!(
+    analyze_text(&text, &Limits::new().with_max_value_steps(300)).is_ok(),
+    "{text}"
+  );
 }
 
 /// A copy fills the defaults its own literals leave out for nothing past its rows: the count it was

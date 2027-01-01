@@ -1,4 +1,6 @@
-use morandi_compiler::graphqlx::{Def, DefId, Member, MemberId, Model, Namespace, schema};
+use morandi_compiler::graphqlx::{
+  Def, DefId, Member, MemberId, Model, Namespace, schema, validation,
+};
 use quote::ToTokens;
 use syn::{Expr, ImplItem, Item, parse_quote};
 use tokora::diagnostic::Diagnose;
@@ -1656,13 +1658,10 @@ fn repeated_written_input_fields_are_refused_with_label_on_first() {
     ),
   ] {
     let analysis = analyze_with_base(&[("schema.graphqlx", text)], &CodegenOptions::new());
-    assert!(analysis.is_ok(), "{text}: {:?}", analysis.diagnostics());
-    let output = generate(&analysis, &CodegenOptions::new());
-    assert!(output.file().is_none(), "{text}");
-    let [report] = output.diagnostics().iter().collect::<Vec<_>>()[..] else {
-      panic!("expected one report, got {:#?}", output.diagnostics());
+    let [report] = analysis.diagnostics().iter().collect::<Vec<_>>()[..] else {
+      panic!("expected one report, got {:#?}", analysis.diagnostics());
     };
-    assert_eq!(report.code(), DiagnosticKind::UnloweredValue.code());
+    assert_eq!(report.code(), validation::INPUT_OBJECT_FIELD_UNIQUENESS);
     assert_eq!(
       report.primary().span().map(|span| span.start()),
       text.find(second_needle),
@@ -1692,16 +1691,13 @@ fn shared_constant_with_long_duplicate_field_deduplicates_and_bounds_message() {
   text.push_str("}\ntype Query { f(holder: Holder): Int }\n");
 
   let analysis = analyze_with_base(&[("schema.graphqlx", &text)], &CodegenOptions::new());
-  assert!(analysis.is_ok(), "{:?}", analysis.diagnostics());
-  let output = generate(&analysis, &CodegenOptions::new());
-  assert!(output.file().is_none());
-  let [report] = output.diagnostics().iter().collect::<Vec<_>>()[..] else {
+  let [report] = analysis.diagnostics().iter().collect::<Vec<_>>()[..] else {
     panic!(
-      "expected one deduplicated report, got {}",
-      output.diagnostics().len()
+      "expected one report for every use, got {}",
+      analysis.diagnostics().len()
     );
   };
-  assert_eq!(report.code(), DiagnosticKind::UnloweredValue.code());
+  assert_eq!(report.code(), validation::INPUT_OBJECT_FIELD_UNIQUENESS);
   assert_eq!(
     report.primary().span().map(|span| span.start()),
     text.find(&format!("{field}: 2")),
