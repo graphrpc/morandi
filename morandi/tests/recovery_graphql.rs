@@ -764,6 +764,56 @@ mod lossless {
     }
   }
 
+  /// An empty argument list `()` on a following directive does not count as look-ahead evidence,
+  /// even when whitespace or comments stand inside it; a non-empty argument list (including one
+  /// containing an empty list value `[]`) still does.
+  #[test]
+  fn an_empty_directive_argument_list_is_no_look_ahead_evidence() {
+    for text in [
+      "type T @d(x: 1 @e() { f: Int } scalar S",
+      "type T @d(x: 1 @e( ) { f: Int } scalar S",
+      "type T @d(x: 1 @e(# c\n) { f: Int } scalar S",
+      "scalar A @d(x: 1 @e()",
+      "directive @d(a: Int) @x(y: 1 @e() on FIELD scalar S",
+    ] {
+      for (root, tree) in [
+        ("type-system", read(text).tree),
+        ("mixed", parse_document(text).syntax()),
+      ] {
+        let directives = written(&tree, K::Directive);
+        assert!(
+          !directives.iter().any(|dir| dir.starts_with("@e")),
+          "{text} at the {root} root: empty `()` must not end the header list, got {directives:?}"
+        );
+        if text.ends_with("scalar S") {
+          assert_eq!(
+            written(&tree, K::ScalarTypeDefinition),
+            ["scalar S"],
+            "{text} at the {root} root: following definition is still recovered"
+          );
+        }
+      }
+    }
+
+    for (text, kept) in [
+      (
+        "type T @d(x: 1 @e(y: 2) { f: Int } scalar S",
+        &["type T @d(x: 1 @e(y: 2) { f: Int }", "scalar S"][..],
+      ),
+      (
+        "type T @d(x: 1 @e(y: []) { f: Int } scalar S",
+        &["type T @d(x: 1 @e(y: []) { f: Int }", "scalar S"][..],
+      ),
+      (
+        "scalar A @d(x: 1 @e(y: 2)",
+        &["scalar A @d(x: 1 @e(y: 2)"][..],
+      ),
+    ] {
+      assert_eq!(lent(&Lossless::new(), text).len(), 1, "{text}");
+      assert_eq!(definitions(&read(text).tree), kept, "{text}");
+    }
+  }
+
   /// A member, or a directive's name, spelled like a keyword a root restarts at with a token
   /// behind it that may begin that definition is no evidence, wherever the chain reaches it: the
   /// keyword may be a definition's. The list skips its junk as it always did, the owner is lost at

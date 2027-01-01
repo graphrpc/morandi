@@ -2504,10 +2504,11 @@ pub(crate) fn body_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
 /// bottom of the crossing and asked for the nesting the parse has left as every bracket inside
 /// it is, every token behind it crossed by [`cross`], and the `closer` that ends the group
 /// taken: a directive's arguments, `(` to `)`, or a path's type arguments, `<` to `>`. With
-/// nothing open inside, only `closer` ends it, and any other closer refuses. `words` asks
+/// nothing open inside, only `closer` ends it, and any other closer refuses. At least one token
+/// must stand inside the group, so an empty `()` or `<>` does not count as written. `words` asks
 /// [`cross`] for the owner's words where nothing but the group's opener is open, which a
-/// directive's arguments do. `written` says whether the whole group is, with nothing in it
-/// refused.
+/// directive's arguments do. `written` says whether the whole non-empty group is written, with
+/// nothing in it refused.
 pub(crate) fn group_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
   inp: &mut GraphqlxLosslessInput<'inp, C>,
   owner: impl Header,
@@ -2518,6 +2519,7 @@ pub(crate) fn group_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
 ) -> PResult<'inp, (), C> {
   let mut crossing = Crossing::new();
   let mut refused = false;
+  let mut nonempty = false;
   opener(inp, &mut crossing, closer, reach, &mut refused)?;
   while !refused {
     let mut head = None;
@@ -2525,11 +2527,16 @@ pub(crate) fn group_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
     match head {
       None => return Ok(()),
       Some(kind) if kind == closer && crossing.depth() == 1 => {
-        take_ahead(inp, reach)?;
-        *written = true;
+        if nonempty {
+          take_ahead(inp, reach)?;
+          *written = true;
+        }
         return Ok(());
       }
-      Some(_) => cross(inp, owner, &mut crossing, words, reach, &mut refused)?,
+      Some(_) => {
+        nonempty = true;
+        cross(inp, owner, &mut crossing, words, reach, &mut refused)?;
+      }
     }
   }
   Ok(())
