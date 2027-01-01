@@ -14,7 +14,7 @@ use vitrina_codegen::{
 
 use crate::{
   CodegenOptions, GenCx, Generator, Item, Items, Role, Shape,
-  docs::{of_definition, rustdoc},
+  docs::{lines, of_definition},
   kinds::{
     camel_allow_attr, check_implements,
     ctor::{self, Start},
@@ -515,7 +515,7 @@ pub(crate) fn default_field<G: Generator + ?Sized>(
     .with_families(families);
 
   if let Some(desc) = field.description() {
-    model.set_docs(rustdoc(desc.text()));
+    model.set_docs(lines(desc.text()));
   }
   if let Some(attr) = deprecated_attr(cx.model(), field) {
     model.push_attr(attr);

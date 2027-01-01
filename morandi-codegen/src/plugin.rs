@@ -41,7 +41,11 @@ use crate::{
 /// what other libraries need of it, a derive or an impl, as it does for its own.
 ///
 /// A doc attribute's text is printed right after `///`, so a `#[doc = "…"]` that a plugin writes
-/// begins its text with a space.
+/// begins its text with a space. Non-plain runs of neighbouring literal `#[doc = "…"]` attributes
+/// are guarded with `#[cfg_attr(not(doctest), doc = "…")]` and `#[allow(rustdoc::all)]` when
+/// printed; any other documentation attribute a plugin adds (`#[cfg_attr(…, doc = …)]`,
+/// `#[doc = include_str!(…)]`, and the like) is left untouched, and a plugin's own docs are its
+/// own responsibility.
 ///
 /// # Examples
 ///
