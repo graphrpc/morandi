@@ -910,4 +910,718 @@ impl Planner<'_, '_, '_, '_, '_> {
     }
     groups
   }
+
+  /// Whether `executable`, at `index` among the operations and fragments, is right as a whole, as
+  /// far as it is known: what is not is reported.
+  fn judge(
+    &mut self,
+    executable: &Executable,
+    index: u32,
+    spreads: &super::Spreads,
+  ) -> Result<bool, Stop> {
+    self.select.within = executable.def;
+    let declared = self.variables(executable, index, spreads)?;
+    let Some(whole) = self.whole(executable)? else {
+      return Ok(false);
+    };
+    self.blind = true;
+    let merged = self.merges(executable.def, whole);
+    self.blind = false;
+    let merged = merged?;
+    let alone = match executable.operation {
+      Some(RootOperation::Subscription) => self.alone(executable, whole)?,
+      _ => true,
+    };
+    Ok(declared && merged && alone)
+  }
+
+  /// Whether the braces `whole` of the subscription `executable` hold one field, which is not
+  /// `__typename`, and nothing under a condition: what is over is reported, and each condition; and
+  /// that there is none, where nothing was refused that could bring one. What stands on a type that
+  /// the root is not of is never come to.
+  fn alone(&mut self, executable: &Executable, whole: Part) -> Result<bool, Stop> {
+    let root = whole.scope;
+    self.blind = true;
+    let reached = self.reach(&[root], &[whole], Meets::Object(root));
+    self.blind = false;
+    let reached = reached?;
+    for &id in &reached.passed {
+      if let Some(application) = self.asked_by(id) {
+        self.select.under_condition(executable.def, application);
+      }
+    }
+    let groups = self.by_key(&reached.fields);
+    let named = |select: &Select<'_, '_, '_, '_>, field: &Field| {
+      matches!(
+        select.builder.selected_at(field.id).map(|one: Selected| one.kind),
+        Some(SelectionKind::Field(selected))
+          if select.builder.spelling(selected.name()) == b"__typename"
+      )
+    };
+    let over = groups.iter().enumerate().find_map(|(at, group)| {
+      let field = group.first()?;
+      (at > 0 || named(self.select, field)).then_some(*field)
+    });
+    let fine = groups.len() == 1 && over.is_none();
+    if over.is_some() || (groups.is_empty() && !reached.lost) {
+      let over = over.map(|field: Field| field.id);
+      self.select.not_one(executable.def, over, groups.len());
+    }
+    Ok(fine && reached.passed.is_empty())
+  }
+
+  /// The first `@skip` or `@include` of the selection `id`.
+  fn asked_by(&self, id: SelectionId) -> Option<ApplicationId> {
+    self
+      .select
+      .builder
+      .selection_applications(id)
+      .iter()
+      .copied()
+      .find(|&application: &ApplicationId| self.condition(application).is_some())
+  }
+
+  /// Plans `executable`: every place, from its braces down.
+  fn define(&mut self, executable: &Executable) -> Result<(), Stop> {
+    let Some(whole) = self.whole(executable)? else {
+      return Ok(());
+    };
+    let mut variables: BTreeMap<Sym, MemberId> = BTreeMap::new();
+    for member in self.select.builder.def_members(executable.def) {
+      if let Some(name) = self.select.builder.member_name(member) {
+        variables.entry(name).or_insert(member);
+      }
+    }
+    let mut pending = vec![Pending {
+      under: None,
+      ty: whole.scope,
+      parts: vec![whole],
+      ways: vec![ALWAYS],
+    }];
+    while let Some(next) = pending.pop() {
+      let mut below = self.place(executable.def, next, &variables)?;
+      below.reverse();
+      pending.append(&mut below);
+    }
+    Ok(())
+  }
+
+  /// The narrowest of `types`: the one that is of all the others, or else one that none of them is
+  /// narrower than.
+  fn narrowest(&mut self, types: &[TyId]) -> Result<Option<usize>, Stop> {
+    let mut best: Option<usize> = None;
+    for (at, &ty) in types.iter().enumerate() {
+      best = match best.and_then(|best: usize| types.get(best).copied().zip(Some(best))) {
+        None => Some(at),
+        Some((wide, best)) => {
+          let narrower = wide != ty && self.implies(ty, wide)?;
+          Some(if narrower { at } else { best })
+        }
+      };
+    }
+    Ok(best)
+  }
+
+  /// Plans the place `next` of the definition `def`, whose variables are `variables`: its row, its
+  /// cases and their sites. Answers what lies below them, in order.
+  fn place(
+    &mut self,
+    def: DefId,
+    next: Pending,
+    variables: &BTreeMap<Sym, MemberId>,
+  ) -> Result<Vec<Pending>, Stop> {
+    let Pending {
+      under,
+      ty,
+      parts,
+      ways,
+    } = next;
+    let common = self.ways.common(&self.select.budget, &ways)?;
+    let above = Above { ways, common };
+    let mut known = vec![ty];
+    let mut seen: BTreeSet<TyId> = BTreeSet::from([ty]);
+    for part in &parts {
+      if seen.insert(part.scope) {
+        known.push(part.scope);
+      }
+    }
+    let ty = self
+      .narrowest(&known)?
+      .and_then(|at: usize| known.get(at).copied())
+      .unwrap_or(ty);
+    let place = self.plan.push_place(def, ty, under);
+    let lone = self.all_of_one(&parts)?;
+    self.lone.push(lone);
+    let mut below = Vec::new();
+    if let Some(of) = self.select.object(ty) {
+      let reached = self.reach(&known, &parts, Meets::Object(ty))?;
+      self.case(
+        place,
+        Some((ty, of)),
+        &[],
+        &[ty],
+        reached,
+        &above,
+        variables,
+        &mut below,
+      )?;
+      return Ok(below);
+    }
+    let rest = self.reach(&known, &parts, Meets::None)?;
+    let conditions = self.conditions_in(&parts)?;
+    // The object types that meet the same of the conditions, whether they come to them or not.
+    let mut alike: BTreeMap<Vec<u32>, Vec<TyId>> = BTreeMap::new();
+    for object in self.objects_of(&known)? {
+      let mut meets: Vec<u32> = Vec::new();
+      for (at, &(to, _)) in (0..).zip(&conditions) {
+        self.select.budget.pay()?;
+        if self.implies(object, to)? {
+          meets.push(at);
+        }
+      }
+      alike.entry(meets).or_default().push(object);
+    }
+    let placed: BTreeMap<TyId, u32> = conditions.iter().map(|&(to, _)| to).zip(0..).collect();
+    // Those that come to the same of them are one case. In the order in which the conditions are
+    // written.
+    let mut types_of_rest: Vec<TyId> = Vec::new();
+    let mut classes: BTreeMap<Vec<u32>, Class> = BTreeMap::new();
+    for (meets, mut types) in alike {
+      let mut these: Vec<TyId> = meets
+        .iter()
+        .filter_map(|&at: &u32| conditions.get(at as usize).map(|&(to, _)| to))
+        .collect();
+      these.sort_unstable();
+      let reached = self.reach(&known, &parts, Meets::These(&these))?;
+      let mut met: Vec<u32> = reached
+        .met
+        .iter()
+        .filter_map(|to: &TyId| placed.get(to).copied())
+        .collect();
+      met.sort_unstable();
+      if met.is_empty() {
+        types_of_rest.append(&mut types);
+        continue;
+      }
+      classes
+        .entry(met)
+        .or_insert_with(|| Class {
+          types: Vec::new(),
+          reached,
+        })
+        .types
+        .append(&mut types);
+    }
+    types_of_rest.sort_unstable();
+    self.case(
+      place,
+      None,
+      &[],
+      &types_of_rest,
+      rest,
+      &above,
+      variables,
+      &mut below,
+    )?;
+    for (met, class) in classes {
+      let Class { mut types, reached } = class;
+      types.sort_unstable();
+      let mut written: Vec<TypeExprId> = Vec::with_capacity(met.len());
+      let mut object = None;
+      for at in met {
+        if let Some(&(to, at)) = conditions.get(at as usize) {
+          written.push(at);
+          object = object.or(self.select.object(to).map(|of: DefId| (to, of)));
+        }
+      }
+      self.case(
+        place, object, &written, &types, reached, &above, variables, &mut below,
+      )?;
+    }
+    Ok(below)
+  }
+
+  /// The type conditions in `parts`, those of fragments among them, each once, where it is written
+  /// first: in the order in which they are come to.
+  fn conditions_in(&mut self, parts: &[Part]) -> Result<Vec<(TyId, TypeExprId)>, Stop> {
+    let mut found: Vec<(TyId, TypeExprId)> = Vec::new();
+    let mut seen: BTreeSet<TyId> = BTreeSet::new();
+    let mut entered: BTreeSet<DefId> = BTreeSet::new();
+    let mut open: Vec<(SelectionId, SelectionId)> = Vec::new();
+    for part in parts {
+      open.push((part.first, part.end));
+      while let Some((next, end)) = open.last_mut() {
+        if *next >= *end {
+          open.pop();
+          continue;
+        }
+        let id = *next;
+        let Some(selection) = self.select.builder.selected_at(id) else {
+          open.pop();
+          continue;
+        };
+        *next = selection.after;
+        self.select.budget.pay()?;
+        let (condition, within) = match selection.kind {
+          SelectionKind::Field(_) => continue,
+          SelectionKind::Inline(condition) => (
+            condition,
+            (
+              SelectionId::new(id.get().saturating_add(1)),
+              selection.after,
+            ),
+          ),
+          SelectionKind::Spread(fragment) => {
+            let Some(fragment) = fragment.filter(|&fragment: &DefId| entered.insert(fragment))
+            else {
+              continue;
+            };
+            let Some(executable) = self
+              .select
+              .builder
+              .executable_index(fragment)
+              .and_then(|index: usize| self.select.builder.executable(index))
+            else {
+              continue;
+            };
+            let within: IdRange<SelectionId> = executable.selections;
+            (
+              executable.condition,
+              (
+                SelectionId::new(within.start()),
+                SelectionId::new(within.end()),
+              ),
+            )
+          }
+        };
+        if let Some(condition) = condition
+          && let Some(to) = self.condition_ty(condition)?
+          && seen.insert(to)
+        {
+          found.push((to, condition));
+        }
+        open.push(within);
+      }
+    }
+    Ok(found)
+  }
+
+  /// The object types that are of each of `known`, none of which is an object.
+  fn objects_of(&mut self, known: &[TyId]) -> Result<Vec<TyId>, Stop> {
+    let mut objects: Option<Vec<TyId>> = None;
+    for &ty in known {
+      self.select.learn(ty)?;
+      let Select {
+        objects: found,
+        budget,
+        ..
+      } = &*self.select;
+      let of = found.of(ty);
+      objects = Some(match objects {
+        None => {
+          budget.pay_for(of.len())?;
+          of.to_vec()
+        }
+        Some(mut objects) => {
+          budget.pay_for(objects.len())?;
+          objects.retain(|object: &TyId| of.binary_search(object).is_ok());
+          objects
+        }
+      });
+    }
+    Ok(objects.unwrap_or_default())
+  }
+
+  /// The one fragment that is all that `parts` choose, under no condition that is not on the way to
+  /// them already.
+  fn all_of_one(&mut self, parts: &[Part]) -> Result<Option<u32>, Stop> {
+    let mut found: Option<u32> = None;
+    for part in parts {
+      let Some(Selected {
+        kind: SelectionKind::Spread(Some(fragment)),
+        after,
+        ..
+      }) = self.select.builder.selected_at(part.first)
+      else {
+        return Ok(None);
+      };
+      if after != part.end || self.when(part.first, part.all)? != Some(part.all) {
+        return Ok(None);
+      }
+      let index = self.select.builder.executable_index(fragment).map(dense);
+      if index.is_none() || found.is_some_and(|one: u32| Some(one) != index) {
+        return Ok(None);
+      }
+      found = index;
+    }
+    Ok(found)
+  }
+
+  /// Writes a case of `place`, whose values are there as `above` says: the one of the object types
+  /// `types`, which meet the conditions `written` on their way, read by the fields of `object` where
+  /// it is one object's, and what it comes to, `reached`. What lies below its sites goes to `below`.
+  #[allow(
+    clippy::too_many_arguments,
+    reason = "each is a part of the one row that is written"
+  )]
+  fn case(
+    &mut self,
+    place: PlaceId,
+    object: Option<(TyId, DefId)>,
+    written: &[TypeExprId],
+    types: &[TyId],
+    reached: Reached,
+    above: &Above,
+    variables: &BTreeMap<Sym, MemberId>,
+    below: &mut Vec<Pending>,
+  ) -> Result<(), Stop> {
+    let case = self
+      .plan
+      .push_case(place, object.map(|(ty, _)| ty), written, types);
+    for group in self.by_key(&reached.fields) {
+      let Some(site) = self.merged(&group, object, types)? else {
+        continue;
+      };
+      let when = self.asked(&site.ways, above, variables)?;
+      let when: Vec<&[VariableIs]> = when.iter().map(Vec::as_slice).collect();
+      let id = self
+        .plan
+        .push_site(case, site.key, site.field, site.ty, &when);
+      self.plan.set_written(id, &site.written);
+      self.plan.set_narrowed(id, &site.narrowed);
+      if !site.below.is_empty() {
+        below.push(Pending {
+          under: Some(id),
+          ty: self.held(site.ty)?,
+          parts: site.below,
+          ways: site.ways,
+        });
+      }
+    }
+    let mut ids = Vec::with_capacity(reached.spreads.len());
+    for spread in reached.spreads {
+      let Some(executable) = self.select.builder.executable(spread.fragment as usize) else {
+        continue;
+      };
+      let when = self.asked(&spread.ways, above, variables)?;
+      let when: Vec<&[VariableIs]> = when.iter().map(Vec::as_slice).collect();
+      let through = spread
+        .through
+        .and_then(|at: u32| ids.get(at as usize).copied());
+      ids.push(self.plan.push_spread(case, executable.def, through, &when));
+    }
+    Ok(())
+  }
+
+  /// `ways`, of what stands at a place whose values are there as `above` says, as the plan keeps
+  /// them, over the definition's variables `variables`: none for what is there whenever the value
+  /// is, and else each without what every way to the value asks.
+  fn asked(
+    &self,
+    ways: &[u32],
+    above: &Above,
+    variables: &BTreeMap<Sym, MemberId>,
+  ) -> Result<Vec<Vec<VariableIs>>, Stop> {
+    let budget = &self.select.budget;
+    if self.ways.cover(budget, ways, &above.ways)? {
+      return Ok(Vec::new());
+    }
+    let mut asked = Vec::with_capacity(ways.len());
+    for &way in ways {
+      let asks = self.ways.of(way);
+      budget.pay_for(asks.len())?;
+      asked.push(
+        asks
+          .iter()
+          .filter(|asks: &&Asks| above.common.binary_search(asks).is_err())
+          .map(|asks: &Asks| {
+            VariableIs::new(asks.name, variables.get(&asks.name).copied(), asks.value)
+          })
+          .collect(),
+      );
+    }
+    Ok(asked)
+  }
+
+  /// The one field that `group`, the fields of one key, are, read by the fields of `object`, or
+  /// else by those of the types that they are written on, of which each of `types` may have its
+  /// own.
+  fn merged(
+    &mut self,
+    group: &[Field],
+    object: Option<(TyId, DefId)>,
+    types: &[TyId],
+  ) -> Result<Option<Merged>, Stop> {
+    let mut ways: Vec<u32> = Vec::new();
+    let mut written: Vec<(MemberId, TyId)> = Vec::new();
+    let mut first = None;
+    for field in group {
+      self.ways.join(&self.select.budget, &mut ways, field.all)?;
+      let Some(Selected {
+        kind: SelectionKind::Field(selected),
+        location,
+        ..
+      }) = self.select.builder.selected_at(field.id)
+      else {
+        continue;
+      };
+      first = first.or(Some((selected, location)));
+      if let Some(member) = selected.field() {
+        written.push((member, selected.ty()));
+      }
+    }
+    let Some((first, at)) = first else {
+      return Ok(None);
+    };
+    let read = match object {
+      _ if written.is_empty() => None,
+      Some((object, def)) => match self.select.member(def, first.name())? {
+        Some(member) => self
+          .select
+          .member_type(member, object, def, at)?
+          .map(|ty: TyId| (member, ty)),
+        None => None,
+      },
+      None => {
+        let mut held: Vec<TyId> = Vec::with_capacity(written.len());
+        for &(_, ty) in &written {
+          held.push(self.held(ty)?);
+        }
+        self
+          .narrowest(&held)?
+          .and_then(|at: usize| written.get(at).copied())
+      }
+    };
+    let read = match read {
+      Some((member, ty)) => Some((member, self.select.one(ty)?)),
+      None => None,
+    };
+    let mut narrowed: Vec<Narrowed> = Vec::new();
+    if object.is_none()
+      && let Some((_, ty)) = read
+    {
+      for &of in types {
+        self.select.budget.pay()?;
+        let Some(def) = self.select.object(of) else {
+          continue;
+        };
+        if let Some(member) = self.select.member(def, first.name())?
+          && let Some(own) = self.select.member_type(member, of, def, at)?
+        {
+          let own = self.select.one(own)?;
+          if own != ty {
+            narrowed.push(Narrowed::new(of, member, own));
+          }
+        }
+      }
+    }
+    let mut below = Vec::new();
+    for &field in group {
+      below.extend(self.part_below(field)?);
+    }
+    Ok(Some(Merged {
+      key: first.key(),
+      field: read.map(|(member, _)| member),
+      ty: read.map_or(first.ty(), |(_, ty)| ty),
+      ways,
+      written: group.iter().map(|field: &Field| field.id).collect(),
+      narrowed,
+      below: once(below),
+    }))
+  }
+
+  /// Says of each place that chooses one fragment and no more whether it reads as that fragment
+  /// does by itself: the same cases, and in each the same keys, types and what may be absent, at
+  /// every depth. `order` has each fragment before what spreads it.
+  fn items(&mut self, order: &[u32]) -> Result<(), (DefId, Stop)> {
+    for &index in order {
+      let Some(executable) = self.select.builder.executable(index as usize) else {
+        continue;
+      };
+      let def = executable.def;
+      let Some(places) = self.plan.places_of(def) else {
+        continue;
+      };
+      // What lies below a place comes behind it, and is asked first.
+      for place in (places.start()..places.end()).rev().map(PlaceId::new) {
+        let Some(fragment) = self.lone.get(place.get() as usize).copied().flatten() else {
+          continue;
+        };
+        let fragment = self
+          .select
+          .builder
+          .executable(fragment as usize)
+          .map(|one: Executable| one.def);
+        let own = fragment.and_then(|fragment: DefId| self.plan.root(fragment));
+        let spread = fragment.and_then(|fragment: DefId| self.plan.spread_of(place, fragment));
+        let (Some(own), Some(spread)) = (own, spread) else {
+          continue;
+        };
+        if own != place && self.alike(place, own).map_err(|stop: Stop| (def, stop))? {
+          self.plan.set_item(place, spread);
+        }
+      }
+    }
+    Ok(())
+  }
+
+  /// Whether what stands at `place` reads as what stands at `other` does.
+  fn alike(&mut self, place: PlaceId, other: PlaceId) -> Result<bool, Stop> {
+    let mut pending = vec![(place, other)];
+    while let Some((place, other)) = pending.pop() {
+      self.select.budget.pay()?;
+      // Two that both read as one fragment read alike.
+      let item = self.plan.item_of(place);
+      if place == other || (item.is_some() && item == self.plan.item_of(other)) {
+        continue;
+      }
+      let (Some((ty, cases)), Some((other_ty, other_cases))) =
+        (self.plan.place(place), self.plan.place(other))
+      else {
+        return Ok(false);
+      };
+      // A name that comes with the value, or that the program knows already.
+      let named = self.select.object(ty).is_none() == self.select.object(other_ty).is_none();
+      if cases.len() != other_cases.len() {
+        return Ok(false);
+      }
+      for (case, other) in cases.into_iter().zip(other_cases) {
+        let (Some((conditions, _, sites)), Some((others, _, other_sites))) =
+          (self.plan.case(case), self.plan.case(other))
+        else {
+          return Ok(false);
+        };
+        if sites.len() != other_sites.len() || conditions.len() != others.len() {
+          return Ok(false);
+        }
+        self
+          .select
+          .budget
+          .pay_for(conditions.len().saturating_add(sites.len() as usize))?;
+        let builder = &*self.select.builder;
+        let written = |at: &TypeExprId| builder.occurrence(*at).and_then(|written| written.ty);
+        if !conditions
+          .iter()
+          .map(written)
+          .eq(others.iter().map(written))
+        {
+          return Ok(false);
+        }
+        for (site, other) in sites.into_iter().zip(other_sites) {
+          let (Some((site, _)), Some((other, _))) = (self.plan.site(site), self.plan.site(other))
+          else {
+            return Ok(false);
+          };
+          let builder = &*self.select.builder;
+          let name =
+            |field: Option<MemberId>| field.and_then(|field: MemberId| builder.member_name(field));
+          let same = site.key == other.key
+            && name(site.field) == name(other.field)
+            && site.ty == other.ty
+            && site.always == other.always
+            && (site.field.is_some() || named);
+          match (same, site.below, other.below) {
+            (true, Below::Nothing, Below::Nothing) => {}
+            (true, Below::Place(place), Below::Place(other)) => pending.push((place, other)),
+            _ => return Ok(false),
+          }
+        }
+      }
+    }
+    Ok(true)
+  }
+
+  /// Says which types read each fragment that is planned as its own type does.
+  fn readers(&mut self) -> Result<(), (DefId, Stop)> {
+    // Every interface as a closed type, with those that it writes among what it implements.
+    let mut interfaces: Option<Vec<TyId>> = None;
+    for index in 0..self.on.len() {
+      let Some(executable) = self.select.builder.executable(index) else {
+        continue;
+      };
+      let def = executable.def;
+      let Some(place) = self
+        .plan
+        .root(def)
+        .filter(|_| executable.operation.is_none())
+      else {
+        continue;
+      };
+      let interfaces = match &mut interfaces {
+        Some(interfaces) => interfaces,
+        slot => slot.insert(self.select.interfaces().map_err(|stop: Stop| (def, stop))?),
+      };
+      let types = self
+        .readers_of(place, interfaces)
+        .map_err(|stop: Stop| (def, stop))?;
+      self.plan.set_readers(def, &types);
+    }
+    Ok(())
+  }
+
+  /// The types that read what stands at `place`, a fragment's own, as the type there does: that
+  /// type first; and, where it is an interface or a union of which each value gets one answer, each
+  /// object whose own fields are of the types that are read there, unless the object's name is
+  /// asked, which it says itself; and those of `interfaces` whose values are always of that type.
+  fn readers_of(&mut self, place: PlaceId, interfaces: &[TyId]) -> Result<Vec<TyId>, Stop> {
+    let Some((ty, cases)) = self.plan.place(place) else {
+      return Ok(Vec::new());
+    };
+    let mut readers = vec![ty];
+    let Some((_, types, sites)) = self.plan.case(CaseId::new(cases.start())) else {
+      return Ok(readers);
+    };
+    if cases.len() != 1 || self.select.object(ty).is_some() {
+      return Ok(readers);
+    }
+    let budget = &self.select.budget;
+    budget.pay_for(types.len())?;
+    let mut objects: BTreeSet<TyId> = types.iter().copied().collect();
+    for site in budget.each(sites) {
+      let Some((site, narrowed)) = self.plan.site(site?) else {
+        continue;
+      };
+      if site.field.is_none() {
+        objects.clear();
+      }
+      for narrowed in budget.each(narrowed) {
+        objects.remove(&narrowed?.of());
+      }
+    }
+    readers.extend(objects);
+    for &interface in interfaces {
+      self.select.budget.pay()?;
+      if interface != ty && self.implies(interface, ty)? {
+        readers.push(interface);
+      }
+    }
+    Ok(readers)
+  }
 }
+
+/// What a `@skip` or an `@include` says of its selection.
+enum Condition {
+  /// It is there.
+  Always,
+  /// It is not.
+  Never,
+  /// It is there if the variable is as asked.
+  If(Asks),
+}
+
+/// The fields of one key as one.
+struct Merged {
+  key: Sym,
+  /// The field and the type of its value: none for `__typename`.
+  field: Option<MemberId>,
+  ty: TyId,
+  /// The ways to it.
+  ways: Vec<u32>,
+  /// Each written one.
+  written: Vec<SelectionId>,
+  narrowed: Vec<Narrowed>,
+  below: Vec<Part>,
+}
+
+#[cfg(test)]
+mod tests;

@@ -24,6 +24,7 @@ use super::{
   package::Package,
   parse::{self, Documents},
   positions::Positions,
+  raw::RawValues,
   reach::Reach,
   resolve,
   rules::{Meanings, Rules},
@@ -422,14 +423,11 @@ impl Analysis {
 ///   argument tells apart, such as `Page<P>` and `Page<P!>`, are two here, also where the schema
 ///   that they lower to has one type for both: the error says that, and how to write it. An
 ///   instantiation that a document alone writes is a type here like any other, and the schema that
-///   they lower to has none of it. It is not said yet that two fields under one key ask for
-///   different things, that a subscription asks for more than one field of its root or for
-///   `__typename`, that a field is `@deprecated`, or that an operation uses a variable, itself or
-///   by a fragment that it spreads, which it does not declare: GraphQL's
-///   `all-variable-uses-defined`. **Two things differ from the rules that GraphQL's validator holds
-///   a document to unless it is told otherwise:** `__schema` and `__type`
-///   are refused, since a document becomes types of the program and theirs are not in it; and a
-///   fragment that nobody spreads is not, since it is a type of its own, which a library can offer.
+///   they lower to has none of it. It is not said yet that a field is `@deprecated`. **Two things
+///   differ from the rules that GraphQL's validator holds a document to unless it is told
+///   otherwise:** `__schema` and `__type` are refused, since a document becomes types of the program
+///   and theirs are not in it; and a fragment that nobody spreads is not, since it is a type of its
+///   own, which a library can offer.
 ///   What GraphQL has a rule for in a schema and in a document, a directive and its arguments, a
 ///   default and an object literal's fields, is reported in an operation and in a fragment under
 ///   the code of the rule for documents, [`validation`](super::validation)'s.
@@ -641,6 +639,22 @@ impl Analysis {
 ///   that do not grow, by the same verdicts and on the same budget: each occurrence of a written
 ///   instantiation, or application, whose own verdict holds reports the first that fails, labelled
 ///   at the type or the application that derives it as well.
+/// - Plans each operation and each fragment in which nothing was refused, a fragment before what
+///   spreads it: what each value of an answer gets, which [`Def::place`](super::Def::place)
+///   answers. What a whole document has to hold is asked first, of all that is known, so that one
+///   mistake hides no other. Fields under one key have types of one shape, and those that one value
+///   could get are one field with one set of arguments, or one of them is
+///   `field-selection-merging`, labelled at the other, once for each key in a place, whatever its
+///   `@skip` and `@include` say. Two arguments are one when they are written alike, and when they
+///   are one value, however it is written. A subscription asks one field of its root, no
+///   `__typename`, and nothing under a `@skip` or an `@include`, or it is `single-root-field`. A
+///   variable that an operation uses, or a fragment that it reaches, is one that it declares, or it
+///   is `all-variable-uses-defined` where it is used, and so is one that a dependency's fragment
+///   uses, which no operation there declares; and one that a fragment uses stands where the type
+///   that the operation gives it fits, or it is `all-variable-usages-are-allowed`. What is refused
+///   in a fragment is said there, once, and what spreads it has no plan. All of it is within what is
+///   left of [`Limits::max_selection_steps`]: past it the definition is `resource-limit`, at its
+///   name, and nothing is planned.
 /// - Gives every definition and every type the tier it requires, last, once every type is
 ///   interned: a built-in keeps its package's tag; a scalar a supplied package defines requires
 ///   its externs' greatest tier, `core` with none; an enum and a directive `core`; an object or an
@@ -1101,7 +1115,7 @@ fn finish_with<'a>(
   types::grow(&mut builder, &sources, meanings, &raw);
   types::relate(&mut builder, &sources);
   let mut held_back = HeldBack::default();
-  let unused = select::select(
+  let (documents, unused) = select::select(
     &declarations,
     &scopes,
     &sources,
@@ -1123,7 +1137,11 @@ fn finish_with<'a>(
     &mut held_back,
     // The implementation check builds types of its own, and each type of the model is asked whether
     // it has a default.
-    |types: &mut Types, builder: &mut ModelBuilder, reporter: &mut Reporter| {
+    |types: &mut Types,
+     builder: &mut ModelBuilder,
+     reporter: &mut Reporter,
+     held_back: &mut HeldBack,
+     values: &RawValues<'_>| {
       if builder.arenas_overflowed() {
         report_arena_limit(
           false,
@@ -1133,6 +1151,17 @@ fn finish_with<'a>(
       }
       bind::bind(&declarations, &sources, builder);
       implement::implement(&declarations, &sources, types, builder, reporter);
+      select::plan(
+        documents,
+        &declarations,
+        &scopes,
+        &sources,
+        values,
+        types,
+        builder,
+        reporter,
+        held_back,
+      );
     },
   );
   // After the last phase that reads or names an occurrence of a type a value writes by its place,

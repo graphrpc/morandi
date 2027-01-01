@@ -722,17 +722,24 @@ impl Limits {
   /// selection; each argument that a field is given, and each that it takes; once for a type that
   /// something is selected from, its definition, each extension of it and each field; once for a
   /// type that a field has or a fragment is on, each list, set, map and `NonZero` around what it
-  /// holds; each object, interface and member of a union that says whether two types share a value;
-  /// each definition that a help could name, and once for a module that names it, each name on its
-  /// path; each type, and each argument or element of one, that is read under another's type
-  /// arguments; once for a type that is judged or built, each of its arguments, those among them
-  /// that a default fills and that no text writes; and for each operation, each variable and each
-  /// spread in it and in the fragments that it reaches.
+  /// holds; each object, interface and member of a union that says whether two types share a value,
+  /// and once, where one of them can have type arguments, each type that the packages write and
+  /// each instantiation that one leads to; each definition that a help could name, and once for a
+  /// module that names it, each name on its path; each type, and each argument or element of one,
+  /// that is read under another's type arguments; once for a type that is judged or built, each of
+  /// its arguments, those among them that a default fills and that no text writes; and for each
+  /// operation, each variable and each spread in it and in the fragments that it reaches.
   ///
   /// So they pay for all that the documents and the types can multiply. What they do not pay for is
   /// looked at once: where a fragment is on a union that is both of what is given and of what is
   /// answered, the members and the types that such unions hold are gone through together, each a
   /// single time, for an error that tells of it already.
+  ///
+  /// What is left of them pays for the plan, in the same way: each selection, however often
+  /// fragments bring it; each type that a condition is held against; each object type that can stand
+  /// at a place, and each pair of one and a field of an answer that it gets; each variable of a
+  /// condition that is read or kept; and each two fields of one key that are held against each
+  /// other, with the values that they are given.
   ///
   /// The operation or the fragment in which the bound is passed is `resource-limit` once, at its
   /// name, and nothing more is said of what stands in its braces, nor of any document after it.
