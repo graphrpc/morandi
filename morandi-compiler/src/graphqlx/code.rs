@@ -1213,8 +1213,9 @@ pub mod validation {
   pub const FIELD_SELECTIONS: Code = Code::new("morandi::validation::field-selections");
 
   /// Two fields under one key cannot be one: the validator's `FieldSelectionMerging`, over the
-  /// types as the schema writes them. Two arguments are one where they are written alike, as there,
-  /// and where their values are one: for a list `1` and `[1]`, which the validator tells apart.
+  /// types as the schema writes them: a `u16` and an `Int` are two, though a lowered schema calls
+  /// both `Int`. Two arguments are one where they are written alike, as there, and where their
+  /// values are one: for a list `1` and `[1]`, which the validator tells apart.
   pub const FIELD_SELECTION_MERGING: Code =
     Code::new("morandi::validation::field-selection-merging");
 

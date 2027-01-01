@@ -816,7 +816,9 @@ pub struct When<'a> {
 }
 
 impl<'a> When<'a> {
-  /// Whether it is there whatever the variables are.
+  /// Whether it is there whatever the variables are, as far as one way says so, or two that differ
+  /// in one variable. Where it takes more of them, as with the six in which some two of three
+  /// variables are alike, it is `false`, and [`ways`](Self::ways) has them all.
   #[inline]
   pub const fn is_always(&self) -> bool {
     self.ways.len == 0
