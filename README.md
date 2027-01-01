@@ -1,13 +1,23 @@
-# morandi
+<div align="center">
 
-[![CI](https://img.shields.io/github/actions/workflow/status/graphrpc/morandi/ci.yml?branch=main&style=flat-square&label=ci&labelColor=8e9aaf&color=a3b18a)](https://github.com/graphrpc/morandi/actions/workflows/ci.yml)
-[![crates.io](https://img.shields.io/crates/v/morandi?style=flat-square&labelColor=8e9aaf&color=c9ada7)](https://crates.io/crates/morandi)
-[![docs](https://img.shields.io/docsrs/morandi?style=flat-square&label=docs&labelColor=8e9aaf&color=c8b6a6)](https://docs.rs/morandi)
-[![rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-b5a397?style=flat-square&labelColor=8e9aaf)](#license)
+<img alt="morandi" src="https://raw.githubusercontent.com/graphrpc/morandi/main/art/logo.png" height="140">
 
-A GraphQL toolkit for Rust: parse, check, run and serve, each part by itself.
+<h1>morandi</h1>
 
-It is named after Giorgio Morandi, who painted the same few bottles for a lifetime and kept only what the picture needed.
+[![GitHub][github-badge]][github-url]
+[![Crates.io][crates-badge]][crates-url]
+[![Docs.rs][docs-badge]][docs-url]
+[![CI][ci-badge]][ci-url]
+[![Coverage][codecov-badge]][codecov-url]
+[![License][license-badge]](#license)
+
+**A GraphQL and GraphQLx toolkit for Rust: parse, check, run, and serve — each part by itself.**
+
+Named after Giorgio Morandi, who painted the same few bottles for a lifetime and kept only what the picture needed.
+
+</div>
+
+---
 
 > **Status:** early development. Every interface can still change, and nothing is ready for production.
 
@@ -79,7 +89,24 @@ Serve it: [`morandi-reactor`](morandi-reactor) has a whole server in four files,
 
 Without `std` and `alloc` the crates still build, and hold only what needs no heap.
 
+## MSRV
+
+MSRV: **1.100** (Edition 2024).
+
 ## License
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
 [MIT license](LICENSE-MIT) at your option.
+
+[github-badge]: https://img.shields.io/badge/github-graphrpc%2Fmorandi-6E5A78?style=flat-square&logo=github&logoColor=F4B8C8&labelColor=2B222C
+[crates-badge]: https://img.shields.io/crates/v/morandi?style=flat-square&logo=rust&logoColor=F4B8C8&label=crates.io&labelColor=2B222C&color=C88AA4
+[docs-badge]: https://img.shields.io/docsrs/morandi?style=flat-square&logo=docsdotrs&logoColor=F4B8C8&label=docs.rs&labelColor=2B222C&color=869BB8
+[ci-badge]: https://img.shields.io/github/actions/workflow/status/graphrpc/morandi/ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=F4B8C8&label=ci&labelColor=2B222C
+[codecov-badge]: https://img.shields.io/codecov/c/github/graphrpc/morandi?style=flat-square&logo=codecov&logoColor=A8D8C6&label=coverage&labelColor=2B222C
+[license-badge]: https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-5A4B61?style=flat-square&labelColor=2B222C
+
+[github-url]: https://github.com/graphrpc/morandi
+[crates-url]: https://crates.io/crates/morandi
+[docs-url]: https://docs.rs/morandi
+[ci-url]: https://github.com/graphrpc/morandi/actions/workflows/ci.yml
+[codecov-url]: https://app.codecov.io/gh/graphrpc/morandi
