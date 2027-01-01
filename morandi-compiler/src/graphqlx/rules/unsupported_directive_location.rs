@@ -2,12 +2,12 @@
 //!
 //! A directive definition lists the locations its directive may be applied at, and GraphQL refuses
 //! an application anywhere else: on the schema, on a definition of a kind, a directive definition
-//! included, or on a field, an argument, an input field, an enum value or a variable, each its own
-//! location.
-//! An argument is one location whether it is a field's or a directive definition's. Each
-//! application at a location its directive's definition does not list is reported at its path,
-//! with a label at the directive definition's name, under the code the same rule has in GraphQL:
-//! the schema builder's `unsupported-directive-location`, with its label and its help.
+//! included, on a field, an argument, an input field, an enum value or a variable, or on a field
+//! that a document selects, a spread or an inline fragment, each its own location. An argument is
+//! one location whether it is a field's or a directive definition's. Each application at a location
+//! its directive's definition does not list is reported at its path, with a label at the directive
+//! definition's name, under the code the same rule has in GraphQL: the schema builder's
+//! `unsupported-directive-location`, with its label and its help.
 //!
 //! The directive is the definition the application resolved to, `core`'s own among them, so
 //! `@marker` on an object and `@deprecated` on a scalar are refused as a program's own directive
@@ -20,10 +20,10 @@ use std::{format, vec::Vec};
 
 use crate::graphqlx::{
   ApplicationId, Cx, DefKind, Diagnostic, DirectiveLocation, MemberKind, Resolution, RootOperation,
-  Visitor, code::schema, diagnostic::Excerpt,
+  SelectionKind, Visitor, code::schema, diagnostic::Excerpt,
 };
 
-use super::silent_here;
+use super::silent_on_application_here;
 
 /// Reports each application at a location its directive's definition does not list.
 ///
@@ -57,7 +57,7 @@ impl Visitor for UnsupportedDirectiveLocation {
   }
 
   fn application(&mut self, cx: &mut Cx<'_>, application: ApplicationId) {
-    if silent_here(cx, cx.model().application(application).path_location()) {
+    if silent_on_application_here(cx) {
       return;
     }
     let model = cx.model();
@@ -113,10 +113,30 @@ struct Place {
 /// The location the application the walk has reached stands at, `cx` saying where that is: what
 /// it is applied to, for the message, and the location as a definition writes it.
 ///
-/// An application stands on the innermost member the walk is in, a field's argument within it; on
-/// the definition the walk is in when it is in no member; and on the schema when it is in neither.
+/// An application stands on the selection the walk is at; on the innermost member the walk is in, a
+/// field's argument within it; on the definition the walk is in when it is in neither; and on the
+/// schema when it is in none of the three.
 fn place(cx: &Cx<'_>) -> Option<Place> {
   let model = cx.model();
+  if let Some(selection) = cx.selection() {
+    return Some(match model.selection(selection).kind() {
+      SelectionKind::Field(_) => Place {
+        location: DirectiveLocation::Field,
+        what: "a field that is selected",
+        written: "FIELD",
+      },
+      SelectionKind::Spread(_) => Place {
+        location: DirectiveLocation::FragmentSpread,
+        what: "a spread",
+        written: "FRAGMENT_SPREAD",
+      },
+      SelectionKind::Inline(_) => Place {
+        location: DirectiveLocation::InlineFragment,
+        what: "an inline fragment",
+        written: "INLINE_FRAGMENT",
+      },
+    });
+  }
   if let Some(member) = cx.member() {
     return Some(match model.member(member).kind() {
       MemberKind::Field => Place {

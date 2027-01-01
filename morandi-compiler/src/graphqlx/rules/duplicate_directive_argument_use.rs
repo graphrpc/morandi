@@ -20,7 +20,7 @@ use crate::graphqlx::{
   ApplicationId, Cx, Diagnostic, MemberId, Resolution, Visitor, code::schema, diagnostic::Excerpt,
 };
 
-use super::silent_here;
+use super::silent_on_application_here;
 
 /// Reports each argument an application writes again.
 ///
@@ -36,7 +36,7 @@ pub(super) struct DuplicateDirectiveArgumentUse;
 
 impl Visitor for DuplicateDirectiveArgumentUse {
   fn application(&mut self, cx: &mut Cx<'_>, application: ApplicationId) {
-    if silent_here(cx, cx.model().application(application).path_location()) {
+    if silent_on_application_here(cx) {
       return;
     }
     let model = cx.model();
