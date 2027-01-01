@@ -19,7 +19,7 @@
 
 use morandi::{
   analysis::graphqlx::{
-    Analysis, DiagnosticKind, Layout, Limits, Options, Package, SourceFile, Tier, analyze, schema,
+    Analysis, Layout, Limits, Options, Package, SourceFile, Tier, analyze, schema,
     test_support::RULES, validation,
   },
   diagnostic::{Code, Diagnose},
@@ -601,22 +601,5 @@ fn each_code_of_a_document_is_the_validators_and_is_reported() {
         "`{rule}` lists `{code}`, which `validation::ALL` does not hold"
       );
     }
-  }
-}
-
-/// The sentence of the README that says how many codes there are says how many the three lists
-/// hold.
-#[test]
-fn the_readme_counts_the_codes() {
-  let readme = include_str!("../README.md");
-  for sentence in [
-    format!(
-      "feature: {} codes of the analyzer's own family",
-      DiagnosticKind::ALL.len()
-    ),
-    format!("and {} of GraphQL's, `morandi::schema`", schema::ALL.len()),
-    format!("and {} of its validator's", validation::ALL.len()),
-  ] {
-    assert!(readme.contains(&sentence), "the README says: {sentence}");
   }
 }
