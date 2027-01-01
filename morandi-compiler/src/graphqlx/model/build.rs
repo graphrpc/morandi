@@ -97,7 +97,7 @@ use std::{boxed::Box, collections::BTreeMap, string::String, vec, vec::Vec};
 use crate::kernel::interner::{Interner, InternerParts, Symbol};
 #[cfg(test)]
 use crate::kernel::interner::{MAX_ARENA_BYTES, MAX_ARENA_SYMBOLS};
-use tokora::diagnostic::Location;
+use tokora::{SimpleSpan, diagnostic::Location};
 
 use crate::graphqlx::{
   id::{
@@ -115,6 +115,7 @@ use super::{
   member::MemberKind,
   module::ModuleKind,
   order,
+  planned::Plan,
   schema::{Root, RootOperation},
   selection::{SelectedField, SelectionKind},
   table::{
@@ -905,6 +906,44 @@ impl ModelBuilder {
         application,
       );
     }
+  }
+
+  /// Where the operations and the fragments are written.
+  pub(crate) fn executable_extents(&self) -> Places {
+    let count = self.model.executables.len();
+    let extents: Vec<Location> = (0..count)
+      .filter_map(|index| self.executable_extent(index))
+      .collect();
+    Places::new(&extents)
+  }
+
+  /// Where the operation or the fragment at `index` among them is written, whole.
+  pub(crate) fn executable_extent(&self, index: usize) -> Option<Location> {
+    let row = self.model.executables.get(index)?;
+    let def = self.model.defs.get(row.def.get() as usize)?;
+    let own = def.contributions.of(&self.model.contributions).first()?;
+    Some(own.extent)
+  }
+
+  /// Where the selection `id` says what it selects and what that is given: before its directives
+  /// and its braces.
+  pub(crate) fn selection_head(&self, id: SelectionId) -> Option<Location> {
+    let row = self.model.selections.get(id.get() as usize)?;
+    let applied = self.selection_applications(id).first();
+    let applied = applied.and_then(|one| self.model.applications.get(one.get() as usize));
+    let behind = applied.map(|row: &ApplicationRow| row.location);
+    let behind = behind.or(row.braces).and_then(|at: Location| at.span());
+    let extent = row.extent.span()?;
+    let end = behind.map_or(extent.end(), |behind| behind.start());
+    Some(Location::new(
+      row.extent.source(),
+      SimpleSpan::new(extent.start(), end),
+    ))
+  }
+
+  /// Gives the model the plan `plan` of its documents.
+  pub(crate) fn set_plan(&mut self, plan: Plan) {
+    self.model.set_plan(plan);
   }
 
   /// Records what the selected field `selection` is: the field `field`, or none for `__typename`,
@@ -2158,20 +2197,10 @@ impl Model {
   /// A location that covers a whole source lies within no extent, and an extent that covers a
   /// whole source holds nothing: what has no position of its own marks nothing.
   pub(crate) fn mark(&mut self, marks: &[Location]) {
-    let mut spans: Vec<Mark> = Vec::with_capacity(marks.len());
-    for at in marks {
-      if let Some(span) = at.span() {
-        spans.push(Mark {
-          source: at.source(),
-          start: span.start(),
-          end: span.end(),
-        });
-      }
-    }
+    let mut spans = sorted_marks(marks);
     if spans.is_empty() {
       return;
     }
-    spans.sort_unstable();
     for row in &mut self.contributions {
       if holds_any(&spans, row.extent) {
         row.marked = true;
@@ -2276,6 +2305,50 @@ pub(super) struct Mark {
   start: usize,
   /// Where the span ends.
   end: usize,
+}
+
+/// `marks`, those that have a position, sorted by source and then span.
+fn sorted_marks(marks: &[Location]) -> Vec<Mark> {
+  let mut spans: Vec<Mark> = Vec::with_capacity(marks.len());
+  for at in marks {
+    if let Some(span) = at.span() {
+      spans.push(Mark {
+        source: at.source(),
+        start: span.start(),
+        end: span.end(),
+      });
+    }
+  }
+  spans.sort_unstable();
+  spans
+}
+
+/// Some places in the sources.
+pub(crate) struct Places(Vec<Mark>);
+
+impl Places {
+  /// Those of `places` that have a position.
+  pub(crate) fn new(places: &[Location]) -> Self {
+    Self(sorted_marks(places))
+  }
+
+  /// Whether one of them lies within `extent`.
+  pub(crate) fn any_in(&self, extent: Location) -> bool {
+    holds_any(&self.0, extent)
+  }
+
+  /// Whether `at` lies within one of them, of which none lies within another.
+  pub(crate) fn hold(&self, at: Location) -> bool {
+    let Some(span) = at.span() else {
+      return false;
+    };
+    let from = (at.source(), span.start());
+    let behind = self
+      .0
+      .partition_point(|extent: &Mark| (extent.source, extent.start) <= from);
+    let last = behind.checked_sub(1).and_then(|last| self.0.get(last));
+    last.is_some_and(|extent| extent.source == at.source() && span.end() <= extent.end)
+  }
 }
 
 /// Whether one of `marks`, sorted by source and then span, lies within `extent`.

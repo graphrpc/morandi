@@ -7,7 +7,7 @@ use tokora::diagnostic::Location;
 
 use crate::graphqlx::{
   id::{
-    ApplicationId, DefId, IdRange, MemberId, ModuleId, PlaceId, SelectionId, Sym, TypeExprId,
+    ApplicationId, DefId, IdRange, MemberId, ModuleId, PlaceId, SelectionId, Sym, TyId, TypeExprId,
     ValueId, dense,
   },
   package::Tier,
@@ -519,6 +519,16 @@ impl<'a> Def<'a> {
   #[inline]
   pub fn selections(&self) -> Selections<'a> {
     Selections::of(self.model, self.selected())
+  }
+
+  /// The types that read a fragment as the type it is on does, that type first: an object whose own
+  /// fields are of the same types, and an interface whose values are all of the fragment's type.
+  /// What is chosen from a value of one of them by this fragment alone is told by the fragment's
+  /// own [`place`](Self::place). Empty for any other kind, and for a fragment that is not planned.
+  #[inline]
+  pub fn read_by(&self) -> &'a [TyId] {
+    let model: &'a Model = self.model;
+    model.readers(self.id)
   }
 
   /// Every selection of an operation or of a fragment, at every depth, as written; empty where

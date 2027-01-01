@@ -249,6 +249,12 @@ pub struct SelectionArgument<'a> {
 }
 
 impl<'a> SelectionArgument<'a> {
+  /// Its name's symbol.
+  #[inline]
+  pub(crate) const fn sym(&self) -> Sym {
+    self.row.name
+  }
+
   /// Its name, as it is written.
   #[inline]
   pub fn name(&self) -> &'a str {
