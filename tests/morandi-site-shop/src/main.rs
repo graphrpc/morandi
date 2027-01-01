@@ -1,26 +1,16 @@
 use std::{collections::BTreeMap, error::Error, sync::Mutex, time::Duration};
 
-use futures_util::{Stream, StreamExt as _, stream};
+use futures_util::{StreamExt as _, stream};
 use morandi_reactor::{
   AuthInput, AuthRequest, Authorized, Denial, Options,
   resolver::{self, Site},
   shutdown,
 };
-use morandi_resolver::{
-  Answers, Failure, Resolver, arguments,
-  graphql::{self, Program},
-  object, pin, source,
-};
+use morandi_resolver::{Failure, Resolver, Source};
 use tokio::sync::broadcast::{self, error::RecvError};
 
 morandi_resolver::schema!(mod shop = "shop.rs");
 use shop::*;
-
-/// The schema that the build wrote, and the subscription, whose resolver is written by hand.
-const SDL: &str = concat!(
-  include_str!(concat!(env!("OUT_DIR"), "/shop.graphql")),
-  "type Subscription { pictureChanged(product: ID!): Product! }",
-);
 
 struct Shop {
   products: Mutex<BTreeMap<String, Product>>,
@@ -64,27 +54,22 @@ impl MutationResolver for Shop {
     }
     let octets = i32::try_from(octets).map_err(|_| Failure::new("this picture is too large"))?;
 
-    let id = args.product().to_owned();
-    let product = Product::new(id.clone().into(), octets);
+    let product = Product::new(args.product(), octets);
     let mut products = self.products.lock().unwrap();
-    products.insert(id, product.clone());
+    products.insert(args.product().to_owned(), product.clone());
     // Nobody may be listening.
     let _ = self.changes.send(product.clone());
     Ok(product)
   }
 }
 
-struct Changed {
-  product: String,
-}
-arguments!(Changed { product: "product" });
-
-impl Shop {
+impl SubscriptionResolver for Shop {
   async fn picture_changed(
     &self,
-    args: &Changed,
-  ) -> Result<impl Stream<Item = Result<Product, Failure>> + use<>, Failure> {
-    let wanted = args.product.clone();
+    args: &SubscriptionPictureChangedArgs,
+    _: ProductCx<'_, Self>,
+  ) -> Result<Source<Product>, Failure> {
+    let wanted = args.product().to_owned();
     let changes = stream::unfold(self.changes.subscribe(), |mut changes| async {
       loop {
         match changes.recv().await {
@@ -95,10 +80,11 @@ impl Shop {
         }
       }
     });
-    Ok(changes.filter_map(move |product| {
+    let changes = changes.filter_map(move |product| {
       let is_wanted = product.id() == wanted;
       async move { is_wanted.then_some(Ok(product)) }
-    }))
+    });
+    Ok(changes.boxed())
   }
 }
 
@@ -117,10 +103,6 @@ impl Site for Shop {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
-  let changed = source(|shop: &Shop, args: &Changed, _| pin(shop.picture_changed(args)));
-  let events = object("Subscription", [("pictureChanged", changed)]);
-  let answers: Answers<Shop> = answers::<Shop>().into_iter().chain([events]).collect();
-  let table = answers.check(&graphql::schema(SDL)?)?;
   let shop = Shop {
     products: Mutex::default(),
     changes: broadcast::Sender::new(16),
@@ -134,7 +116,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
       trigger.trigger(Duration::from_secs(10));
     }
   });
-  let server = resolver::server(Program::new(table, shop), Options::new())?;
+  let server = resolver::server(shop::graphql(shop)?, Options::new())?;
   server.serve_tokio(address, stopped).await?;
   Ok(())
 }

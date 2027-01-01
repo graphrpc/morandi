@@ -3,6 +3,12 @@ type Query {
   one(of: Int!): One
 }
 
+type Subscription {
+  "One after another."
+  ones(of: Int!): One!
+  now: Int @sync
+}
+
 interface Kept {
   kept: Int
   level(first: Int! = 3): [One!]!
@@ -15,5 +21,5 @@ type One implements Kept {
 }
 
 type Unreached {
-  dust: Int! @async
+  dust: Int! @sync
 }

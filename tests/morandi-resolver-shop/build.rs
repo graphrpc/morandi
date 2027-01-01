@@ -14,5 +14,16 @@ fn main() -> Result<(), Failed> {
     .with_calls(Calls::Blocking)
     .write("blocking")?;
   graphql("names").write("names")?;
+  graphql("files").with_upload("File").write("files")?;
+  graphql("deprecated")
+    .with_upload("File")
+    .write("deprecated")?;
+  for (calls, name) in [
+    (Calls::Shared, "deep_shared"),
+    (Calls::Local, "deep_local"),
+    (Calls::Blocking, "deep_blocking"),
+  ] {
+    graphql("deep").with_calls(calls).write(name)?;
+  }
   Ok(())
 }

@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use morandi_codegen::{
-  Base, CodegenOptions, Run,
+  Base, CodegenOptions, Downstream, Run, Scalar,
   build::Schema,
   diagnostic::Diagnose,
   generate_run,
@@ -71,9 +71,11 @@ fn resolvers(file: &str) -> String {
         keep(items);
         true
       }
+      // What a type is made of is reached through that crate too.
       item => item
         .to_token_stream()
         .to_string()
+        .replace("morandi_resolver :: __private", "")
         .contains("morandi_resolver"),
     });
   }
@@ -161,9 +163,48 @@ refusals! {
   local_disagrees_with_blocking: Blocking,
     "extend schema @local type Query { a: Int }"
     => ["error[morandi::codegen::resolve-misuse]: `@local` on the schema disagrees with `with_calls(Calls::Blocking)`"];
-  a_subscription: Shared,
-    "type Query { a: Int } type Subscription { b: Int }"
-    => ["error[morandi::codegen::unsupported]: `Subscription` is the root of the subscriptions, and no resolver answers one yet"];
+  a_blocking_source_on_one_thread: Local,
+    "type Query { a: Int } type Subscription { b: Int @blocking }"
+    => ["error[morandi::codegen::resolve-misuse]: `@blocking` stands on `Subscription.b` in a program whose calls stay on one thread, and would stop it"];
+  a_blocking_word_in_an_interface_that_nothing_reaches: Local,
+    "type Query { ok: Boolean } interface I { x: Int @blocking } type Spare implements I { x: Int }"
+    => ["error[morandi::codegen::resolve-misuse]: `@blocking` stands on `I.x` in a program whose calls stay on one thread, and would stop it"];
+  an_async_word_in_an_interface_that_nothing_reaches: Blocking,
+    "type Query { ok: Boolean } interface I { x: Int @async } type Spare implements I { x: Int }"
+    => ["error[morandi::codegen::resolve-misuse]: `@async` stands on `I.x` in a program of `Calls::Blocking`, which has no futures"];
+  a_blocking_word_that_a_nearer_one_overrides: Local,
+    "interface I { x: Int @blocking } type A implements I { x: Int @sync } type Query { item: I a: A }"
+    => ["error[morandi::codegen::resolve-misuse]: `@blocking` stands on `I.x` in a program whose calls stay on one thread, and would stop it"];
+  an_async_word_that_a_nearer_one_overrides: Blocking,
+    "interface I { x: Int @async } type A implements I { x: Int @sync } type Query { item: I a: A }"
+    => ["error[morandi::codegen::resolve-misuse]: `@async` stands on `I.x` in a program of `Calls::Blocking`, which has no futures"];
+  a_field_of_the_events_root: Shared,
+    "type Query { sub: Subscription } type Subscription { tick: Int! }"
+    => ["error[morandi::codegen::unsupported]: `Query.sub` can give `Subscription`, the root of the subscriptions: the fields of that are sources of events, which no field gives a value of"];
+  a_list_of_the_events_root: Shared,
+    "type Query { a: A } type A { subs(n: Int): [[Subscription!]] } type Subscription { tick: Int! }"
+    => ["error[morandi::codegen::unsupported]: `A.subs` can give `Subscription`, the root of the subscriptions: the fields of that are sources of events, which no field gives a value of"];
+  an_interface_of_the_events_root: Shared,
+    "interface I { tick: Int! } type Query { any: I } type Subscription implements I { tick: Int! }"
+    => ["error[morandi::codegen::unsupported]: `Query.any` can give `Subscription`, the root of the subscriptions: the fields of that are sources of events, which no field gives a value of"];
+  a_union_of_the_events_root: Shared,
+    "union U = A | Subscription type A { x: Int } type Query { any: [U] } type Subscription { tick: Int! }"
+    => ["error[morandi::codegen::unsupported]: `Query.any` can give `Subscription`, the root of the subscriptions: the fields of that are sources of events, which no field gives a value of"];
+  packvec_where_the_output_reaches_it: Shared,
+    "scalar Blob @extern(lang: \"rust\", type: \"::morandi_resolver::__private::packvec::Bytes\") type Query { ok: Boolean! } type Subscription { data: Blob! }"
+    => ["error[morandi::codegen::unsupported]: no resolver answers `bytes` yet"];
+  packvec_with_an_empty_list: Shared,
+    "scalar Blob @extern(lang: \"rust\", type: \"::morandi_resolver::__private::packvec::Bytes<>\") type Query { ok: Boolean! } type Subscription { data: Blob! }"
+    => ["error[morandi::codegen::unsupported]: no resolver answers `bytes` yet"];
+  presence_by_the_resolvers_crate: Shared,
+    "type Query { check(value: Int! @repr(lang: \"rust\", type: \"::morandi_resolver::Presence<i32>\")): Boolean }"
+    => ["error[morandi::codegen::unsupported]: no argument is read as `Presence` yet"];
+  presence_by_its_private_module: Shared,
+    "type Query { check(value: Int! @repr(lang: \"rust\", type: \"::morandi_resolver::__private::vitrina::Presence<i32>\")): Boolean }"
+    => ["error[morandi::codegen::unsupported]: no argument is read as `Presence` yet"];
+  a_lent_text_by_the_resolvers_crate: Shared,
+    "scalar Label @extern(lang: \"rust\", type: \"&'static ::morandi_resolver::Utf8Bytes\") type Query { a: Label }"
+    => ["error[morandi::codegen::unsupported]: no resolver answers `& 'static :: morandi_resolver :: Utf8Bytes` yet"];
   type_parameters: Shared,
     "type Query { a: P<Int> } type P<T> { x: T }"
     => ["error[morandi::codegen::unsupported]: `P` has type parameters, and no resolver answers one yet"];
@@ -197,6 +238,580 @@ refusals! {
   word_on_scalar: Shared,
     "type Query { d: Day } scalar Day @sync"
     => ["error[morandi::codegen::analysis-not-ok]: the analysis is not ok: it reports `morandi::schema::unsupported-directive-location`", "error[morandi::schema::unsupported-directive-location]: the directive `@sync` is applied to a scalar, and its definition does not list `SCALAR`"];
+}
+
+/// A build of `text` in the file `file_name`, whose scalar `upload` is a file.
+fn build_upload(name: &str, file_name: &str, text: &str, upload: &str) -> Result<String, String> {
+  let dir = std::env::temp_dir().join(format!("morandi-resolvers-{}-{name}", std::process::id()));
+  let schema = dir.join("schema");
+  std::fs::create_dir_all(&schema).expect("a directory for the test");
+  std::fs::write(schema.join(file_name), text).expect("the schema is written");
+  let built = graphql(&schema)
+    .with_upload(upload)
+    .write_into(&dir, "shop");
+  let read = built.map(|files| {
+    let sdl = std::fs::read_to_string(files.graphql()).expect("the GraphQL schema");
+    assert!(!sdl.contains("extern"), "{sdl}");
+    std::fs::read_to_string(files.rust()).expect("the Rust file")
+  });
+  std::fs::remove_dir_all(&dir).expect("the directory is removed");
+  read.map_err(|failed| failed.to_string())
+}
+
+/// One Rust type by two paths is one argument of a generic type, which takes one impl for it.
+#[test]
+fn a_type_by_two_paths_takes_one_impl() {
+  let impls = |label: &str| {
+    let text = format!(
+      "scalar Label @extern(lang: \"rust\", type: \"{label}\")\n\
+       type Page<T> {{ first: T! maybe: T }} type Spare {{ a: Page<String> b: Page<Label> }}\n\
+       type Query {{ ok: Boolean }}"
+    );
+    let built = build_named("two-paths", "shop.graphqlx", &text, Calls::Shared);
+    let (file, _) = built.unwrap_or_else(|told| panic!("{told}"));
+    // The root of the tree has them all.
+    let file = syn::parse_file(&file).expect("the output parses");
+    let of_trait = file.items.iter().filter_map(|item| {
+      let syn::Item::Impl(item) = item else {
+        return None;
+      };
+      let (trait_, _) = item.trait_.as_ref()?;
+      let is_it = trait_
+        .segments
+        .last()?
+        .ident
+        .to_string()
+        .contains("Nullness");
+      is_it.then(|| item.self_ty.to_token_stream().to_string())
+    });
+    of_trait.collect::<Vec<_>>()
+  };
+  for label in [
+    "::morandi_resolver::Utf8Bytes",
+    "::morandi_resolver::__private::packvec::Utf8Bytes",
+    "::packvec::Utf8Bytes",
+    "::morandi_resolver::r#Utf8Bytes",
+    "::morandi_resolver::__private::r#packvec::Utf8Bytes",
+    "::packvec::Utf8Bytes<>",
+  ] {
+    let found = impls(label);
+    assert_eq!(found.len(), 1, "{label}: {found:?}");
+  }
+  let found = impls("::labels::Label");
+  assert_eq!(found.len(), 2, "{found:?}");
+}
+
+/// A run that passes over an error of the analysis has no schema for a server, and says which error it is.
+#[test]
+fn a_waived_error_leaves_nothing_to_serve() {
+  let code = morandi_codegen::graphqlx::schema::MISSING_QUERY_ROOT_OPERATION_TYPE;
+  let dir = std::env::temp_dir().join(format!("morandi-resolvers-{}-waived", std::process::id()));
+  let schema = dir.join("schema");
+  std::fs::create_dir_all(&schema).expect("a directory for the test");
+  let text = "type Subscription { tick: Int! }";
+  std::fs::write(schema.join("shop.graphql"), text).expect("the schema is written");
+  let build = graphql(&schema).with_options(CodegenOptions::new().with_waived([code]));
+  let refused = build
+    .write_into(&dir, "shop")
+    .map_err(|told| told.to_string());
+  let written = dir.join("shop.rs").exists();
+  std::fs::remove_dir_all(&dir).expect("the directory is removed");
+  let refused = refused.expect_err("there is nothing to serve");
+  let told = format!("`{code}` is waived, and a schema with that error is none that a server");
+  assert_eq!(refused.matches(&told).count(), 1, "{refused}");
+  assert!(!written, "{refused}");
+}
+
+/// The scalar of a file is said to be one, under the name that the schema has for it.
+#[test]
+fn an_upload() {
+  let text = "scalar File type Query { a: Int } input Two { one: File! more: [File!]! }\n\
+              type Mutation { put(file: File!, two: Two): Int }";
+  let file = build_upload("upload", "shop.graphql", text, "File");
+  let file = file.unwrap_or_else(|failed| panic!("{failed}"));
+  assert!(
+    file.contains("file: ::morandi_reactor::UploadHandle"),
+    "{file}"
+  );
+  let compact: String = file.split_whitespace().collect();
+  for named in [r#"("file")"#, r#"("one")"#, r#"("more")"#] {
+    let named = format!(r#"{named}.of_scalar("File")"#);
+    assert!(compact.contains(&named), "{named} in {file}");
+  }
+  let unknown = build_upload("no-upload", "shop.graphql", text, "Upload");
+  let unknown = unknown.expect_err("there is no such scalar");
+  assert!(unknown.contains("`Upload`"), "{unknown}");
+}
+
+/// The scalar is the one that its name leads to, an import too, and an alias of it is the same. A scalar
+/// beside it is none, with whatever type.
+#[test]
+fn an_upload_is_told_by_the_schema() {
+  for (kept, name, text) in [
+    (
+      &["file"][..],
+      "import",
+      "mod files { scalar File } use files::File type Query { read(file: File!): Int! }",
+    ),
+    (
+      &["file", "all"],
+      "alias",
+      "scalar File type Handle = File type Same = Handle type Given<T = File!> = T\n\
+       type Query { read(file: Same! all: [Given!]): Int! }",
+    ),
+    (
+      &["file"],
+      "beside",
+      r#"scalar File
+         scalar Mode @extern(lang: "rust", type: "::modes::Mode")
+         type Query {
+           read(file: File! mode: Mode! @repr(lang: "rust", type: "::modes::Own")): Int!
+         }"#,
+    ),
+  ] {
+    let file = build_upload(&format!("upload-{name}"), "shop.graphql", text, "File");
+    let file = file.unwrap_or_else(|failed| panic!("{name}: {failed}"));
+    let compact: String = file.split_whitespace().collect();
+    for member in kept {
+      let read = format!(r#"("{member}").of_scalar("File")"#);
+      assert!(compact.contains(&read), "{name}, {member}: {file}");
+    }
+    let found = compact.matches("of_scalar").count();
+    assert_eq!(found, kept.len(), "{name}: {file}");
+  }
+}
+
+/// A file is read as the handle of one, whatever type is written: at a place, or for the scalar.
+#[test]
+fn an_upload_has_no_other_type() {
+  for (what, text) in [
+    (
+      "`File` of `Query.read(file:)`",
+      r#"scalar File type Same = File
+         type Query { read(file: [Same!]! @repr(lang: "rust", type: "self::Same")): Int! }"#,
+    ),
+    (
+      "`File` of `In.file`",
+      r#"scalar File input In { file: File @repr(lang: "rust", type: "::files::Mine") }
+         type Query { read(in: In): Int! }"#,
+    ),
+    (
+      "`File`",
+      r#"extend schema @repr(for: Same, lang: "rust", type: "::files::Mine")
+         scalar File type Same = File type Query { read(file: File!): Int! }"#,
+    ),
+  ] {
+    let refused = build_upload("upload-other", "shop.graphql", text, "File").expect_err(what);
+    let told = format!("{what} stands for a file, and a file is read as the handle of one");
+    assert_eq!(refused.matches("error[").count(), 1, "{refused}");
+    assert!(refused.contains(&told), "{refused}");
+  }
+}
+
+/// A file is an argument, and no answer: neither what a resolver gives nor what a struct holds.
+#[test]
+fn an_upload_is_no_answer() {
+  for (field, name) in [
+    ("read(file: File!): File!", "Query.read"),
+    ("all: [File]", "Query.all"),
+    ("a: A } type A { held: File", "A.held"),
+  ] {
+    let text = format!("scalar File type Query {{ ok: Int {field} }}");
+    let refused = build_upload("upload-answer", "shop.graphql", &text, "File");
+    let refused = refused.expect_err(name);
+    let told = format!("`{name}` answers a file, which no resolver does");
+    assert!(refused.contains(&told), "{refused}");
+  }
+  let text = "scalar File type Query { put(file: File!): Int } type Spare { held: File }";
+  let built = build_upload("upload-spare", "shop.graphql", text, "File");
+  assert!(built.is_ok(), "{built:?}");
+}
+
+/// The roots of queries and mutations may be given by a field, and a type of the subscription's root that
+/// is no root of it is any other.
+#[test]
+fn other_roots_are_given_by_fields() {
+  for text in [
+    "type Query { a: Int again: Query } type Mutation { put: Put } type Put { query: Query }\n\
+     type Subscription { put: Put }",
+    "schema { query: Query } type Query { of: Subscription } type Subscription { paid: Boolean }",
+  ] {
+    let built = build("other-roots", text, Calls::Shared);
+    assert!(built.is_ok(), "{text}: {built:?}");
+  }
+}
+
+/// What a build cannot make a file of is said of `with_upload`, whose line in the schema nobody wrote.
+#[test]
+fn a_wrong_name_of_an_upload_is_told() {
+  let text = r#"scalar File enum Mode { A }
+                scalar Day @extern(lang: "rust", type: "::days::Day")
+                type Query { read(file: File!): Int!  day: Day  mode: Mode  other: String }"#;
+  for name in ["Nothing", "String", "Mode", "Day", "^::geo::File"] {
+    let refused = build_upload("upload-wrong", "shop.graphql", text, name).expect_err(name);
+    let told = format!("`with_upload({name:?})` names no scalar that can stand for a file");
+    assert_eq!(refused.matches(&told).count(), 1, "{refused}");
+  }
+  // A mistake elsewhere is none of its.
+  let text = "scalar File type Query { read(file: File!): Nothing }";
+  let refused = build_upload("upload-right", "shop.graphql", text, "File").expect_err("Nothing");
+  assert!(!refused.contains("with_upload(\""), "{refused}");
+}
+
+/// A build of `text`, whose scalars `uploads` are files.
+fn build_uploads(name: &str, text: &str, uploads: &[&str]) -> Result<String, String> {
+  let dir = std::env::temp_dir().join(format!("morandi-resolvers-{}-{name}", std::process::id()));
+  let schema = dir.join("schema");
+  std::fs::create_dir_all(&schema).expect("a directory for the test");
+  std::fs::write(schema.join("shop.graphql"), text).expect("the schema is written");
+  let build = graphql(&schema);
+  let build = uploads
+    .iter()
+    .fold(build, |build, name| build.with_upload(*name));
+  let built = build.write_into(&dir, "shop");
+  let read = built.map(|files| std::fs::read_to_string(files.rust()).expect("the Rust file"));
+  std::fs::remove_dir_all(&dir).expect("the directory is removed");
+  read.map_err(|failed| failed.to_string())
+}
+
+/// A scalar under a second name is refused, and the help says which name to give.
+#[test]
+fn an_alias_is_no_name_of_an_upload() {
+  let text = "scalar File type Photo = File\n\
+              type Query { read(file: File, photo: Photo): Boolean }";
+  for names in [&["Photo"][..], &["File", "Photo"]] {
+    let refused = build_uploads("upload-alias", text, names).expect_err("an alias");
+    assert_eq!(refused.matches("`with_upload(").count(), 1, "{refused}");
+    for told in [
+      r#"`with_upload("Photo")` names no scalar that can stand for a file"#,
+      "name the scalar itself, not an alias or a `use` of it",
+    ] {
+      assert!(refused.contains(told), "{told} in {refused}");
+    }
+  }
+}
+
+/// A name of an upload is a path and no other text, which could take the names after it with it.
+#[test]
+fn a_name_of_an_upload_is_a_path() {
+  let text = "scalar File scalar Image type Query { ok: Boolean }";
+  for name in [
+    "File #",
+    "two words",
+    "",
+    "File\n",
+    "a::",
+    "::File",
+    "^::~::File",
+  ] {
+    let refused = build_uploads("upload-path", text, &[name, "Image"]).expect_err(name);
+    let told = format!("`with_upload({name:?})` is given no path of a scalar");
+    assert!(refused.contains(&told), "{refused}");
+    assert_eq!(refused.matches("error[").count(), 1, "{refused}");
+    assert!(!refused.contains("Image"), "{refused}");
+  }
+}
+
+/// Of several names the wrong one is told, and no other.
+#[test]
+fn one_wrong_name_among_uploads() {
+  let text = "scalar File scalar Image type Query { read(file: File, image: Image): Boolean }";
+  let refused = build_uploads("upload-one", text, &["File", "Nothing", "Image"]);
+  let refused = refused.expect_err("there is no such scalar");
+  let told = refused.matches("`with_upload(").count();
+  assert_eq!(told, 1, "{refused}");
+  assert!(refused.contains(r#"`with_upload("Nothing")`"#), "{refused}");
+}
+
+/// One scalar under several names is one file.
+#[test]
+fn an_upload_named_twice_is_one() {
+  let text = "mod files { scalar Map } use files::Map as Photo scalar File\n\
+              type Query { read(file: File, map: Photo): Boolean }";
+  let names = [
+    "File",
+    "~::File",
+    "Photo",
+    "files::Map",
+    "File",
+    "~::files::Map",
+  ];
+  let file = build_uploads("upload-twice", text, &names).unwrap_or_else(|told| panic!("{told}"));
+  let once = build_uploads("upload-once", text, &["File", "files::Map"]);
+  assert_eq!(Ok(file), once);
+  // What is wrong beside them is told as without them.
+  let refused = build_uploads("upload-twice-wrong", text, &["File", "~::File", "Nothing"]);
+  let refused = refused.expect_err("there is no such scalar");
+  assert_eq!(refused.matches("`with_upload(").count(), 1, "{refused}");
+  assert!(refused.contains(r#"`with_upload("Nothing")`"#), "{refused}");
+}
+
+/// A directive `@extern` of the schema's own takes no file away.
+#[test]
+fn an_upload_beside_a_directive_called_extern() {
+  let schema = |repr: &str| {
+    format!(
+      "directive @extern(lang: String!, type: String!) on SCALAR\n\
+       scalar File type Query {{ check(file: File! {repr}): Boolean }}"
+    )
+  };
+  let file = build_uploads("upload-extern", &schema(""), &["File"]);
+  let file = file.unwrap_or_else(|told| panic!("{told}"));
+  let compact: String = file.split_whitespace().collect();
+  assert!(compact.contains(r#"("file").of_scalar("File")"#), "{file}");
+  let other = schema(r#"@repr(lang: "rust", type: "i32")"#);
+  let refused = build_uploads("upload-extern-repr", &other, &["File"]).expect_err("another type");
+  assert!(refused.contains("stands for a file"), "{refused}");
+}
+
+/// A run of one's own says which scalar is a file too: of its own package, of a module, and of another
+/// package.
+#[test]
+fn an_upload_in_a_build_of_ones_own() {
+  let run = |names: &[&str], text: &str| {
+    let options = CodegenOptions::new();
+    let handle = Scalar::new("Picture", "::morandi_reactor::UploadHandle", Tier::Std);
+    let files = Downstream::new("files", &options).with_scalar(handle);
+    let added = [&resolver::words(&options), &files];
+    let root: Package<&str> = Package::new("app", Layout::Flat, Tier::Std)
+      .with_files([SourceFile::new("app.graphqlx", text)]);
+    let generator = Base::new(options);
+    let schema = Schema::new(&generator, &root, &[]).with_downstreams(&added);
+    let analysis = schema.analyze(&Limits::new(), &Options::new());
+    let mut plugin = Resolvers::new(&schema, &analysis, added[0]);
+    for name in names {
+      plugin = plugin.with_upload(&analysis, name);
+    }
+    let run = Run::new(&generator).with_plan(plugin.plan(&analysis));
+    let run = run.with_plugins(&[&plugin]);
+    let output = generate_run(run, &analysis, &schema.bind(&analysis)).into_output();
+    match output.file() {
+      Some(file) => Ok(file.split_whitespace().collect::<String>()),
+      None => {
+        let told = output.diagnostics().iter().map(ToString::to_string);
+        Err(told.collect::<Vec<_>>())
+      }
+    }
+  };
+  let handle = r#"@extern(lang: "rust", type: "::morandi_reactor::UploadHandle")"#;
+  let text = format!(
+    "scalar File {handle} mod geo {{ scalar Map {handle} }}\n\
+     type Query {{ read(one: File!, two: [geo::Map!], three: ^::files::Picture): Int }}"
+  );
+  let names = ["File", "geo::Map", "^::files::Picture"];
+  let file = run(&names, &text).unwrap_or_else(|told| panic!("{told:?}"));
+  let scalars = file.match_indices(".of_scalar(").count();
+  assert_eq!(scalars, 3, "{file}");
+  for (member, scalar) in [("one", "File"), ("two", "Map"), ("three", "Picture")] {
+    let read = format!(r#"("{member}").of_scalar("{scalar}")"#);
+    assert!(file.contains(&read), "{read} in {file}");
+  }
+  // Without it they are read by the name that a handle has.
+  let file = run(&[], &text).unwrap_or_else(|told| panic!("{told:?}"));
+  assert!(!file.contains("of_scalar"), "{file}");
+
+  for name in ["Nothing", "Query", "^::geo::Map"] {
+    assert_eq!(
+      run(&[name], &text).expect_err(name),
+      [format!(
+        "`with_upload({name:?})` names no scalar of the schema"
+      )]
+    );
+  }
+  // The same wrong name is told once, and a name from a `use` is none of a declaration.
+  let told = run(&["Nothing", "Nothing", "~::Nothing"], &text).expect_err("no scalar");
+  assert_eq!(told.len(), 1, "{told:?}");
+  let text = format!(
+    "mod geo {{ scalar File {handle} }} use geo::File as Photo\n\
+     type Query {{ check(file: Photo): Boolean }}"
+  );
+  assert_eq!(
+    run(&["Photo"], &text).expect_err("a name from a `use`"),
+    ["`with_upload(\"Photo\")` names no scalar of the schema"]
+  );
+  let file = run(&["geo::File", "~::geo::File"], &text).unwrap_or_else(|told| panic!("{told:?}"));
+  assert!(file.contains(r#"("file").of_scalar("File")"#), "{file}");
+
+  let other = format!(
+    "scalar File {handle}\n\
+     type Query {{ read(one: File @repr(lang: \"rust\", type: \"::files::Mine\")): Int }}"
+  );
+  let told = run(&["File", "File"], &other).expect_err("another type");
+  assert_eq!(told.len(), 1, "{told:?}");
+  assert!(told[0].contains("stands for a file"), "{told:?}");
+  // Its own type is the handle, by whichever spelling, and no other.
+  let typed = |ty: &str| {
+    format!(
+      "scalar File @extern(lang: \"rust\", type: \"{ty}\") type Query {{ read(one: File): Int }}"
+    )
+  };
+  let file = run(&["File"], &typed("morandi_reactor::UploadHandle"));
+  assert!(file.is_ok(), "{file:?}");
+  for ty in ["i32", "::files::Mine", "::morandi_reactor::Bytes"] {
+    assert_eq!(
+      run(&["File", "~::File"], &typed(ty)).expect_err(ty),
+      ["`with_upload(\"File\")` names no scalar that can stand for a file"]
+    );
+  }
+  let bare = run(&["File"], "scalar File type Query { read(one: File): Int }");
+  let told = bare.expect_err("no type of Rust's");
+  assert_eq!(told, ["custom scalar `File` has no Rust type"]);
+}
+
+/// What the build adds to a directory stands beside whatever that has.
+#[test]
+fn an_upload_in_a_file_of_any_name() {
+  let text = "scalar Upload type Query { read(file: Upload!): Int }";
+  for name in ["with_upload.graphql", "upload.graphql"] {
+    let built = build_upload("upload-name", name, text, "Upload");
+    assert!(built.is_ok(), "{name}: {built:?}");
+  }
+}
+
+/// A schema can have a type of any name, also of one that a crate has. So each path to a crate begins
+/// with `::`, in the macros' arguments too.
+#[test]
+fn each_path_to_a_crate_is_its_own() {
+  const CRATES: [&str; 7] = [
+    "alloc",
+    "core",
+    "packvec",
+    "morandi_reactor",
+    "morandi_resolver",
+    "std",
+    "vitrina",
+  ];
+  fn bare(tokens: proc_macro2::TokenStream, found: &mut Vec<String>) {
+    let tokens: Vec<_> = tokens.into_iter().collect();
+    let is_colon = |at: Option<usize>| {
+      let token = at.and_then(|at| tokens.get(at));
+      matches!(token, Some(proc_macro2::TokenTree::Punct(mark)) if mark.as_char() == ':')
+    };
+    for (at, token) in tokens.iter().enumerate() {
+      match token {
+        proc_macro2::TokenTree::Group(group) => bare(group.stream(), found),
+        proc_macro2::TokenTree::Ident(name) if CRATES.contains(&name.to_string().as_str()) => {
+          let begins = !is_colon(at.checked_sub(1)) || !is_colon(at.checked_sub(2));
+          if begins && is_colon(Some(at + 1)) && is_colon(Some(at + 2)) {
+            found.push(name.to_string());
+          }
+        }
+        _ => {}
+      }
+    }
+  }
+  let types: String = CRATES
+    .iter()
+    .map(|name| format!("type {name} {{ id: ID! of(n: Int = 1): {name} }}\n"))
+    .collect();
+  let fields: String = CRATES
+    .iter()
+    .map(|name| format!(" a_{name}: {name}"))
+    .collect();
+  let text = format!(
+    "{types} scalar File enum E {{ A }} interface I {{ id: ID! }} union U = One | core\n\
+     type One implements I {{ id: ID! e: E }}\n\
+     input In {{ s: String = \"x\" p: String @rust(presence: true) e: [E!] file: File }}\n\
+     input Or @oneOf {{ id: ID file: File }}\n\
+     type Query {{ i: I u: U f(in: In, or: Or, file: File): Int {fields} }}\n\
+     type Mutation {{ put(file: File!): One }}\n\
+     type Subscription {{ s(in: In): One n: Int @sync }}"
+  );
+  let file = build_upload("crates", "shop.graphql", &text, "File");
+  let file = file.unwrap_or_else(|failed| panic!("{failed}"));
+  let mut found = Vec::new();
+  bare(file.parse().expect("it is Rust"), &mut found);
+  assert_eq!(found, [""; 0]);
+}
+
+/// A text that may be absent is made of any text as well, and so is an id.
+#[test]
+fn a_text_that_may_be_absent_is_made_of_any() {
+  let dir = std::env::temp_dir().join(format!("morandi-resolvers-{}-texts", std::process::id()));
+  let schema = dir.join("schema");
+  std::fs::create_dir_all(&schema).expect("a directory for the test");
+  let text = "type Query { find(by: By): Int }\n\
+              input By { name: String @rust(presence: true) id: ID @rust(presence: true) at: Int @rust(presence: true) }";
+  std::fs::write(schema.join("shop.graphql"), text).expect("the schema is written");
+  let options = CodegenOptions::new().with_accessors([morandi_codegen::Accessor::Set]);
+  let built = graphql(&schema)
+    .with_options(options)
+    .write_into(&dir, "shop");
+  let file = built.map(|files| std::fs::read_to_string(files.rust()).expect("the Rust file"));
+  std::fs::remove_dir_all(&dir).expect("the directory is removed");
+  let file = file.unwrap_or_else(|failed| panic!("{failed}"));
+  let compact: String = file.split_whitespace().collect();
+  for method in [
+    "with_name(mutself",
+    "set_name(&mutself",
+    "with_id(mutself",
+    "set_id(&mutself",
+  ] {
+    let (_, takes) = compact
+      .split_once(method)
+      .unwrap_or_else(|| panic!("{method} in {file}"));
+    let takes = takes.split_once(')').expect("its end").0;
+    assert!(
+      takes.ends_with(":impl::morandi_resolver::IntoText"),
+      "{method}: {takes}"
+    );
+  }
+  assert!(
+    compact.contains("with_at(mutself,__vitrina_value:::core::primitive::i32)"),
+    "{file}"
+  );
+}
+
+/// The trait of a text may have type arguments, and stands in a path all the same.
+#[test]
+fn a_text_s_trait_with_an_argument() {
+  let options =
+    CodegenOptions::new().with_text_params(Some(syn::parse_quote!(crate::IntoText<MyTag>)));
+  let root: Package<&str> =
+    Package::new("app", Layout::Flat, Tier::Std).with_files([SourceFile::new(
+      "app.graphql",
+      "type Query { name: String! }",
+    )]);
+  let generator = Base::new(options);
+  let schema = Schema::new(&generator, &root, &[]);
+  let analysis = schema.analyze(&Limits::new(), &Options::new());
+  let output = generate_run(Run::new(&generator), &analysis, &schema.bind(&analysis)).into_output();
+  let file = output
+    .file()
+    .unwrap_or_else(|| panic!("{:#?}", output.diagnostics()));
+  let compact: String = file.split_whitespace().collect();
+  assert!(
+    compact.contains("name:implcrate::IntoText<MyTag>"),
+    "{file}"
+  );
+  assert!(
+    compact.contains("<_ascrate::IntoText<MyTag>>::into_text("),
+    "{file}"
+  );
+}
+
+/// A type that a printer cannot print is written as its tokens, in the docs of its trait too.
+#[test]
+fn an_event_that_no_printer_prints() {
+  let text = "scalar Event @extern(lang: \"rust\", type: \"crate::Event<{ #[cfg(any())] macro_rules! m { x } 0 }>\")\n\
+              type Query { ok: Boolean! }\n\
+              type Subscription { tick: Event! }";
+  let (file, _) = build("unprinted", text, Calls::Shared).expect("it is written");
+  assert!(file.contains("fn tick("), "{file}");
+}
+
+/// What the file is made of is reached through `morandi-resolver` alone.
+#[test]
+fn whoever_includes_it_depends_on_one_crate() {
+  let text = "type Query { a(in: In, text: String): A } type A { id: ID! s: String }\n\
+              input In { a: String b: [ID!] = [\"x\"] }";
+  let (file, _) = build("paths", text, Calls::Shared).expect("it is written");
+  for name in ["::packvec::", "::vitrina::"] {
+    let all = file.matches(name).count();
+    let through = format!("::morandi_resolver::__private{name}");
+    assert!(all > 0, "{name}");
+    assert_eq!(all, file.matches(&through).count(), "{name} in {file}");
+  }
 }
 
 /// A blocking resolver takes a level and is no future, and a root's is asked in the same way.
@@ -321,11 +936,10 @@ fn extern_scalar_passes() {
   assert!(file.contains("fn today("), "{file}");
 }
 
-/// An unserved object implementing a served interface (`implements Node` alone — `Node` is never
-/// named at a field position, so `Attic` is not reached) still removes the interface getter when it
-/// marks that field `@async`, and `morandi::codegen::getter-left-out` warns about it.
+/// An object that no field gives (`implements Node` alone, since `Node` is never named at a field)
+/// has no method, whatever word stands in it. So it takes no getter from the interface.
 #[test]
-fn unreached_implementor_of_served_interface_warns_getter_left_out() {
+fn an_unreached_object_takes_no_getter_away() {
   let options = CodegenOptions::new().with_base_form(morandi_codegen::BaseForm::File);
   let words = [&resolver::words(&options)];
   let text = "type Query { product: Product }\n\
@@ -353,10 +967,63 @@ fn unreached_implementor_of_served_interface_warns_getter_left_out() {
     "unexpected errors: {:#?}",
     output.diagnostics()
   );
-  assert!(
-    codes.contains(&"morandi::codegen::getter-left-out"),
-    "expected getter-left-out warning, got: {codes:?}"
-  );
+  assert_eq!(codes, [""; 0]);
+  let file: String = output
+    .file()
+    .into_iter()
+    .flat_map(str::split_whitespace)
+    .collect();
+  assert_eq!(file.matches("structAttic{id:").count(), 1, "{file}");
+}
+
+/// A field leaves its struct where a method is written for it, and nowhere else. A word that the calls
+/// forbid is refused on a field whether its object is reached or not, and any other place of it is
+/// judged where it decides.
+#[test]
+fn a_field_with_a_word_is_a_method_or_stays_or_is_refused() {
+  let text = |word: &str, is_reached: bool| {
+    let reaches = if is_reached { "spare: Spare" } else { "" };
+    format!(
+      "type Query {{ x: String {reaches} }} type Spare {{ keep: String  stamp: String {word} }}"
+    )
+  };
+  let mut at = 0;
+  let mut name = || {
+    at += 1;
+    format!("a-word-{at}")
+  };
+  for (calls, forbidden) in [
+    (Calls::Shared, None),
+    (Calls::Local, Some("@blocking")),
+    (Calls::Blocking, Some("@async")),
+  ] {
+    for is_reached in [true, false] {
+      for word in ["@async", "@sync", "@blocking"] {
+        let shown = format!("{calls:?}, {word}, reached: {is_reached}");
+        let built = build(&name(), &text(word, is_reached), calls);
+        if forbidden == Some(word) {
+          let refused = built.expect_err(&shown);
+          let told = format!("`{word}` stands on `Spare.stamp`");
+          assert!(refused.contains(&told), "{shown}: {refused}");
+          continue;
+        }
+        let (file, _) = built.unwrap_or_else(|refused| panic!("{shown}: {refused}"));
+        let file: String = file.split_whitespace().collect();
+        let held = file.split("structSpare{").nth(1).expect("a struct");
+        let held = held.split('}').next().expect("its end");
+        assert!(held.contains("keep:"), "{shown}: {held}");
+        assert_eq!(held.contains("stamp:"), !is_reached, "{shown}: {held}");
+        assert_eq!(file.contains("traitSpareResolver"), is_reached, "{shown}");
+      }
+    }
+  }
+  // On the type, where nothing reaches it, the same word decides nothing.
+  for (calls, word) in [(Calls::Local, "@blocking"), (Calls::Blocking, "@async")] {
+    let text = format!("type Query {{ x: String }} type Spare {word} {{ stamp(at: Int): String }}");
+    let (file, _) = build(&name(), &text, calls).expect("it decides nothing");
+    let file: String = file.split_whitespace().collect();
+    assert!(file.contains("structSpare{stamp:"), "{file}");
+  }
 }
 
 #[test]
@@ -1668,37 +2335,28 @@ fn conflict_locations_labels_and_object_resolution() {
   );
 }
 
+/// A word in an interface that nothing reaches decides nothing. On a field it is judged there all the
+/// same, as on one of an object, and on the interface itself it is not.
 #[test]
-fn unimplemented_interface_word_is_silent() {
+fn a_word_in_an_unreached_interface_is_judged_on_its_fields_alone() {
   let text = "type Query { ok: Int }\n\
-              interface Unused @sync { a: Int @blocking  b: Int @async }\n";
-  for calls in [Calls::Shared, Calls::Local, Calls::Blocking] {
-    let options = CodegenOptions::new().with_base_form(morandi_codegen::BaseForm::File);
-    let words = [&resolver::words(&options)];
-    let root: Package<&str> = Package::new("schema", Layout::Flat, Tier::Std)
-      .with_files([SourceFile::new("shop.graphql", text)]);
-    let generator = Base::new(options);
-    let schema = Schema::new(&generator, &root, &[]).with_downstreams(&words);
-    let analysis = schema.analyze(&Limits::new(), &Options::new());
-    let plugin = Resolvers::new(&schema, &analysis, words[0]).with_calls(calls);
-    let output = generate_run(
-      Run::new(&generator)
-        .with_plan(plugin.plan(&analysis))
-        .with_plugins(&[&plugin]),
-      &analysis,
-      &schema.bind(&analysis),
-    )
-    .into_output();
-    assert!(
-      output.file().is_some(),
-      "{calls:?}: unimplemented interface should not fail: {:#?}",
-      output.diagnostics()
-    );
-    assert!(
-      output.diagnostics().is_empty(),
-      "{calls:?}: unimplemented interface should emit no diagnostics: {:#?}",
-      output.diagnostics()
-    );
+              interface Unused @sync { a: Int @blocking  b: Int @async }\n\
+              interface Spare @blocking { a: Int }\n\
+              interface Other @async { a: Int }\n";
+  for (calls, told) in [
+    (Calls::Shared, None),
+    (Calls::Local, Some("`@blocking` stands on `Unused.a`")),
+    (Calls::Blocking, Some("`@async` stands on `Unused.b`")),
+  ] {
+    let built = build("unreached-interface", text, calls);
+    match told {
+      None => assert!(built.is_ok(), "{calls:?}: {built:?}"),
+      Some(told) => {
+        let refused = built.expect_err(told);
+        assert!(refused.contains(told), "{calls:?}: {refused}");
+        assert_eq!(refused.matches("resolve-misuse").count(), 1, "{refused}");
+      }
+    }
   }
 }
 
@@ -1832,10 +2490,11 @@ fn unreached_object_keeps_its_fields_under_interface_marks() {
 
 #[test]
 fn only_deciding_words_are_judged_against_calls_and_each_word_reports_once() {
-  // Overridden `@blocking` on an interface field is not refused under `@local`.
+  // `@blocking` on an interface, which a nearer word overrides, is not refused under `@local`. On a field
+  // of it, it is.
   let overridden_blocking = "extend schema @local\n\
-                             interface I { x: Int @blocking }\n\
-                             type A implements I @sync { x: Int }\n\
+                             interface I @blocking { x(n: Int): Int }\n\
+                             type A implements I @sync { x(n: Int): Int }\n\
                              type Query { a: A }\n";
   let (file, _) = build_with(
     "overridden-blocking",

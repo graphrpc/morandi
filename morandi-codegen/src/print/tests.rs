@@ -480,3 +480,26 @@ fn an_ascii_identifier_never_reaches_the_nfc_check() {
   ));
   assert_eq!(checked(), before + 3);
 }
+
+/// What a doc shows is judged as an item of the output is: prettyplease never sees what it may not print,
+/// and what the base writes for the body is no reason to keep the rest from it.
+#[cfg(feature = "resolver")]
+#[test]
+fn a_shown_item_passes_the_same_guard() {
+  use super::{PRINTED, shown};
+  let printed = || PRINTED.with(std::cell::Cell::get);
+
+  let before = printed();
+  let text = shown(&parse_quote!(
+    impl A for S { fn a(&self) -> E<{ #[cfg(any())] macro_rules! m { x } 0 }> { todo!() } }
+  ));
+  assert!(text.contains("macro_rules"), "{text}");
+  assert_eq!(printed(), before);
+
+  let text = shown(&parse_quote!(impl A for S { async fn a(&self) -> E<{ 1 }> { todo!() } }));
+  assert_eq!(
+    text,
+    "impl A for S {\n    async fn a(&self) -> E<{ 1 }> {\n        todo!()\n    }\n}\n"
+  );
+  assert_eq!(printed(), before + 1);
+}

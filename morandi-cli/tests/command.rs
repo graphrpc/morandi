@@ -289,10 +289,35 @@ fn an_output_has_the_accessors_that_it_asks_for() {
 }
 
 #[test]
+fn an_output_reaches_its_texts_by_the_paths_that_it_gives() {
+  let scratch = one_output("paths");
+  let written = |key: &str| {
+    scratch.write(MANIFEST, &format!("{PACKAGE}{OUTPUT}{key}"));
+    let (code, _, err) = scratch.run(Command::Generate);
+    assert_eq!(code, 0, "{err}");
+    scratch.read("out/app.rs")
+  };
+
+  let file = written("");
+  assert!(file.contains(" ::packvec::Utf8Bytes"), "{file}");
+  assert!(!file.contains("IntoText"), "{file}");
+
+  let file = written("packvec = \"::texts::packvec\"\n");
+  assert!(file.contains(" ::texts::packvec::Utf8Bytes"), "{file}");
+  assert!(!file.contains(" ::packvec::"), "{file}");
+
+  let file = written("text-params = \"::texts::IntoText\"\n");
+  let compact: String = file.split_whitespace().collect();
+  for taken in ["id:impl::texts::IntoText", "title:impl::texts::IntoText"] {
+    assert!(compact.contains(taken), "no `{taken}` in {file}");
+  }
+}
+
+#[test]
 fn each_mistake_of_the_manifest_is_named() {
   let both = format!("{PACKAGE}{OUTPUT}");
   // A line added after `both` is the manifest's line 10.
-  let cases: [(&str, String, &[&str]); 12] = [
+  let cases: [(&str, String, &[&str]); 14] = [
     (
       "unknown key",
       format!("{both}colour = true\n"),
@@ -322,6 +347,16 @@ fn each_mistake_of_the_manifest_is_named() {
       "a keyword",
       format!("{both}scope = \"fn\"\n"),
       &[":10: `scope` is not one: `fn`"],
+    ),
+    (
+      "no path to packvec",
+      format!("{both}packvec = \"a b\"\n"),
+      &[":10: `packvec` is not one: `a b`"],
+    ),
+    (
+      "no path to a text's trait",
+      format!("{both}text-params = \"a b\"\n"),
+      &[":10: `text-params` is not one: `a b`"],
     ),
     (
       "no suffix",

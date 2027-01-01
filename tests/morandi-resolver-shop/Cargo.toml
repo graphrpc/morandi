@@ -11,10 +11,10 @@ publish = false
 
 [dependencies]
 morandi-resolver = { path = "../../morandi-resolver", features = ["graphql"] }
-morandi-parser = { workspace = true, features = ["std", "graphql"] }
-# What the generated types are made of.
-packvec = "0.3"
-vitrina = { version = "0.1.6", default-features = false, features = ["std"] }
+futures-util = "0.3"
+
+[dev-dependencies]
+morandi-reactor = { path = "../../morandi-reactor", features = ["resolver"] }
 
 [build-dependencies]
 morandi-codegen = { path = "../../morandi-codegen", features = ["resolver"] }

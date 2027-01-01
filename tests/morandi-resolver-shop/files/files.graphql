@@ -1,0 +1,47 @@
+# The scalar of a file has a name of its own here, and some types have those of crates.
+scalar File
+
+input Picture {
+  file: File!
+  more: [File!]
+  note: String @rust(presence: true)
+}
+
+input Source @oneOf {
+  file: File
+  url: String
+}
+
+type Query {
+  size(file: File!): Int!
+  sizes(files: [File]!, of: Picture, from: Source): Int!
+  core: core
+  resolver: morandi_resolver
+}
+
+type core {
+  id: ID!
+}
+
+type std {
+  id: ID!
+}
+
+type packvec {
+  id: ID!
+}
+
+type vitrina {
+  id: ID!
+}
+
+type morandi_reactor {
+  id: ID!
+}
+
+type morandi_resolver {
+  std: std
+  packvec: packvec
+  vitrina: vitrina
+  of(id: ID!): morandi_reactor
+}
