@@ -19,16 +19,32 @@
 #![deny(missing_docs)]
 
 mod analyze;
+mod complete;
+mod format;
+mod hover;
 mod tokens;
 mod utf16;
+mod workspace;
 
 #[cfg(target_arch = "wasm32")]
 mod wasm_api;
 
 pub use analyze::{Analysis, CheckReport, Diagnostic, DocumentMode, Severity};
+pub use complete::{CompletionItem, CompletionKind, CompletionList};
+pub use hover::HoverInfo;
 pub use tokens::{FLAG_IN_ERROR, FLAG_TRIVIA, TOKEN_STRIDE, TokenKind};
+pub use workspace::{
+  DocArg, DocDirective, DocEnumValue, DocField, DocType, FindingLabel, Pane, SchemaDocs,
+  SchemaRoots, Suggestion, Workspace, WorkspaceFinding, WorkspaceReport,
+};
 
 use utf16::Utf16Index;
+
+/// Compiles `schema` and `document` together through `morandi-compiler` and returns the full
+/// [`WorkspaceReport`] (diagnostics, secondary labels, and clickable compiler suggestions).
+pub fn check_workspace(schema: &str, document: &str) -> WorkspaceReport {
+  Workspace::new(schema, document).report()
+}
 
 /// Tokenizes GraphQLx `source` directly with `morandi_lexer::graphqlx::lossless::LosslessLexer`,
 /// returning packed `[start_utf16, end_utf16, kind_and_flags]` triples covering 100% of `source`.
