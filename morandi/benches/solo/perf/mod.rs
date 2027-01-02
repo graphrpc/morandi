@@ -881,7 +881,7 @@ impl Reading {
   /// declines to gate on it, because a workload that allocates nothing at the small size is a
   /// workload whose law this instrument cannot see.
   pub fn ratio(&self) -> Option<f64> {
-    (self.lo > 0.0).then(|| self.hi / self.lo)
+    (self.lo > 0.0).then_some(self.hi / self.lo)
   }
 }
 
