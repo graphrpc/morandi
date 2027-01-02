@@ -16,11 +16,13 @@
 //!   kinds, and the `Root`/`Error`/`Gap` bookkeeping kinds),
 //! - `keyword` — the typed keyword node atoms,
 //! - `ast` — the AST node types the productions return,
+//! - `coordinate` — GraphQL §2.14 schema coordinates,
 //! - `error` — the dialect error and the `From` glue that makes it the error of a
 //!   [`GraphqlContext`](crate::graphql::syntactic::GraphqlContext) over every source,
 //! - `prelude` — the generic atom vocabulary, re-exported for productions.
 
 pub mod ast;
+pub mod coordinate;
 pub mod error;
 pub mod keyword;
 pub mod kinds;
@@ -30,6 +32,7 @@ pub mod syntactic;
 
 mod layer;
 
+pub use coordinate::{SchemaCoordinate, SchemaCoordinateError, parse_schema_coordinate};
 #[cfg(all(feature = "rowan_0_17", feature = "std"))]
 pub use layer::Lossless;
 pub use layer::{Layer, Syntactic};
