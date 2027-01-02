@@ -236,9 +236,12 @@ fn the_walk_is_iterative() {
   let analysis = analyze(&[("schema.graphqlx", &text)]);
   let options = waive_query_root();
 
+  // 512 KiB (half of Windows' 1 MiB main thread stack, matching `values::tests`): a 256 KiB debug
+  // stack is too small for `Driver::begin` on Windows MSVC, whereas an O(N) recursive walk over
+  // 2,000 types still overflows 512 KiB by an order of magnitude.
   let boxed_count = std::thread::Builder::new()
     .name(String::from("recursion-walk"))
-    .stack_size(256 * 1024)
+    .stack_size(512 * 1024)
     .spawn(move || {
       let (tables, reported) = begin(&analysis, &options);
       assert!(reported.is_empty(), "{reported:#?}");
