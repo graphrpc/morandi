@@ -867,9 +867,9 @@ fn braces(kind: &Kind) -> Balance<u8> {
 // A look-ahead finds its evidence only where every token it crosses on the way passes one step,
 // `cross`: no name a root restarts at with anything but a `:` behind it, no `{` but the owner's
 // body's, no word the owner's list stops at directly inside a directive's arguments, and no
-// bracket that closes out of order or nests deeper than the parse has left. Behind their own
-// report, main's skip and root rebuild a definition from any part of the text that nobody asked,
-// so the step asks every part.
+// bracket that closes out of order or nests deeper than the parse has left. Without a stop,
+// skip recovery and root dispatch can still restart a definition from any crossed region, so
+// the step checks every token it crosses.
 // ---------------------------------------------------------------------------------------------
 
 /// Whether `keyword` names what an `extend` extends: the eight `extension.rs`'s
@@ -906,12 +906,11 @@ const fn word_goes_on(kind: Kind, spelled: Option<Keyword>) -> bool {
 /// Whether a name spelled `keyword`, which a look-ahead crosses on its way to its evidence, may be
 /// the keyword of a definition that begins there, `behind` the kind of the token behind it: the
 /// keyword is one a root restarts at, and anything but a `:` stands behind it, the end of input
-/// included. Main's skip and root, behind their own report, build a definition at such a name, a
-/// bare one where nothing names it, so what follows it is no evidence for the owner. Every name
-/// crossed is asked so, at every depth: a directive's, a member's, a step of a path, and any
-/// inside a directive's arguments, a path's type arguments or a body. Behind a `:` the name is a
-/// member's: a definition main builds from a keyword with a `:` or the end of input behind it is
-/// not counted lost, and the end of input refuses all the same, which only removes stops.
+/// included. Fallback skip recovery and root dispatch can restart a definition at such a name, so
+/// what follows it is not taken as evidence for the owner. Every name crossed is checked at every
+/// depth: a directive's, a member's, a step of a path, and any inside a directive's arguments, a
+/// path's type arguments or a body. Behind a `:`, the name is read as a member's; at the end of
+/// input, refusing is conservative and only suppresses an early stop.
 #[inline]
 const fn may_start(keyword: Option<Keyword>, behind: Option<Kind>) -> bool {
   restarts_a_root(keyword) && !matches!(behind, Some(Kind::Colon))
@@ -981,11 +980,12 @@ fn fits<'inp, C: Context<'inp>>(inp: &GraphqlxLosslessInput<'inp, C>, stack: usi
 }
 
 /// How many tokens a look-ahead takes at most, trivia among them, from where it starts. One that
-/// would take more finds no evidence, and the list reads as main reads it. The bound keeps what a
-/// look costs to a constant at each head it is made at, however long a run of trivia or of crossed
-/// tokens stands there. A run of texts that the lexer refuses is no token, so the cap does not count
-/// it: a look crosses one such run, and reads no further behind it. The
-/// [meter](crate::lossless::meter::Meter) counts those too, and bounds what the cap cannot.
+/// would take more finds no evidence, and the list falls back to ordinary unexpected-token
+/// recovery. The bound keeps what a look costs to a constant at each head it is made at, however
+/// long a run of trivia or of crossed tokens stands there. A run of texts that the lexer refuses
+/// is no token, so the cap does not count it: a look crosses one such run, and reads no further
+/// behind it. The [meter](crate::lossless::meter::Meter) counts those too, and bounds what the cap
+/// cannot.
 ///
 /// The read of an item's head is not cut by it. It stops at the token that decides, which is one of
 /// the first [`HEAD_TOKENS`] that are no trivia, and crosses the trivia between them however long that
@@ -2146,11 +2146,11 @@ pub(crate) fn name_wanted<'inp, C: GraphqlxLosslessContext<'inp>>(
 /// it where it stands. A described member of a directive definition's own list is asked here too, at
 /// its name, behind its description, which stays the member's.
 ///
-/// What begins at the stop reads on as it reads at a root, and may take in what main reads as a
-/// definition, as a definition or a where clause that begins in the junk does: at a mixed root,
-/// `type T @d(x: 1 type U { f: Int }` builds `U` where main builds the operation `{ f: Int }`,
-/// and `type T @d(x: 1 where K: L { f: Int }` reads `{ f: Int }` as `T`'s body behind its where
-/// clause. Both are among the costs of a stop the repair accepts; no look-ahead decides them.
+/// What begins at the stop is parsed from the enclosing owner or root without further
+/// look-ahead: for example, at a mixed root, `type T @d(x: 1 type U { f: Int }` builds the type
+/// `U` rather than discarding `type U` and parsing `{ f: Int }` as a shorthand operation, and
+/// `type T @d(x: 1 where K: L { f: Int }` reads `{ f: Int }` as `T`'s body behind its `where`
+/// clause.
 pub(crate) fn name_ends_header<'inp, C: GraphqlxLosslessContext<'inp>>(
   inp: &mut GraphqlxLosslessInput<'inp, C>,
   open_at: usize,
@@ -2466,14 +2466,14 @@ pub(crate) fn take_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
 
 /// A body ahead, at its `{`: the `}` that answers it, every token between crossed by [`cross`]
 /// with the body's `{` at the bottom of what the crossing holds open, and behind it what
-/// [`behind_ahead`] finds. So nothing inside may begin a definition, no `{` stands inside, and
-/// every bracket inside closes in order: the body's `}` ends it only where nothing above its `{`
-/// is open. A bracket the body leaves open would hide what stands behind it from main's scan,
-/// which counts the closers blind to which opener each answers, and main's walk would then read
-/// the body.
+/// [`behind_ahead`] finds. Nothing inside may begin a definition, no nested `{` may appear, and
+/// every bracket inside must close in order so the body's `}` ends it only when nothing above its
+/// `{` remains open; otherwise fallback skip recovery—which counts delimiters across pairs without
+/// matching pair kinds—handles the malformed region instead.
 ///
 /// `end_counts` says whether the end of input behind the body is evidence. Behind a body reached
-/// through a directive it is not: at a mixed root main's walk reads that `{` as an operation.
+/// through a directive it is `false`, because at a mixed root a trailing `{ … }` at end of input
+/// can be parsed by fallback recovery as a standalone shorthand operation.
 pub(crate) fn body_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
   inp: &mut GraphqlxLosslessInput<'inp, C>,
   open_at: usize,
@@ -2504,10 +2504,11 @@ pub(crate) fn body_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
 /// bottom of the crossing and asked for the nesting the parse has left as every bracket inside
 /// it is, every token behind it crossed by [`cross`], and the `closer` that ends the group
 /// taken: a directive's arguments, `(` to `)`, or a path's type arguments, `<` to `>`. With
-/// nothing open inside, only `closer` ends it, and any other closer refuses. `words` asks
+/// nothing open inside, only `closer` ends it, and any other closer refuses. At least one token
+/// must stand inside the group, so an empty `()` or `<>` does not count as written. `words` asks
 /// [`cross`] for the owner's words where nothing but the group's opener is open, which a
-/// directive's arguments do. `written` says whether the whole group is, with nothing in it
-/// refused.
+/// directive's arguments do. `written` says whether the whole non-empty group is written, with
+/// nothing in it refused.
 pub(crate) fn group_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
   inp: &mut GraphqlxLosslessInput<'inp, C>,
   owner: impl Header,
@@ -2518,6 +2519,7 @@ pub(crate) fn group_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
 ) -> PResult<'inp, (), C> {
   let mut crossing = Crossing::new();
   let mut refused = false;
+  let mut nonempty = false;
   opener(inp, &mut crossing, closer, reach, &mut refused)?;
   while !refused {
     let mut head = None;
@@ -2525,11 +2527,16 @@ pub(crate) fn group_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
     match head {
       None => return Ok(()),
       Some(kind) if kind == closer && crossing.depth() == 1 => {
-        take_ahead(inp, reach)?;
-        *written = true;
+        if nonempty {
+          take_ahead(inp, reach)?;
+          *written = true;
+        }
         return Ok(());
       }
-      Some(_) => cross(inp, owner, &mut crossing, words, reach, &mut refused)?,
+      Some(_) => {
+        nonempty = true;
+        cross(inp, owner, &mut crossing, words, reach, &mut refused)?;
+      }
     }
   }
   Ok(())
@@ -2537,9 +2544,9 @@ pub(crate) fn group_ahead<'inp, C: GraphqlxLosslessContext<'inp>>(
 
 /// An opener ahead, taken and held open on `crossing`, answered by `closer`: `refused` says
 /// where that would nest past [`CROSS_CAP`], or past what [`fits`] finds the parse has left.
-/// Every production the reading that would take the evidence runs at an opener requests a
-/// frame of the parser there, where main scans the brackets flat, and a refusal at the parse's
-/// nesting ceiling would end the document.
+/// Accepting the look-ahead causes the parser to descend a nesting frame at every opener, whereas
+/// fallback skip recovery scans brackets flat; refusing here prevents an early stop from hitting
+/// the nesting ceiling and aborting the document.
 pub(crate) fn opener<'inp, C: GraphqlxLosslessContext<'inp>>(
   inp: &mut GraphqlxLosslessInput<'inp, C>,
   crossing: &mut Crossing,
@@ -2555,9 +2562,9 @@ pub(crate) fn opener<'inp, C: GraphqlxLosslessContext<'inp>>(
   Ok(())
 }
 
-/// One token a look-ahead crosses on its way to its evidence, taken, and asked: `refused` says
-/// where nothing behind it can be evidence for `owner`, since main's skip and root, behind their
-/// own report, rebuild a definition from any token at any depth. That is so at
+/// One token a look-ahead crosses on its way to its evidence, taken, and checked: `refused`
+/// indicates that nothing behind it can count as evidence for `owner`, because fallback skip
+/// recovery and root dispatch can restart a definition from a token at any depth. That is so at
 ///
 /// - a name [`may_start`] finds the keyword of a definition;
 /// - a `{`, since only the owner's body opens one, and that one its reader takes itself;

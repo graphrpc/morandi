@@ -20,8 +20,8 @@ use tokora::{
 
 use super::{
   GraphqlxContext, GraphqlxInput,
-  directive::eat_schema_directives,
-  eat_keyword,
+  directive::{eat_schema_directives, schema_directives_after_at},
+  eat_keyword, enclosed,
   generic::{Place, definition_name, eat_where_clause, extension_name, type_path},
   graphqlx_api, name_at_head, peek_keyword, refuse_empty, refuse_empty_document, refuse_leaf, take,
   take_keyword, take_name,
@@ -29,10 +29,11 @@ use super::{
   unexpected,
   value::{
     eat_string, refuse_expression_after, schema_default_value, schema_item_value_at, schema_value,
+    string_value,
   },
 };
 use crate::{
-  combinator::{Enclosed, enclosed, list, list_of, make_room},
+  combinator::{Enclosed, list, list_of, make_room},
   generic::FieldDefinition as FieldDefinitionCore,
   graphqlx::{
     ast::{

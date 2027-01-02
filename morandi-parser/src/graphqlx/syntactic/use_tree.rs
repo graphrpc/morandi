@@ -26,12 +26,12 @@ use morandi_lexer::graphqlx::{ContextualKeyword, syntactic::SyntacticTokenKind a
 use tokora::{PResult, SimpleSpan, punct::Brace};
 
 use super::{
-  GraphqlxContext, GraphqlxInput, commit_keyword, eat_keyword, graphqlx_api,
+  GraphqlxContext, GraphqlxInput, commit_keyword, eat_keyword, enclosed, graphqlx_api,
   leading_path_separator, name_at_head, path_root, refuse_empty, take_name, unexpected,
   value::inline_string_value,
 };
 use crate::{
-  combinator::{Enclosed, enclosed, list, list_of},
+  combinator::{Enclosed, list, list_of},
   graphqlx::{
     ast::{Name, Path, PathRoot, SourcePrefix, UseDefinition, UsePrefix, UseTree, UseTreeKind},
     error::Expectation,

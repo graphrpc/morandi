@@ -1,0 +1,143 @@
+use ^::codegen::rust
+
+type Key = u64
+
+type Record {
+  a: i64!
+  b: u64
+  c: [i128!]!
+  d: [u64]
+  e: Int!
+  f: u32!
+  g: Key!
+  ratio: f64!
+  label: string!
+  note: String
+  counts: HashMap<string, Int!>!
+  byId: HashMap<u64, [i64!]!>
+  nested: HashMap<string, HashMap<string, u64!>!>!
+  wideSet: HashSet<u64>!
+  textSet: HashSet<string>!
+}
+
+interface Scored {
+  scores: HashMap<Int, Int!>!
+}
+
+type Scores implements Scored {
+  scores: HashMap<Int, Int!>!
+  wide: i128!
+}
+
+type Note {
+  text: String!
+}
+
+union Hit = Scores | Note
+
+input Opts {
+  first: i64! = 10
+  max: u64 = 5
+  plain: Int! = 1
+  by: HashMap<string, i64!>
+  note: String
+}
+
+input Bounded<T = Int> {
+  l: HashMap<u64, T> = map!{1 => 1} @rust(default: "::core::option::Option::None")
+  plain: [T] = [1] @rust(default: "::core::option::Option::None")
+}
+
+input Patch {
+  limit: u64 @rust(presence: true)
+  bio: String @rust(presence: true)
+}
+
+input Pick @oneOf {
+  id: u64
+  name: String
+}
+
+input ByName {
+  name: String!
+}
+
+union Filter = u64 | ByName
+
+type HashIndex<K> where K: MapKey {
+  m: HashMap<K, Int!>!
+}
+
+type TreeIndex<K> where K: MapKey {
+  m: BTreeMap<K, Int!>!
+}
+
+type BothIndex<K> where K: MapKey {
+  m: HashMap<K, Int!>!
+  k: K
+}
+
+type Indexes {
+  hash: HashIndex<Int>!
+  tree: TreeIndex<Int>!
+  both: BothIndex<Int>!
+}
+
+type ReprWide {
+  plainU64: u64!
+  plainBytes: bytes!
+  plainMap: HashMap<u64, bytes!>!
+  sameU64: u64! @repr(lang: "rust", type: "u64")
+  sameI64Opt: i64 @repr(lang: "rust", type: "::core::primitive::i64")
+  sameU128: u128! @repr(lang: "rust", type: "std::primitive::u128")
+  sameNonZero: NonZeroU64! @repr(lang: "rust", type: "NonZero<u64>")
+  sameNonZeroAlias: NonZeroU64! @repr(lang: "rust", type: "::core::num::NonZeroU64")
+  sameNonZeroComma: NonZeroU64! @repr(lang: "rust", type: "::core::num::NonZero<u64,>")
+  sameBytes: bytes! @repr(lang: "rust", type: "::packvec::Bytes")
+  sameVecU64: [u64!]! @repr(lang: "rust", type: "Vec<u64>")
+  sameMap: HashMap<u64, bytes!>! @repr(lang: "rust", type: "HashMap<u64, ::packvec::Bytes,>")
+  otherCustom: u64! @repr(lang: "rust", type: "crate::CustomWide")
+  otherBytes: bytes! @repr(lang: "rust", type: "Vec<u8>")
+  otherInt: Int! @repr(lang: "rust", type: "u64")
+}
+
+type Blob {
+  raw: bytes!
+  opt: bytes
+  list: [bytes!]!
+  byId: HashMap<Int, bytes!>!
+  nested: HashMap<u64, [bytes!]!>!
+}
+
+union BlobHit = Blob | Note
+
+input BlobPatch {
+  raw: bytes @rust(presence: true)
+}
+
+input BlobPick @oneOf {
+  raw: bytes
+  name: String
+}
+
+union BlobFilter = bytes | ByName
+
+type Ids<T = u64> = [T!]
+
+type Counts<V = u64> = HashMap<string, V!>
+
+type ById<V, K = u64> = HashMap<K, V> where K: MapKey
+
+type AliasUser {
+  name: String!
+}
+
+type AliasDefaults {
+  ids: Ids!
+  counts: Counts!
+  users: ById<AliasUser!>!
+}
+
+type Query {
+  find(id: u64!, first: i64! = 10, by: HashMap<string, u64!>): Record
+}

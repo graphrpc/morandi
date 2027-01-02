@@ -506,3 +506,95 @@ fn nested_look_counts_each_rewound_item_once() {
   });
   assert_eq!(after_prior, (5, 5, 5));
 }
+
+#[test]
+fn metered_deduplicates_consecutive_same_span_errors_and_restores_on_rewind() {
+  use morandi_lexer::graphql::lossless::{LosslessLexerErrors, LosslessTokenKind};
+  use tokora::emitter::{DiagnosticKind, Severity};
+
+  use super::GraphqlLosslessErrors;
+  use crate::lossless::meter::{Metered, Meters};
+
+  type E<'a> = GraphqlLosslessErrors<&'a str>;
+  type L<'a> = Lexer<'a, str>;
+
+  let inp = DoorInput::new("abc", Sink::new(LosslessEmitter::default(), profile()));
+  let mk_prob = || inp.unexpected_end(LosslessTokenKind::Identifier);
+  let mk_err = || E::from(mk_prob());
+
+  let mut emitter: Metered<Verbose<E<'_>, SimpleSpan>> = Metered::new(Verbose::new());
+  let s1 = SimpleSpan::new(1, 2);
+  let s2 = SimpleSpan::new(2, 3);
+  let s3 = SimpleSpan::new(3, 4);
+
+  // Consecutive `error` and `problem` reports at the same span keep only the first report.
+  assert!(
+    <Metered<_> as tokora::Emitter<'_, L<'_>, E<'_>>>::error(&mut emitter, s1, mk_err()).is_ok()
+  );
+  assert!(
+    <Metered<_> as tokora::Emitter<'_, L<'_>, E<'_>>>::error(&mut emitter, s1, mk_err()).is_ok()
+  );
+  assert!(
+    <Metered<_> as tokora::Emitter<'_, L<'_>, E<'_>>>::problem(&mut emitter, s1, mk_prob()).is_ok()
+  );
+  assert_eq!(emitter.inner_ref().diagnostics().len(), 1);
+
+  // `lexer_error`, `warning`, and `skipped` at the same span are not suppressed and do not
+  // disturb `last_error`.
+  assert!(
+    <Metered<_> as tokora::Emitter<'_, L<'_>, E<'_>>>::lexer_error(
+      &mut emitter,
+      s1,
+      LosslessLexerErrors::default(),
+    )
+    .is_ok()
+  );
+  assert_eq!(emitter.meter().refused(), 1);
+  assert!(
+    <Metered<_> as tokora::Emitter<'_, L<'_>, E<'_>>>::warning(&mut emitter, s1, mk_err()).is_ok()
+  );
+  assert!(<Metered<_> as tokora::Emitter<'_, L<'_>, E<'_>>>::skipped(&mut emitter, s1, 1).is_ok());
+  assert!(
+    <Metered<_> as tokora::Emitter<'_, L<'_>, E<'_>>>::error(&mut emitter, s1, mk_err()).is_ok()
+  );
+  let kinds: Vec<(Severity, bool)> = emitter
+    .inner_ref()
+    .diagnostics()
+    .map(|d| {
+      (
+        d.severity(),
+        matches!(d.kind(), DiagnosticKind::SkippedRegion(_)),
+      )
+    })
+    .collect();
+  assert_eq!(
+    kinds,
+    [
+      (Severity::Error, false),
+      (Severity::Error, false),
+      (Severity::Warning, false),
+      (Severity::Warning, true),
+    ]
+  );
+
+  // A new span is handed on, and `rewind` restores the prior `last_error` so speculative errors
+  // rolled back by a look do not suppress the real parse's report at that span.
+  let mark = <Metered<_> as tokora::Emitter<'_, L<'_>, E<'_>>>::mark(&mut emitter);
+  assert!(
+    <Metered<_> as tokora::Emitter<'_, L<'_>, E<'_>>>::problem(&mut emitter, s2, mk_prob()).is_ok()
+  );
+  assert_eq!(emitter.inner_ref().diagnostics().len(), 5);
+  <Metered<_> as tokora::Emitter<'_, L<'_>, E<'_>>>::rewind(&mut emitter, &1usize, mark);
+  assert_eq!(emitter.inner_ref().diagnostics().len(), 4);
+
+  assert!(
+    <Metered<_> as tokora::Emitter<'_, L<'_>, E<'_>>>::problem(&mut emitter, s2, mk_prob()).is_ok()
+  );
+  assert!(
+    <Metered<_> as tokora::Emitter<'_, L<'_>, E<'_>>>::error(&mut emitter, s2, mk_err()).is_ok()
+  );
+  assert!(
+    <Metered<_> as tokora::Emitter<'_, L<'_>, E<'_>>>::error(&mut emitter, s3, mk_err()).is_ok()
+  );
+  assert_eq!(emitter.inner_ref().diagnostics().len(), 6);
+}

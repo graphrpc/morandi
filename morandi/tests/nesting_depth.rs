@@ -343,16 +343,8 @@ fn deep_input_returns_rather_than_aborting() {
   }
 }
 
-/// Every document this repository contains stays clear of the ceiling.
-///
-/// The compile-time assertion beside `MAX_NESTING_DEPTH` holds the constant against the *deepest
-/// fixture* as a recorded number (11). This holds that recorded number against the fixtures
-/// themselves, so a corpus that grows deeper than the constant assumed cannot pass silently — the
-/// two checks together are what make "24 costs a real document nothing" a fact rather than a
-/// claim, and neither is sufficient alone.
 #[cfg(feature = "graphql")]
-#[test]
-fn no_fixture_in_the_tree_comes_near_the_ceiling() {
+fn sweep_graphql_tree(root: &std::path::Path) -> (usize, std::path::PathBuf, usize) {
   fn bracket_depth(src: &str) -> usize {
     let (mut depth, mut max) = (0usize, 0usize);
     let bytes = src.as_bytes();
@@ -398,6 +390,11 @@ fn no_fixture_in_the_tree_comes_near_the_ceiling() {
     for entry in entries.flatten() {
       let path = entry.path();
       if path.is_dir() {
+        // Build outputs written under `target/` (such as build-script generated `.graphql` files)
+        // are not repository fixtures.
+        if path.file_name().is_some_and(|name| name == "target") {
+          continue;
+        }
         walk(&path, worst, seen);
       } else if path
         .extension()
@@ -416,28 +413,93 @@ fn no_fixture_in_the_tree_comes_near_the_ceiling() {
     }
   }
 
+  let mut worst = (0usize, root.to_path_buf());
+  let mut seen = 0usize;
+  walk(root, &mut worst, &mut seen);
+  (worst.0, worst.1, seen)
+}
+
+/// Every document this repository contains stays clear of the ceiling.
+///
+/// The compile-time assertion beside `MAX_NESTING_DEPTH` holds the constant against the *deepest
+/// fixture* as a recorded number (11). This holds that recorded number against the fixtures
+/// themselves, so a corpus that grows deeper than the constant assumed cannot pass silently — the
+/// two checks together are what make "24 costs a real document nothing" a fact rather than a
+/// claim, and neither is sufficient alone.
+#[cfg(feature = "graphql")]
+#[test]
+fn no_fixture_in_the_tree_comes_near_the_ceiling() {
   // Up from `morandi/` to the workspace root, so the sweep covers every member's fixtures.
   let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
     .parent()
     .expect("the workspace root is this package's parent")
     .to_path_buf();
-  let mut worst = (0usize, root.clone());
-  let mut seen = 0usize;
-  walk(&root, &mut worst, &mut seen);
+  let (worst_depth, worst_path, seen) = sweep_graphql_tree(&root);
 
   assert!(
     seen > 100,
     "the sweep found only {seen} GraphQL fixtures, so it is measuring the wrong tree"
   );
   assert!(
-    worst.0 * 2 <= MAX_NESTING_DEPTH,
+    worst_depth * 2 <= MAX_NESTING_DEPTH,
     "{} nests {} brackets deep, which is no longer clear of MAX_NESTING_DEPTH ({}) by 2x. Either \
      the ceiling was re-derived upward, or DEEPEST_DOCUMENT_IN_TREE in morandi-lexer's `limits` no \
      longer describes this corpus.",
-    worst.1.display(),
-    worst.0,
+    worst_path.display(),
+    worst_depth,
     MAX_NESTING_DEPTH
   );
+}
+
+#[cfg(feature = "graphql")]
+#[test]
+fn fixture_sweep_skips_target_directories() {
+  struct TempDir(std::path::PathBuf);
+  impl Drop for TempDir {
+    fn drop(&mut self) {
+      let _ = std::fs::remove_dir_all(&self.0);
+    }
+  }
+
+  let stamp = std::time::SystemTime::now()
+    .duration_since(std::time::UNIX_EPOCH)
+    .map_or(0, |d| d.as_nanos());
+  let root = TempDir(std::env::temp_dir().join(format!(
+    "morandi-nesting-depth-skip-target-{}-{stamp}",
+    std::process::id()
+  )));
+  let fixture = root.0.join("fixtures").join("sample.graphql");
+  let build_out = root
+    .0
+    .join("target")
+    .join("debug")
+    .join("build")
+    .join("out")
+    .join("deep.graphql");
+  let nested_target = root.0.join("subcrate").join("target").join("deep.graphql");
+
+  for path in [&fixture, &build_out, &nested_target] {
+    std::fs::create_dir_all(path.parent().expect("parent directory")).expect("create fixture dir");
+  }
+  let deep = inline_fragments(MAX_NESTING_DEPTH + 10);
+  std::fs::write(&fixture, "{ a { b } }\n").expect("write real fixture");
+  std::fs::write(&build_out, &deep).expect("write target build fixture");
+  std::fs::write(&nested_target, &deep).expect("write nested target fixture");
+
+  let (target_depth, _, target_seen) = sweep_graphql_tree(&root.0.join("target"));
+  assert_eq!(target_seen, 1);
+  assert!(
+    target_depth * 2 > MAX_NESTING_DEPTH,
+    "generated fixture under target/ must exceed the ceiling to make this test non-vacuous"
+  );
+
+  let (worst_depth, worst_path, seen) = sweep_graphql_tree(&root.0);
+  assert_eq!(
+    seen, 1,
+    "only real fixtures outside target/ must be counted"
+  );
+  assert_eq!(worst_depth, 2);
+  assert_eq!(worst_path, fixture);
 }
 
 /// `{ ) f { ) f { …` — the shape that walked past the first fix, and the second half of #61.

@@ -1,5 +1,6 @@
 use std::{
   string::{String, ToString as _},
+  sync::OnceLock,
   vec,
   vec::Vec,
 };
@@ -245,17 +246,49 @@ impl Input for SynInput {
   }
 }
 
+const TEST_BYTE_BUDGET: usize = if cfg!(miri) {
+  4_096
+} else {
+  MAX_COERCION_BYTES
+};
+
+const TEST_WORK_BUDGET: usize = if cfg!(miri) { 2_048 } else { MAX_COERCION_WORK };
+
+const TEST_DEPTH_LIMIT: usize = if cfg!(miri) { 8 } else { MAX_COERCION_DEPTH };
+
+const fn byte_budget() -> CoercionBudget {
+  CoercionBudget::with_byte_limit(TEST_BYTE_BUDGET)
+}
+
+const fn work_budget() -> CoercionBudget {
+  CoercionBudget::with_work_limit(TEST_WORK_BUDGET)
+}
+
+const fn depth_budget() -> CoercionBudget {
+  CoercionBudget::with_depth_limit(TEST_DEPTH_LIMIT)
+}
+
+fn base_schema() -> &'static Schema {
+  static SCHEMA: OnceLock<Schema> = OnceLock::new();
+  SCHEMA.get_or_init(|| build_schema(BASE_SDL))
+}
+
 fn coerce_json(query: &str, vars_json: &str) -> Result<Coerced<TestVal>, VariableErrors> {
-  let schema = build_schema(BASE_SDL);
+  let schema = base_schema();
   let doc = parse_doc(query);
   let op = get_operation(&doc, None).expect("fixture has one operation");
   let tape = read_json(vars_json, DEFAULT_MAX_DEPTH).expect("fixture JSON parses");
   let mut build = TestBuild::new();
-  coerce_variable_values(&schema, op, &tape.root(), &mut build)
+  coerce_variable_values(schema, op, &tape.root(), &mut build)
 }
 
 fn int_of(vars_json: &str) -> Result<i32, VariableErrors> {
-  let coerced = coerce_json("query ($n: Int) { a }", vars_json)?;
+  static DOC: OnceLock<ExecutableDocument<&'static str>> = OnceLock::new();
+  let doc = DOC.get_or_init(|| parse_doc("query ($n: Int) { a }"));
+  let op = get_operation(doc, None).expect("fixture has one operation");
+  let tape = read_json(vars_json, DEFAULT_MAX_DEPTH).expect("fixture JSON parses");
+  let mut build = TestBuild::new();
+  let coerced = coerce_variable_values(base_schema(), op, &tape.root(), &mut build)?;
   let Some(TestVal::Int(v)) = coerced.get("n") else {
     panic!("expected coerced Int value, got {:?}", coerced.get("n"));
   };
@@ -264,7 +297,12 @@ fn int_of(vars_json: &str) -> Result<i32, VariableErrors> {
 }
 
 fn float_of(vars_json: &str) -> Result<f64, VariableErrors> {
-  let coerced = coerce_json("query ($f: Float) { a }", vars_json)?;
+  static DOC: OnceLock<ExecutableDocument<&'static str>> = OnceLock::new();
+  let doc = DOC.get_or_init(|| parse_doc("query ($f: Float) { a }"));
+  let op = get_operation(doc, None).expect("fixture has one operation");
+  let tape = read_json(vars_json, DEFAULT_MAX_DEPTH).expect("fixture JSON parses");
+  let mut build = TestBuild::new();
+  let coerced = coerce_variable_values(base_schema(), op, &tape.root(), &mut build)?;
   let Some(TestVal::Float(v)) = coerced.get("f") else {
     panic!("expected coerced Float value, got {:?}", coerced.get("f"));
   };
@@ -326,7 +364,7 @@ fn an_absent_variable_takes_its_default() {
 
 #[test]
 fn null_for_a_non_null_variable_is_a_request_error() {
-  let schema = build_schema(BASE_SDL);
+  let schema = base_schema();
   let doc = parse_doc("query ($n: Int!) { a }");
   let op = get_operation(&doc, None).expect("one operation");
   let var_span = *op
@@ -338,7 +376,7 @@ fn null_for_a_non_null_variable_is_a_request_error() {
     .span();
   let tape = read_json(r#"{"n":null}"#, DEFAULT_MAX_DEPTH).expect("valid JSON");
   let mut build = TestBuild::new();
-  let errs = coerce_variable_values(&schema, op, &tape.root(), &mut build)
+  let errs = coerce_variable_values(schema, op, &tape.root(), &mut build)
     .expect_err("null for non-null variable must fail");
   assert_eq!(errs.len(), 1);
   assert_eq!(errs.errors()[0].span(), var_span);
@@ -367,14 +405,14 @@ fn an_omitted_input_field_takes_its_default_value() {
 
 #[test]
 fn opaque_is_refused_by_every_builtin_scalar() {
-  let schema = build_schema(BASE_SDL);
+  let schema = base_schema();
   for scalar in ["Int", "Float", "String", "Boolean", "ID"] {
     let query = std::format!("query ($v: {scalar}) {{ a }}");
     let doc = parse_doc(&query);
     let op = get_operation(&doc, None).expect("one op");
     let input = SynInput::Obj(vec![("v".to_string(), SynInput::Opaque(0))]);
     let mut build = TestBuild::new();
-    let res = coerce_variable_values(&schema, op, &input, &mut build);
+    let res = coerce_variable_values(schema, op, &input, &mut build);
     assert!(res.is_err(), "built-in scalar {scalar} must refuse Opaque");
     assert!(build.custom_calls.is_empty());
   }
@@ -382,7 +420,7 @@ fn opaque_is_refused_by_every_builtin_scalar() {
 
 #[test]
 fn opaque_is_refused_inside_another_custom_scalar() {
-  let schema = build_schema(BASE_SDL);
+  let schema = base_schema();
   let doc = parse_doc("query ($j: JSON) { a }");
   let op = get_operation(&doc, None).expect("one op");
 
@@ -395,7 +433,7 @@ fn opaque_is_refused_inside_another_custom_scalar() {
     )]),
   )]);
   let mut build = TestBuild::new();
-  let errs = coerce_variable_values(&schema, op, &deep, &mut build)
+  let errs = coerce_variable_values(schema, op, &deep, &mut build)
     .expect_err("nested Opaque inside custom scalar must fail");
   assert_eq!(errs.len(), 1);
   assert!(
@@ -409,7 +447,7 @@ fn opaque_is_refused_inside_another_custom_scalar() {
     SynInput::List(vec![SynInput::Opaque(0)]),
   )]);
   let mut build2 = TestBuild::new();
-  let errs2 = coerce_variable_values(&schema, op, &direct_list, &mut build2)
+  let errs2 = coerce_variable_values(schema, op, &direct_list, &mut build2)
     .expect_err("list holding Opaque handed to custom scalar must fail");
   assert_eq!(errs2.len(), 1);
   assert!(build2.custom_calls.is_empty());
@@ -417,14 +455,14 @@ fn opaque_is_refused_inside_another_custom_scalar() {
 
 #[test]
 fn an_opaque_whole_value_reaches_custom_scalar_by_name() {
-  let schema = build_schema(BASE_SDL);
+  let schema = base_schema();
 
   // `($f: Upload)` with `{"f": Opaque(0)}`: custom_scalar("Upload", Opaque(0)) is called once and succeeds.
   let doc_upload = parse_doc("query ($f: Upload) { a }");
   let op_upload = get_operation(&doc_upload, None).expect("one op");
   let input_upload = SynInput::Obj(vec![("f".to_string(), SynInput::Opaque(0))]);
   let mut build = TestBuild::new();
-  let vars = coerce_variable_values(&schema, op_upload, &input_upload, &mut build)
+  let vars = coerce_variable_values(schema, op_upload, &input_upload, &mut build)
     .expect("Upload scalar accepts Opaque whole value");
   assert_eq!(
     build.custom_calls,
@@ -444,7 +482,7 @@ fn an_opaque_whole_value_reaches_custom_scalar_by_name() {
     .span();
   let input_other = SynInput::Obj(vec![("o".to_string(), SynInput::Opaque(0))]);
   let mut build2 = TestBuild::new();
-  let errs = coerce_variable_values(&schema, op_other, &input_other, &mut build2)
+  let errs = coerce_variable_values(schema, op_other, &input_other, &mut build2)
     .expect_err("Other scalar refuses Opaque");
   assert_eq!(
     build2.custom_calls,
@@ -456,7 +494,7 @@ fn an_opaque_whole_value_reaches_custom_scalar_by_name() {
 
 #[test]
 fn one_literal_reader_serves_ast_and_defaults() {
-  let schema = build_schema(BASE_SDL);
+  let schema = base_schema();
   let query_id = schema
     .root(morandi_compiler::schema::RootOperation::Query)
     .expect("Query");
@@ -486,9 +524,9 @@ fn one_literal_reader_serves_ast_and_defaults() {
   let empty = Coerced::<TestVal>::new();
   let mut b1 = TestBuild::new();
   let from_ast =
-    coerce_literal(&schema, nums_ty, ast_nums, &empty, &mut b1).expect("AST [1, 2] coerces");
+    coerce_literal(schema, nums_ty, ast_nums, &empty, &mut b1).expect("AST [1, 2] coerces");
   let mut b2 = TestBuild::new();
-  let from_default = coerce_literal(&schema, nums_ty, &nums_default.root(), &empty, &mut b2)
+  let from_default = coerce_literal(schema, nums_ty, &nums_default.root(), &empty, &mut b2)
     .expect("default [1, 2] coerces");
   assert_eq!(from_ast, from_default);
   assert_eq!(
@@ -506,9 +544,9 @@ fn one_literal_reader_serves_ast_and_defaults() {
     .expect("text default");
   let ast_text = ast_args[1].value();
   assert_eq!(
-    coerce_literal(&schema, args[text_idx].ty(), ast_text, &empty, &mut b1).unwrap(),
+    coerce_literal(schema, args[text_idx].ty(), ast_text, &empty, &mut b1).unwrap(),
     coerce_literal(
-      &schema,
+      schema,
       args[text_idx].ty(),
       &text_default.root(),
       &empty,
@@ -517,7 +555,7 @@ fn one_literal_reader_serves_ast_and_defaults() {
     .unwrap()
   );
   assert_eq!(
-    coerce_literal(&schema, args[text_idx].ty(), ast_text, &empty, &mut b1).unwrap(),
+    coerce_literal(schema, args[text_idx].ty(), ast_text, &empty, &mut b1).unwrap(),
     TestVal::Str("hello\nworld".to_string())
   );
 
@@ -530,9 +568,9 @@ fn one_literal_reader_serves_ast_and_defaults() {
     .expect("color default");
   let ast_color = ast_args[2].value();
   assert_eq!(
-    coerce_literal(&schema, args[color_idx].ty(), ast_color, &empty, &mut b1).unwrap(),
+    coerce_literal(schema, args[color_idx].ty(), ast_color, &empty, &mut b1).unwrap(),
     coerce_literal(
-      &schema,
+      schema,
       args[color_idx].ty(),
       &color_default.root(),
       &empty,
@@ -551,9 +589,9 @@ fn one_literal_reader_serves_ast_and_defaults() {
     .expect("other default");
   let ast_other = ast_args[3].value();
   assert_eq!(
-    coerce_literal(&schema, args[other_idx].ty(), ast_other, &empty, &mut b1).unwrap(),
+    coerce_literal(schema, args[other_idx].ty(), ast_other, &empty, &mut b1).unwrap(),
     coerce_literal(
-      &schema,
+      schema,
       args[other_idx].ty(),
       &other_default.root(),
       &empty,
@@ -657,7 +695,7 @@ fn single_value_to_list_and_enum_and_id_coercion() {
 
 #[test]
 fn literal_variable_resolution_and_absent_field_default() {
-  let schema = build_schema(BASE_SDL);
+  let schema = base_schema();
   let query_id = schema
     .root(morandi_compiler::schema::RootOperation::Query)
     .expect("Query");
@@ -678,12 +716,12 @@ fn literal_variable_resolution_and_absent_field_default() {
 
   let empty = Coerced::<TestVal>::new();
   let mut build = TestBuild::new();
-  let val = coerce_literal(&schema, v_arg.ty(), lit, &empty, &mut build).unwrap();
+  let val = coerce_literal(schema, v_arg.ty(), lit, &empty, &mut build).unwrap();
   assert_eq!(val, TestVal::Obj(vec![("a".to_string(), TestVal::Int(3))]));
 
   // When `$x` is explicitly null, `a` is null (not the default 3).
   let null_vars = coerced("query ($x: Int) { f(v: { a: $x }) }", r#"{"x":null}"#);
-  let val_null = coerce_literal(&schema, v_arg.ty(), lit, &null_vars, &mut build).unwrap();
+  let val_null = coerce_literal(schema, v_arg.ty(), lit, &null_vars, &mut build).unwrap();
   assert_eq!(
     val_null,
     TestVal::Obj(vec![("a".to_string(), TestVal::Null)])
@@ -691,7 +729,7 @@ fn literal_variable_resolution_and_absent_field_default() {
 
   // When `$x` is provided as 99, `a` is 99.
   let provided_vars = coerced("query ($x: Int) { f(v: { a: $x }) }", r#"{"x":99}"#);
-  let val_99 = coerce_literal(&schema, v_arg.ty(), lit, &provided_vars, &mut build).unwrap();
+  let val_99 = coerce_literal(schema, v_arg.ty(), lit, &provided_vars, &mut build).unwrap();
   assert_eq!(
     val_99,
     TestVal::Obj(vec![("a".to_string(), TestVal::Int(99))])
@@ -714,20 +752,22 @@ fn non_object_provided_input_rules() {
 
 #[test]
 fn deep_schema_default_chain_is_bounded() {
+  let depth = if cfg!(miri) { 10usize } else { 200usize };
   let mut sdl = String::from("type Query { f(v: T0): String }\n");
-  for i in 0..200usize {
+  for i in 0..depth {
     let next = i + 1;
     sdl.push_str(&std::format!("input T{i} {{ next: T{next} = {{}} }}\n"));
   }
-  sdl.push_str("input T200 { leaf: Int = 1 }\n");
+  sdl.push_str(&std::format!("input T{depth} {{ leaf: Int = 1 }}\n"));
 
   let schema = build_schema(&sdl);
   let doc = parse_doc("query ($v: T0) { f(v: $v) }");
   let op = get_operation(&doc, None).unwrap();
   let tape = read_json(r#"{"v":{}}"#, DEFAULT_MAX_DEPTH).unwrap();
   let mut build = TestBuild::new();
-  let err = coerce_variable_values(&schema, op, &tape.root(), &mut build)
-    .expect_err("deep default chain must be refused rather than overflowing the stack");
+  let err =
+    coerce_variable_values_with_budget(&schema, op, &tape.root(), &mut build, depth_budget())
+      .expect_err("deep default chain must be refused rather than overflowing the stack");
   assert!(
     err.errors()[0].message().contains("depth"),
     "unexpected error: {}",
@@ -749,8 +789,9 @@ fn deep_schema_default_chain_is_bounded() {
     .input(f_def.args(), schema.sym(b"v").unwrap())
     .unwrap();
   let empty = Coerced::<TestVal>::new();
-  let lit_err = coerce_literal(&schema, v_arg.ty(), lit, &empty, &mut build)
-    .expect_err("deep default chain in literal coercion must be refused");
+  let lit_err =
+    coerce_literal_with_budget(&schema, v_arg.ty(), lit, &empty, &mut build, depth_budget())
+      .expect_err("deep default chain in literal coercion must be refused");
   assert!(
     lit_err.message().contains("depth"),
     "unexpected error: {lit_err}"
@@ -819,7 +860,7 @@ fn branching_schema_defaults_hit_work_budget() {
 fn mismatched_packed_type_does_not_panic_coerce_literal() {
   use morandi_compiler::schema::{PackedType, Sym, TypeId};
 
-  let schema = build_schema(BASE_SDL);
+  let schema = base_schema();
   let doc = parse_doc("{ f(nums: 1) }");
   let op = get_operation(&doc, None).unwrap();
   let Selection::Field(field) = &op.unwrap_shorthand_ref().selections()[0] else {
@@ -831,7 +872,7 @@ fn mismatched_packed_type_does_not_panic_coerce_literal() {
 
   // Out-of-range symbol and type id.
   let bogus = PackedType::named(Sym::new(999_999), TypeId::new(999_999));
-  assert!(coerce_literal(&schema, bogus, int_lit, &empty, &mut build).is_err());
+  assert!(coerce_literal(schema, bogus, int_lit, &empty, &mut build).is_err());
 
   // Valid symbol paired with out-of-range type id, wrapped non-null.
   let int_sym = schema.sym(b"Int").unwrap();
@@ -839,18 +880,20 @@ fn mismatched_packed_type_does_not_panic_coerce_literal() {
   let bad_id = PackedType::named(int_sym, TypeId::new(999_999))
     .push_non_null()
     .unwrap();
-  assert!(coerce_literal(&schema, bad_id, int_lit, &empty, &mut build).is_err());
+  assert!(coerce_literal(schema, bad_id, int_lit, &empty, &mut build).is_err());
 
   // Malformed wrapper bits (0b11 and adjacent non-null 0b0101).
   let bad_code = PackedType::from_parts(int_sym, int_id, 0b11);
-  assert!(coerce_literal(&schema, bad_code, int_lit, &empty, &mut build).is_err());
+  assert!(coerce_literal(schema, bad_code, int_lit, &empty, &mut build).is_err());
   let double_non_null = PackedType::from_parts(int_sym, int_id, 0b0101);
-  assert!(coerce_literal(&schema, double_non_null, int_lit, &empty, &mut build).is_err());
+  assert!(coerce_literal(schema, double_non_null, int_lit, &empty, &mut build).is_err());
 }
 
 #[test]
 fn repeated_large_string_id_and_default_payloads_hit_byte_budget() {
-  let big = "a".repeat(65_536);
+  let payload_len = if cfg!(miri) { 256 } else { 65_536 };
+  let rep_count = if cfg!(miri) { 20 } else { 100 };
+  let big = "a".repeat(payload_len);
   let sdl = std::format!(
     r#"
     input BigDefault {{
@@ -876,8 +919,8 @@ fn repeated_large_string_id_and_default_payloads_hit_byte_budget() {
     .input(f_def.args(), schema.sym(b"bs").unwrap())
     .unwrap();
 
-  let refs_100 = vec!["$s"; 100].join(", ");
-  let doc_str_src = std::format!("query ($s: String) {{ f(xs: [{refs_100}]) }}");
+  let refs = vec!["$s"; rep_count].join(", ");
+  let doc_str_src = std::format!("query ($s: String) {{ f(xs: [{refs}]) }}");
   let doc_str = parse_doc(&doc_str_src);
   let op_str = get_operation(&doc_str, None).unwrap();
   let json_str = std::format!(r#"{{"s":"{big}"}}"#);
@@ -890,8 +933,15 @@ fn repeated_large_string_id_and_default_payloads_hit_byte_budget() {
     unreachable!();
   };
   let lit_str = field_str.arguments().unwrap().arguments()[0].value();
-  let err_str = coerce_literal(&schema, xs_arg.ty(), lit_str, &vars_str, &mut build)
-    .expect_err("cloning a 64 KiB String variable 100 times must exceed byte budget");
+  let err_str = coerce_literal_with_budget(
+    &schema,
+    xs_arg.ty(),
+    lit_str,
+    &vars_str,
+    &mut build,
+    byte_budget(),
+  )
+  .expect_err("cloning a large String variable past the byte budget must fail");
   assert!(
     err_str.message().contains("byte budget"),
     "unexpected error: {err_str}"
@@ -905,10 +955,20 @@ fn repeated_large_string_id_and_default_payloads_hit_byte_budget() {
     unreachable!();
   };
   let lit_small = field_small.arguments().unwrap().arguments()[0].value();
-  assert!(coerce_literal(&schema, xs_arg.ty(), lit_small, &vars_str, &mut build).is_ok());
+  assert!(
+    coerce_literal_with_budget(
+      &schema,
+      xs_arg.ty(),
+      lit_small,
+      &vars_str,
+      &mut build,
+      byte_budget()
+    )
+    .is_ok()
+  );
 
   // String-valued ID variables enforce the same byte budget on clone.
-  let doc_id_src = std::format!("query ($s: ID) {{ f(ids: [{refs_100}]) }}");
+  let doc_id_src = std::format!("query ($s: ID) {{ f(ids: [{refs}]) }}");
   let doc_id = parse_doc(&doc_id_src);
   let op_id = get_operation(&doc_id, None).unwrap();
   let vars_id = coerce_variable_values(&schema, op_id, &tape_str.root(), &mut build).unwrap();
@@ -916,8 +976,15 @@ fn repeated_large_string_id_and_default_payloads_hit_byte_budget() {
     unreachable!();
   };
   let lit_id = field_id.arguments().unwrap().arguments()[0].value();
-  let err_id = coerce_literal(&schema, ids_arg.ty(), lit_id, &vars_id, &mut build)
-    .expect_err("cloning a 64 KiB ID variable 100 times must exceed byte budget");
+  let err_id = coerce_literal_with_budget(
+    &schema,
+    ids_arg.ty(),
+    lit_id,
+    &vars_id,
+    &mut build,
+    byte_budget(),
+  )
+  .expect_err("cloning a large ID variable past the byte budget must fail");
   assert!(
     err_id.message().contains("byte budget"),
     "unexpected error: {err_id}"
@@ -925,20 +992,26 @@ fn repeated_large_string_id_and_default_payloads_hit_byte_budget() {
 
   // Repeated cooked schema defaults enforce the same byte budget in both variable and literal
   // coercion.
-  let objs_100 = vec!["{}"; 100].join(", ");
+  let objs = vec!["{}"; rep_count].join(", ");
   let doc_def_var = parse_doc("query ($bs: [BigDefault]) { f(bs: $bs) }");
   let op_def_var = get_operation(&doc_def_var, None).unwrap();
-  let json_objs = std::format!(r#"{{"bs":[{objs_100}]}}"#);
+  let json_objs = std::format!(r#"{{"bs":[{objs}]}}"#);
   let tape_objs = read_json(&json_objs, DEFAULT_MAX_DEPTH).unwrap();
-  let err_def_var = coerce_variable_values(&schema, op_def_var, &tape_objs.root(), &mut build)
-    .expect_err("expanding a 64 KiB schema default string 100 times must exceed byte budget");
+  let err_def_var = coerce_variable_values_with_budget(
+    &schema,
+    op_def_var,
+    &tape_objs.root(),
+    &mut build,
+    byte_budget(),
+  )
+  .expect_err("expanding a large schema default string past the byte budget must fail");
   assert!(
     err_def_var.errors()[0].message().contains("byte budget"),
     "unexpected error: {}",
     err_def_var.errors()[0]
   );
 
-  let doc_def_lit_src = std::format!("{{ f(bs: [{objs_100}]) }}");
+  let doc_def_lit_src = std::format!("{{ f(bs: [{objs}]) }}");
   let doc_def_lit = parse_doc(&doc_def_lit_src);
   let op_def_lit = get_operation(&doc_def_lit, None).unwrap();
   let Selection::Field(field_def_lit) = &op_def_lit.unwrap_shorthand_ref().selections()[0] else {
@@ -946,8 +1019,15 @@ fn repeated_large_string_id_and_default_payloads_hit_byte_budget() {
   };
   let lit_def = field_def_lit.arguments().unwrap().arguments()[0].value();
   let empty = Coerced::<TestVal>::new();
-  let err_def_lit = coerce_literal(&schema, bs_arg.ty(), lit_def, &empty, &mut build)
-    .expect_err("expanding a 64 KiB schema default string 100 times in literal must fail");
+  let err_def_lit = coerce_literal_with_budget(
+    &schema,
+    bs_arg.ty(),
+    lit_def,
+    &empty,
+    &mut build,
+    byte_budget(),
+  )
+  .expect_err("expanding a large schema default string in literal past the byte budget must fail");
   assert!(
     err_def_lit.message().contains("byte budget"),
     "unexpected error: {err_def_lit}"
@@ -999,12 +1079,24 @@ impl Literal for DeepListLit {
 
 #[test]
 fn custom_scalar_literal_and_input_subtrees_share_work_byte_and_depth_budgets() {
-  let nulls_4096 = vec!["null"; 4096].join(", ");
+  let null_count = if cfg!(miri) { 16 } else { 4_096 };
+  let work_refs = if cfg!(miri) { 20 } else { 260 };
+  let custom_work = || {
+    if cfg!(miri) {
+      CoercionBudget::with_work_limit(256)
+    } else {
+      work_budget()
+    }
+  };
+  let byte_len = if cfg!(miri) { 256 } else { 65_536 };
+  let byte_refs = if cfg!(miri) { 20 } else { 100 };
+
+  let nulls = vec!["null"; null_count].join(", ");
   let sdl = std::format!(
     r#"
     scalar JSON
     input JBox {{
-      j: JSON = [{nulls_4096}]
+      j: JSON = [{nulls}]
     }}
     type Query {{
       f(js: [JSON], boxes: [JBox]): String
@@ -1023,14 +1115,14 @@ fn custom_scalar_literal_and_input_subtrees_share_work_byte_and_depth_budgets() 
     .input(f_def.args(), schema.sym(b"boxes").unwrap())
     .unwrap();
 
-  let refs_260 = vec!["$j"; 260].join(", ");
-  let refs_100 = vec!["$j"; 100].join(", ");
+  let refs_work = vec!["$j"; work_refs].join(", ");
+  let refs_byte = vec!["$j"; byte_refs].join(", ");
   let mut build = TestBuild::new();
 
-  // Variable default literal `[null; 4096]` accounts for all 4,097 nodes so cloning it 260 times
-  // (1,065,220 work units > MAX_COERCION_WORK) hits the work budget identically to a provided
-  // JSON input, with negligible payload bytes.
-  let doc_default_src = std::format!("query ($j: JSON = [{nulls_4096}]) {{ f(js: [{refs_260}]) }}");
+  // Variable default literal `[null; null_count]` accounts for all `null_count + 1` nodes so
+  // cloning it `work_refs` times hits the work budget identically to a provided JSON input, with
+  // negligible payload bytes.
+  let doc_default_src = std::format!("query ($j: JSON = [{nulls}]) {{ f(js: [{refs_work}]) }}");
   let doc_default = parse_doc(&doc_default_src);
   let op_default = get_operation(&doc_default, None).unwrap();
   let empty_json = read_json("{}", DEFAULT_MAX_DEPTH).unwrap();
@@ -1042,18 +1134,25 @@ fn custom_scalar_literal_and_input_subtrees_share_work_byte_and_depth_budgets() 
     unreachable!();
   };
   let lit_default = field_default.arguments().unwrap().arguments()[0].value();
-  let err_default = coerce_literal(&schema, js_arg.ty(), lit_default, &vars_default, &mut build)
-    .expect_err("cloning a 4,096-element custom scalar default 260 times must hit work budget");
+  let err_default = coerce_literal_with_budget(
+    &schema,
+    js_arg.ty(),
+    lit_default,
+    &vars_default,
+    &mut build,
+    custom_work(),
+  )
+  .expect_err("cloning a custom scalar list default past the work budget must fail");
   assert!(
     err_default.message().contains("work budget"),
     "unexpected error: {err_default}"
   );
 
   // Equivalent provided JSON input hits the same work budget.
-  let doc_input_src = std::format!("query ($j: JSON) {{ f(js: [{refs_260}]) }}");
+  let doc_input_src = std::format!("query ($j: JSON) {{ f(js: [{refs_work}]) }}");
   let doc_input = parse_doc(&doc_input_src);
   let op_input = get_operation(&doc_input, None).unwrap();
-  let json_input = std::format!(r#"{{"j":[{nulls_4096}]}}"#);
+  let json_input = std::format!(r#"{{"j":[{nulls}]}}"#);
   let tape_input = read_json(&json_input, DEFAULT_MAX_DEPTH).unwrap();
   let vars_input =
     coerce_variable_values(&schema, op_input, &tape_input.root(), &mut build).unwrap();
@@ -1062,36 +1161,48 @@ fn custom_scalar_literal_and_input_subtrees_share_work_byte_and_depth_budgets() 
     unreachable!();
   };
   let lit_input = field_input.arguments().unwrap().arguments()[0].value();
-  let err_input = coerce_literal(&schema, js_arg.ty(), lit_input, &vars_input, &mut build)
-    .expect_err("cloning a 4,096-element custom scalar input 260 times must hit work budget");
+  let err_input = coerce_literal_with_budget(
+    &schema,
+    js_arg.ty(),
+    lit_input,
+    &vars_input,
+    &mut build,
+    custom_work(),
+  )
+  .expect_err("cloning a custom scalar list input past the work budget must fail");
   assert!(
     err_input.message().contains("work budget"),
     "unexpected error: {err_input}"
   );
 
-  // Schema default custom scalar list expanded 260 times hits the work budget.
-  if !cfg!(miri) {
-    let objs_260 = vec!["{}"; 260].join(", ");
-    let doc_boxes_src = std::format!("{{ f(boxes: [{objs_260}]) }}");
-    let doc_boxes = parse_doc(&doc_boxes_src);
-    let op_boxes = get_operation(&doc_boxes, None).unwrap();
-    let Selection::Field(field_boxes) = &op_boxes.unwrap_shorthand_ref().selections()[0] else {
-      unreachable!();
-    };
-    let lit_boxes = field_boxes.arguments().unwrap().arguments()[0].value();
-    let empty = Coerced::<()>::new();
-    let mut unit_build = UnitBuild;
-    let err_boxes = coerce_literal(&schema, boxes_arg.ty(), lit_boxes, &empty, &mut unit_build)
-      .expect_err("expanding a 4,096-element custom scalar schema default 260 times must fail");
-    assert!(
-      err_boxes.message().contains("work budget"),
-      "unexpected error: {err_boxes}"
-    );
-  }
+  // Schema default custom scalar list expanded `work_refs` times hits the work budget.
+  let objs = vec!["{}"; work_refs].join(", ");
+  let doc_boxes_src = std::format!("{{ f(boxes: [{objs}]) }}");
+  let doc_boxes = parse_doc(&doc_boxes_src);
+  let op_boxes = get_operation(&doc_boxes, None).unwrap();
+  let Selection::Field(field_boxes) = &op_boxes.unwrap_shorthand_ref().selections()[0] else {
+    unreachable!();
+  };
+  let lit_boxes = field_boxes.arguments().unwrap().arguments()[0].value();
+  let empty = Coerced::<()>::new();
+  let mut unit_build = UnitBuild;
+  let err_boxes = coerce_literal_with_budget(
+    &schema,
+    boxes_arg.ty(),
+    lit_boxes,
+    &empty,
+    &mut unit_build,
+    custom_work(),
+  )
+  .expect_err("expanding a custom scalar schema default past the work budget must fail");
+  assert!(
+    err_boxes.message().contains("work budget"),
+    "unexpected error: {err_boxes}"
+  );
 
   // Custom scalar root string payload bytes are charged identically for inputs and defaults.
-  let big = "z".repeat(65_536);
-  let doc_big_lit_src = std::format!(r#"query ($j: JSON = "{big}") {{ f(js: [{refs_100}]) }}"#);
+  let big = "z".repeat(byte_len);
+  let doc_big_lit_src = std::format!(r#"query ($j: JSON = "{big}") {{ f(js: [{refs_byte}]) }}"#);
   let doc_big_lit = parse_doc(&doc_big_lit_src);
   let op_big_lit = get_operation(&doc_big_lit, None).unwrap();
   let vars_big_lit =
@@ -1102,8 +1213,15 @@ fn custom_scalar_literal_and_input_subtrees_share_work_byte_and_depth_budgets() 
     unreachable!();
   };
   let lit_big = field_big_lit.arguments().unwrap().arguments()[0].value();
-  let err_big_lit = coerce_literal(&schema, js_arg.ty(), lit_big, &vars_big_lit, &mut build)
-    .expect_err("cloning a 64 KiB custom scalar string default 100 times must hit byte budget");
+  let err_big_lit = coerce_literal_with_budget(
+    &schema,
+    js_arg.ty(),
+    lit_big,
+    &vars_big_lit,
+    &mut build,
+    byte_budget(),
+  )
+  .expect_err("cloning a custom scalar string default past the byte budget must fail");
   assert!(
     err_big_lit.message().contains("byte budget"),
     "unexpected error: {err_big_lit}"
@@ -1113,34 +1231,50 @@ fn custom_scalar_literal_and_input_subtrees_share_work_byte_and_depth_budgets() 
   let tape_big = read_json(&json_big, DEFAULT_MAX_DEPTH).unwrap();
   let vars_big_in =
     coerce_variable_values(&schema, op_input, &tape_big.root(), &mut build).unwrap();
-  let err_big_in = coerce_literal(&schema, js_arg.ty(), lit_input, &vars_big_in, &mut build)
-    .expect_err("cloning a 64 KiB custom scalar string input 100 times must hit byte budget");
+  let err_big_in = coerce_literal_with_budget(
+    &schema,
+    js_arg.ty(),
+    lit_input,
+    &vars_big_in,
+    &mut build,
+    byte_budget(),
+  )
+  .expect_err("cloning a custom scalar string input past the byte budget must fail");
   assert!(
     err_big_in.message().contains("byte budget"),
     "unexpected error: {err_big_in}"
   );
 
-  // Custom scalar input nesting enforces MAX_COERCION_DEPTH.
+  // Custom scalar input nesting enforces the depth limit.
+  let deep_levels = if cfg!(miri) { 12 } else { 140 };
   let mut deep = SynInput::List(Vec::new());
-  for _ in 0..140 {
+  for _ in 0..deep_levels {
     deep = SynInput::List(vec![deep]);
   }
   let deep_vars = SynInput::Obj(vec![("j".to_string(), deep)]);
-  let err_deep = coerce_variable_values(&schema, op_input, &deep_vars, &mut build)
-    .expect_err("deeply nested custom scalar input must hit depth limit");
+  let err_deep =
+    coerce_variable_values_with_budget(&schema, op_input, &deep_vars, &mut build, depth_budget())
+      .expect_err("deeply nested custom scalar input must hit depth limit");
   assert!(
     err_deep.errors()[0].message().contains("depth"),
     "unexpected error: {}",
     err_deep.errors()[0]
   );
 
-  // Custom scalar literal nesting enforces MAX_COERCION_DEPTH as well.
+  // Custom scalar literal nesting enforces the depth limit as well.
   let json_sym = schema.sym(b"JSON").unwrap();
   let json_id = schema.type_of_sym(json_sym).unwrap();
   let json_ty = morandi_compiler::schema::PackedType::named(json_sym, json_id);
   let empty = Coerced::<TestVal>::new();
-  let err_deep_lit = coerce_literal(&schema, json_ty, &DeepListLit(140), &empty, &mut build)
-    .expect_err("deeply nested custom scalar literal must hit depth limit");
+  let err_deep_lit = coerce_literal_with_budget(
+    &schema,
+    json_ty,
+    &DeepListLit(deep_levels),
+    &empty,
+    &mut build,
+    depth_budget(),
+  )
+  .expect_err("deeply nested custom scalar literal must hit depth limit");
   assert!(
     err_deep_lit.message().contains("depth"),
     "unexpected error: {err_deep_lit}"
@@ -1150,7 +1284,8 @@ fn custom_scalar_literal_and_input_subtrees_share_work_byte_and_depth_budgets() 
 #[test]
 fn coercion_errors_are_bounded_in_count_and_message_length() {
   // Many failing variables stop at the variable-error cap before response limits apply.
-  let decls = (0..300)
+  let var_count = if cfg!(miri) { 129 } else { 300 };
+  let decls = (0..var_count)
     .map(|i| std::format!("$v{i}: Int!"))
     .collect::<Vec<_>>()
     .join(", ");
@@ -1159,7 +1294,8 @@ fn coercion_errors_are_bounded_in_count_and_message_length() {
   assert_eq!(errs.len(), 128);
 
   // Oversized invalid enum values and variable names are truncated in diagnostic messages.
-  let long_enum = "BAD_".repeat(5_000);
+  let enum_reps = if cfg!(miri) { 40 } else { 5_000 };
+  let long_enum = "BAD_".repeat(enum_reps);
   let json_bad = std::format!(r#"{{"c":"{long_enum}"}}"#);
   let enum_errs = coerce_json("query ($c: Color) { a }", &json_bad).unwrap_err();
   assert!(
@@ -1169,7 +1305,8 @@ fn coercion_errors_are_bounded_in_count_and_message_length() {
   );
   assert!(enum_errs.errors()[0].message().contains("..."));
 
-  let long_var = "v".repeat(10_000);
+  let var_len = if cfg!(miri) { 160 } else { 10_000 };
+  let long_var = "v".repeat(var_len);
   let long_var_query = std::format!("query (${long_var}: Int!) {{ a }}");
   let var_errs = coerce_json(&long_var_query, "{}").unwrap_err();
   assert!(
@@ -1378,9 +1515,10 @@ fn depth_composition_variable_name_bytes_and_null_field_depth_are_exact() {
     "unexpected error: {err_wrap}"
   );
 
-  // Five references to an 838,860-byte String variable plus five 1-byte variable names total
-  // 4,194,305 bytes (> 4 MiB) and must hit the byte budget; four references succeed.
-  let payload = "x".repeat(838_860);
+  // Five references to a String variable plus five 1-byte variable names exceed the byte budget;
+  // four references succeed.
+  let payload_len = if cfg!(miri) { 819 } else { 838_860 };
+  let payload = "x".repeat(payload_len);
   let doc_str_var = parse_doc("query ($s: String) { f(xs: [$s, $s, $s, $s, $s]) }");
   let op_str_var = get_operation(&doc_str_var, None).unwrap();
   let json_payload = std::format!(r#"{{"s":"{payload}"}}"#);
@@ -1390,14 +1528,15 @@ fn depth_composition_variable_name_bytes_and_null_field_depth_are_exact() {
   let Selection::Field(f5) = &op_str_var.unwrap_named_ref().selection_set().selections()[0] else {
     unreachable!();
   };
-  let err_5 = coerce_literal(
+  let err_5 = coerce_literal_with_budget(
     &schema,
     xs_arg.ty(),
     f5.arguments().unwrap().arguments()[0].value(),
     &vars_payload,
     &mut build,
+    byte_budget(),
   )
-  .expect_err("5 * (838_860 + 1) = 4,194,305 bytes must exceed 4 MiB byte budget");
+  .expect_err("5 references plus variable name bytes must exceed byte budget");
   assert!(
     err_5.message().contains("byte budget"),
     "unexpected error: {err_5}"
@@ -1409,19 +1548,22 @@ fn depth_composition_variable_name_bytes_and_null_field_depth_are_exact() {
     unreachable!();
   };
   assert!(
-    coerce_literal(
+    coerce_literal_with_budget(
       &schema,
       xs_arg.ty(),
       f4.arguments().unwrap().arguments()[0].value(),
       &vars_payload,
-      &mut build
+      &mut build,
+      byte_budget(),
     )
     .is_ok()
   );
 
   // Repeated absent input-object variable references with long names charge name bytes.
-  let long_absent = "v".repeat(65_536);
-  let elems = vec![std::format!("{{ tail: ${long_absent} }}"); 70].join(", ");
+  let absent_len = if cfg!(miri) { 256 } else { 65_536 };
+  let absent_count = if cfg!(miri) { 20 } else { 70 };
+  let long_absent = "v".repeat(absent_len);
+  let elems = vec![std::format!("{{ tail: ${long_absent} }}"); absent_count].join(", ");
   let doc_absent_src = std::format!("query (${long_absent}: N) {{ f(ns: [{elems}]) }}");
   let doc_absent = parse_doc(&doc_absent_src);
   let op_absent = get_operation(&doc_absent, None).unwrap();
@@ -1429,14 +1571,15 @@ fn depth_composition_variable_name_bytes_and_null_field_depth_are_exact() {
     unreachable!();
   };
   let empty = Coerced::<TestVal>::new();
-  let err_absent = coerce_literal(
+  let err_absent = coerce_literal_with_budget(
     &schema,
     ns_arg.ty(),
     fa.arguments().unwrap().arguments()[0].value(),
     &empty,
     &mut build,
+    byte_budget(),
   )
-  .expect_err("70 * 64 KiB absent variable reference names must hit byte budget");
+  .expect_err("repeated absent variable reference names must hit byte budget");
   assert!(
     err_absent.message().contains("byte budget"),
     "unexpected error: {err_absent}"
@@ -1445,11 +1588,15 @@ fn depth_composition_variable_name_bytes_and_null_field_depth_are_exact() {
 
 #[test]
 fn long_schema_names_defer_decoding_charge_defaults_and_truncate_errors() {
-  let big_type = std::format!("T{}", "a".repeat(65_535));
-  let big_opt_field = std::format!("f{}", "b".repeat(65_535));
-  let big_def_field = std::format!("d{}", "c".repeat(65_535));
-  let big_req_field = std::format!("r{}", "e".repeat(65_535));
-  let big_scalar = std::format!("S{}", "s".repeat(65_535));
+  let name_pad = if cfg!(miri) { 511 } else { 65_535 };
+  let empty_count = if cfg!(miri) { 20 } else { 1_000 };
+  let over_count = if cfg!(miri) { 10 } else { 70 };
+
+  let big_type = std::format!("T{}", "a".repeat(name_pad));
+  let big_opt_field = std::format!("f{}", "b".repeat(name_pad));
+  let big_def_field = std::format!("d{}", "c".repeat(name_pad));
+  let big_req_field = std::format!("r{}", "e".repeat(name_pad));
+  let big_scalar = std::format!("S{}", "s".repeat(name_pad));
   let sdl = std::format!(
     "scalar {big_scalar}\n\
      input {big_type} {{ {big_opt_field}: Int }}\n\
@@ -1477,101 +1624,124 @@ fn long_schema_names_defer_decoding_charge_defaults_and_truncate_errors() {
   let mut build = TestBuild::new();
   let empty = Coerced::<TestVal>::new();
 
-  // 1,000 empty objects with an omitted 64 KiB optional field succeed without scanning its name.
-  let empty_1000 = vec!["{}"; 1_000].join(", ");
+  // Many empty objects with an omitted long optional field succeed without scanning its name.
+  let empty_objs = vec!["{}"; empty_count].join(", ");
   let doc_opt_src = std::format!("query ($v: [{big_type}]) {{ f(opt: $v) }}");
   let doc_opt = parse_doc(&doc_opt_src);
   let op_opt = get_operation(&doc_opt, None).unwrap();
   let tape_opt = read_json(
-    &std::format!(r#"{{"v":[{empty_1000}]}}"#),
+    &std::format!(r#"{{"v":[{empty_objs}]}}"#),
     DEFAULT_MAX_DEPTH,
   )
   .unwrap();
-  assert!(coerce_variable_values(&schema, op_opt, &tape_opt.root(), &mut build).is_ok());
+  assert!(
+    coerce_variable_values_with_budget(
+      &schema,
+      op_opt,
+      &tape_opt.root(),
+      &mut build,
+      byte_budget()
+    )
+    .is_ok()
+  );
 
-  let doc_opt_lit_src = std::format!("{{ f(opt: [{empty_1000}]) }}");
+  let doc_opt_lit_src = std::format!("{{ f(opt: [{empty_objs}]) }}");
   let doc_opt_lit = parse_doc(&doc_opt_lit_src);
   let op_opt_lit = get_operation(&doc_opt_lit, None).unwrap();
   let Selection::Field(f_opt) = &op_opt_lit.unwrap_shorthand_ref().selections()[0] else {
     unreachable!();
   };
   assert!(
-    coerce_literal(
+    coerce_literal_with_budget(
       &schema,
       opt_arg.ty(),
       f_opt.arguments().unwrap().arguments()[0].value(),
       &empty,
       &mut build,
+      byte_budget(),
     )
     .is_ok()
   );
 
-  // 70 empty objects with a 64 KiB defaulted field name charge name bytes before coercion.
-  let empty_70 = vec!["{}"; 70].join(", ");
+  // Repeated empty objects with a long defaulted field name charge name bytes before coercion.
+  let empty_over = vec!["{}"; over_count].join(", ");
   let doc_def = parse_doc("query ($v: [DefRow]) { f(def: $v) }");
   let op_def = get_operation(&doc_def, None).unwrap();
-  let tape_def = read_json(&std::format!(r#"{{"v":[{empty_70}]}}"#), DEFAULT_MAX_DEPTH).unwrap();
-  let err_def = coerce_variable_values(&schema, op_def, &tape_def.root(), &mut build)
-    .expect_err("70 * 64 KiB defaulted field names must exceed byte budget");
+  let tape_def = read_json(
+    &std::format!(r#"{{"v":[{empty_over}]}}"#),
+    DEFAULT_MAX_DEPTH,
+  )
+  .unwrap();
+  let err_def = coerce_variable_values_with_budget(
+    &schema,
+    op_def,
+    &tape_def.root(),
+    &mut build,
+    byte_budget(),
+  )
+  .expect_err("repeated long defaulted field names must exceed byte budget");
   assert!(
     err_def.errors()[0].message().contains("byte budget"),
     "unexpected error: {}",
     err_def.errors()[0]
   );
 
-  let doc_def_lit_src = std::format!("{{ f(def: [{empty_70}]) }}");
+  let doc_def_lit_src = std::format!("{{ f(def: [{empty_over}]) }}");
   let doc_def_lit = parse_doc(&doc_def_lit_src);
   let op_def_lit = get_operation(&doc_def_lit, None).unwrap();
   let Selection::Field(f_def_lit) = &op_def_lit.unwrap_shorthand_ref().selections()[0] else {
     unreachable!();
   };
-  let err_def_lit = coerce_literal(
+  let err_def_lit = coerce_literal_with_budget(
     &schema,
     def_arg.ty(),
     f_def_lit.arguments().unwrap().arguments()[0].value(),
     &empty,
     &mut build,
+    byte_budget(),
   )
-  .expect_err("70 * 64 KiB defaulted field names in literal coercion must exceed byte budget");
+  .expect_err("repeated long defaulted field names in literal coercion must exceed byte budget");
   assert!(
     err_def_lit.message().contains("byte budget"),
     "unexpected error: {err_def_lit}"
   );
 
-  // 70 items of a 64 KiB custom scalar name charge the scalar type name bytes.
-  let ones_70 = vec!["1"; 70].join(", ");
+  // Repeated items of a long custom scalar name charge the scalar type name bytes.
+  let ones_over = vec!["1"; over_count].join(", ");
   let doc_sc_src = std::format!("query ($v: [{big_scalar}]) {{ f(sc: $v) }}");
   let doc_sc = parse_doc(&doc_sc_src);
   let op_sc = get_operation(&doc_sc, None).unwrap();
-  let tape_sc = read_json(&std::format!(r#"{{"v":[{ones_70}]}}"#), DEFAULT_MAX_DEPTH).unwrap();
-  let err_sc = coerce_variable_values(&schema, op_sc, &tape_sc.root(), &mut build)
-    .expect_err("70 * 64 KiB custom scalar type names must exceed byte budget");
+  let tape_sc = read_json(&std::format!(r#"{{"v":[{ones_over}]}}"#), DEFAULT_MAX_DEPTH).unwrap();
+  let err_sc =
+    coerce_variable_values_with_budget(&schema, op_sc, &tape_sc.root(), &mut build, byte_budget())
+      .expect_err("repeated long custom scalar type names must exceed byte budget");
   assert!(
     err_sc.errors()[0].message().contains("byte budget"),
     "unexpected error: {}",
     err_sc.errors()[0]
   );
 
-  let doc_sc_lit_src = std::format!("{{ f(sc: [{ones_70}]) }}");
+  let doc_sc_lit_src = std::format!("{{ f(sc: [{ones_over}]) }}");
   let doc_sc_lit = parse_doc(&doc_sc_lit_src);
   let op_sc_lit = get_operation(&doc_sc_lit, None).unwrap();
   let Selection::Field(f_sc_lit) = &op_sc_lit.unwrap_shorthand_ref().selections()[0] else {
     unreachable!();
   };
-  let err_sc_lit = coerce_literal(
+  let err_sc_lit = coerce_literal_with_budget(
     &schema,
     sc_arg.ty(),
     f_sc_lit.arguments().unwrap().arguments()[0].value(),
     &empty,
     &mut build,
+    byte_budget(),
   )
-  .expect_err("70 * 64 KiB custom scalar type names in literal coercion must exceed byte budget");
+  .expect_err("repeated long custom scalar type names in literal coercion must exceed byte budget");
   assert!(
     err_sc_lit.message().contains("byte budget"),
     "unexpected error: {err_sc_lit}"
   );
 
-  // Missing required field error truncates oversized schema field names without scanning 64 KiB.
+  // Missing required field error truncates oversized schema field names.
   let doc_req = parse_doc("query ($v: ReqRow) { f(req: $v) }");
   let op_req = get_operation(&doc_req, None).unwrap();
   let tape_req = read_json(r#"{"v":{}}"#, DEFAULT_MAX_DEPTH).unwrap();
@@ -1677,17 +1847,19 @@ fn escaped_and_block_string_literals_charge_budget_before_decoding() {
     );
   }
 
-  // Real AST escaped string and block string literals crossing the remaining 4 MiB byte budget
-  // are measured via `str_len` and refused before decoding.
-  let chunk = "a".repeat(65_536);
+  // Real AST escaped string and block string literals crossing the remaining byte budget are
+  // measured via `str_len` and refused before decoding.
+  let chunk_len = if cfg!(miri) { 256 } else { 65_536 };
+  let fill_count = if cfg!(miri) { 15 } else { 63 };
+  let tail_len = if cfg!(miri) { 300 } else { 66_000 };
+  let chunk = "a".repeat(chunk_len);
   let fill_json = std::format!(r#"{{"v":"{chunk}"}}"#);
   let fill_tape = read_json(&fill_json, DEFAULT_MAX_DEPTH).unwrap();
-  let refs_63 = vec!["$v"; 63].join(", ");
+  let refs_fill = vec!["$v"; fill_count].join(", ");
 
-  // 63 clones of 64 KiB = 4,128,768 bytes, leaving ~65 KiB; an escaped literal of 66,000 `\n`
-  // or a 66,000-byte block string crosses the remaining budget.
-  let escaped_tail = "\\n".repeat(66_000);
-  let doc_esc_src = std::format!("query ($v: String) {{ f(xs: [{refs_63}, \"{escaped_tail}\"]) }}");
+  let escaped_tail = "\\n".repeat(tail_len);
+  let doc_esc_src =
+    std::format!("query ($v: String) {{ f(xs: [{refs_fill}, \"{escaped_tail}\"]) }}");
   let doc_esc = parse_doc(&doc_esc_src);
   let op_esc = get_operation(&doc_esc, None).unwrap();
   let vars_s = coerce_variable_values(&schema, op_esc, &fill_tape.root(), &mut build).unwrap();
@@ -1713,14 +1885,14 @@ fn escaped_and_block_string_literals_charge_budget_before_decoding() {
   let list_esc = f_esc.arguments().unwrap().arguments()[0].value();
   assert_eq!(
     list_esc.elements().unwrap().last().unwrap().str_len(),
-    Some(66_000)
+    Some(tail_len)
   );
   for (ty, vars) in [
     (xs_arg.ty(), &vars_s),
     (ids_arg.ty(), &vars_id),
     (js_arg.ty(), &vars_j),
   ] {
-    let err = coerce_literal(&schema, ty, list_esc, vars, &mut build)
+    let err = coerce_literal_with_budget(&schema, ty, list_esc, vars, &mut build, byte_budget())
       .expect_err("escaped string literal exceeding remaining byte budget must fail");
     assert!(
       err.message().contains("byte budget"),
@@ -1728,9 +1900,9 @@ fn escaped_and_block_string_literals_charge_budget_before_decoding() {
     );
   }
 
-  let block_tail = "b".repeat(66_000);
+  let block_tail = "b".repeat(tail_len);
   let doc_blk_src =
-    std::format!("query ($v: String) {{ f(xs: [{refs_63}, \"\"\"\n  {block_tail}\n\"\"\"]) }}");
+    std::format!("query ($v: String) {{ f(xs: [{refs_fill}, \"\"\"\n  {block_tail}\n\"\"\"]) }}");
   let doc_blk = parse_doc(&doc_blk_src);
   let op_blk = get_operation(&doc_blk, None).unwrap();
   let Selection::Field(f_blk) = &op_blk.unwrap_named_ref().selection_set().selections()[0] else {
@@ -1739,10 +1911,17 @@ fn escaped_and_block_string_literals_charge_budget_before_decoding() {
   let list_blk = f_blk.arguments().unwrap().arguments()[0].value();
   assert_eq!(
     list_blk.elements().unwrap().last().unwrap().str_len(),
-    Some(66_000)
+    Some(tail_len)
   );
-  let err_blk = coerce_literal(&schema, xs_arg.ty(), list_blk, &vars_s, &mut build)
-    .expect_err("block string literal exceeding remaining byte budget must fail");
+  let err_blk = coerce_literal_with_budget(
+    &schema,
+    xs_arg.ty(),
+    list_blk,
+    &vars_s,
+    &mut build,
+    byte_budget(),
+  )
+  .expect_err("block string literal exceeding remaining byte budget must fail");
   assert!(
     err_blk.message().contains("byte budget"),
     "unexpected error: {err_blk}"
@@ -1767,24 +1946,33 @@ fn escaped_and_block_string_literals_charge_budget_before_decoding() {
 
 #[test]
 fn sparse_wide_optional_input_objects_do_not_exhaust_work_budget() {
+  let fields = if cfg!(miri) { 64usize } else { 1_024usize };
+  let count = if cfg!(miri) { 65usize } else { 1_025usize };
+  let sparse_budget = || {
+    if cfg!(miri) {
+      CoercionBudget::with_work_limit(4_096)
+    } else {
+      CoercionBudget::new()
+    }
+  };
   let mut sdl = String::from("input Wide {\n");
-  for i in 0..1_024 {
+  for i in 0..fields {
     sdl.push_str(&std::format!("  f{i}: Int\n"));
   }
   sdl.push_str("}\ntype Query { ok(xs: [Wide]): Int }\n");
   let schema = build_schema(&sdl);
 
-  // 1,025 empty objects against a 1,024-field all-optional input object would exceed
-  // MAX_COERCION_WORK (1,048,576) if coercion scanned every declared field per object.
-  let count = if cfg!(miri) { 65usize } else { 1_025usize };
+  // `count` empty objects against a `fields`-field all-optional input object would exceed the work
+  // limit if coercion scanned every declared field per object.
   let empties = vec!["{}"; count].join(", ");
   let json = std::format!(r#"{{"xs":[{empties}]}}"#);
   let doc = parse_doc("query ($xs: [Wide]) { ok(xs: $xs) }");
   let op = get_operation(&doc, None).unwrap();
   let tape = read_json(&json, DEFAULT_MAX_DEPTH).unwrap();
   let mut build = TestBuild::new();
-  let vars = coerce_variable_values(&schema, op, &tape.root(), &mut build)
-    .expect("sparse empty objects must succeed under default work limit");
+  let vars =
+    coerce_variable_values_with_budget(&schema, op, &tape.root(), &mut build, sparse_budget())
+      .expect("sparse empty objects must succeed under work limit");
   assert_eq!(
     vars.get("xs"),
     Some(&TestVal::List(vec![TestVal::Obj(vec![]); count]))
@@ -1796,7 +1984,8 @@ fn sparse_wide_optional_input_objects_do_not_exhaust_work_budget() {
   let xs_arg = schema
     .input(ok_def.args(), schema.sym(b"xs").unwrap())
     .unwrap();
-  let lit_doc_src = std::format!("{{ ok(xs: [{empties}, {{ f1023: 2, f0: 1 }}]) }}");
+  let last = fields - 1;
+  let lit_doc_src = std::format!("{{ ok(xs: [{empties}, {{ f{last}: 2, f0: 1 }}]) }}");
   let lit_doc = parse_doc(&lit_doc_src);
   let lit_op = get_operation(&lit_doc, None).unwrap();
   let Selection::Field(ok_f) = &lit_op.unwrap_shorthand_ref().selections()[0] else {
@@ -1804,12 +1993,19 @@ fn sparse_wide_optional_input_objects_do_not_exhaust_work_budget() {
   };
   let lit_val = ok_f.arguments().unwrap().arguments()[0].value();
   let empty = Coerced::<TestVal>::new();
-  let coerced = coerce_literal(&schema, xs_arg.ty(), lit_val, &empty, &mut build)
-    .expect("sparse literal objects must succeed under default work limit");
+  let coerced = coerce_literal_with_budget(
+    &schema,
+    xs_arg.ty(),
+    lit_val,
+    &empty,
+    &mut build,
+    sparse_budget(),
+  )
+  .expect("sparse literal objects must succeed under work limit");
   let mut expected = vec![TestVal::Obj(vec![]); count];
   expected.push(TestVal::Obj(vec![
     ("f0".into(), TestVal::Int(1)),
-    ("f1023".into(), TestVal::Int(2)),
+    (std::format!("f{last}"), TestVal::Int(2)),
   ]));
   assert_eq!(coerced, TestVal::List(expected));
 }
@@ -2317,40 +2513,54 @@ fn variable_substitution_rejects_incompatible_input_types_and_preserves_valid_de
 
 #[test]
 fn repeated_long_variable_type_and_var_names_hit_byte_budget() {
-  let big_type = std::format!("T{}", "a".repeat(65_535));
+  let name_pad = if cfg!(miri) { 255 } else { 65_535 };
+  let count = if cfg!(miri) { 20 } else { 70 };
+  let big_type = std::format!("T{}", "a".repeat(name_pad));
   let sdl = std::format!("scalar {big_type}\ntype Query {{ ok: Int }}\n");
   let schema = build_schema(&sdl);
   let mut build = TestBuild::new();
   let empty_json = read_json("{}", DEFAULT_MAX_DEPTH).unwrap();
 
-  // 70 variable definitions referencing a 64 KiB type name total > 4 MiB and must exhaust the
-  // coercion byte budget rather than hashing unbounded type-name bytes.
-  let defs_big_type = (0..70)
+  // Repeated variable definitions referencing a long type name must exhaust the coercion byte
+  // budget rather than hashing unbounded type-name bytes.
+  let defs_big_type = (0..count)
     .map(|i| std::format!("$v{i}: {big_type}"))
     .collect::<Vec<_>>()
     .join(", ");
   let doc_type_src = std::format!("query ({defs_big_type}) {{ ok }}");
   let doc_type = parse_doc(&doc_type_src);
   let op_type = get_operation(&doc_type, None).unwrap();
-  let err_type = coerce_variable_values(&schema, op_type, &empty_json.root(), &mut build)
-    .expect_err("70 * 64 KiB variable type names must hit byte budget");
+  let err_type = coerce_variable_values_with_budget(
+    &schema,
+    op_type,
+    &empty_json.root(),
+    &mut build,
+    byte_budget(),
+  )
+  .expect_err("repeated long variable type names must hit byte budget");
   assert!(
     err_type.errors()[0].message().contains("byte budget"),
     "unexpected error: {}",
     err_type.errors()[0]
   );
 
-  // 70 variable definitions with 64 KiB variable names also hit the byte budget before scanning.
-  let big_var = "v".repeat(65_535);
-  let defs_big_var = (0..70)
+  // Repeated variable definitions with long variable names also hit the byte budget before scanning.
+  let big_var = "v".repeat(name_pad);
+  let defs_big_var = (0..count)
     .map(|i| std::format!("${big_var}{i}: Int"))
     .collect::<Vec<_>>()
     .join(", ");
   let doc_var_src = std::format!("query ({defs_big_var}) {{ ok }}");
   let doc_var = parse_doc(&doc_var_src);
   let op_var = get_operation(&doc_var, None).unwrap();
-  let err_var = coerce_variable_values(&schema, op_var, &empty_json.root(), &mut build)
-    .expect_err("70 * 64 KiB variable names must hit byte budget");
+  let err_var = coerce_variable_values_with_budget(
+    &schema,
+    op_var,
+    &empty_json.root(),
+    &mut build,
+    byte_budget(),
+  )
+  .expect_err("repeated long variable names must hit byte budget");
   assert!(
     err_var.errors()[0].message().contains("byte budget"),
     "unexpected error: {}",
@@ -2360,6 +2570,8 @@ fn repeated_long_variable_type_and_var_names_hit_byte_budget() {
 
 #[test]
 fn blank_block_string_literals_meter_raw_source_bytes_before_scanning() {
+  let space_len = if cfg!(miri) { 256 } else { 65_536 };
+  let count = if cfg!(miri) { 20 } else { 70 };
   let schema = build_schema(
     "scalar JSON\n\
      type Query { f(xs: [String], ids: [ID], js: [JSON]): String }",
@@ -2376,13 +2588,13 @@ fn blank_block_string_literals_meter_raw_source_bytes_before_scanning() {
     .input(f_def.args(), schema.sym(b"js").unwrap())
     .unwrap();
 
-  // A 64 KiB all-space block string cooks to "" (0 bytes), but its raw spelling is 65,542 bytes;
-  // repeating it 70 times (> 4 MiB) must hit the coercion byte budget across String, ID, and custom
+  // An all-space block string cooks to "" (0 bytes), but its raw spelling includes every space and
+  // delimiter; repeating it past the coercion byte budget must fail across String, ID, and custom
   // scalar targets.
-  let spaces = " ".repeat(65_536);
+  let spaces = " ".repeat(space_len);
   let one_blank = std::format!("\"\"\"{spaces}\"\"\"");
-  let list_70 = vec![one_blank.as_str(); 70].join(", ");
-  let doc_src = std::format!("{{ f(xs: [{list_70}]) }}");
+  let list = vec![one_blank.as_str(); count].join(", ");
+  let doc_src = std::format!("{{ f(xs: [{list}]) }}");
   let doc = parse_doc(&doc_src);
   let op = get_operation(&doc, None).unwrap();
   let Selection::Field(f) = &op.unwrap_shorthand_ref().selections()[0] else {
@@ -2390,7 +2602,7 @@ fn blank_block_string_literals_meter_raw_source_bytes_before_scanning() {
   };
   let lit = f.arguments().unwrap().arguments()[0].value();
   let first = lit.elements().unwrap().next().unwrap();
-  assert_eq!(first.raw_source_len(), Some(65_542));
+  assert_eq!(first.raw_source_len(), Some(space_len + 6));
   assert_eq!(first.str_len(), Some(0));
 
   let empty = Coerced::<TestVal>::new();
@@ -2400,8 +2612,8 @@ fn blank_block_string_literals_meter_raw_source_bytes_before_scanning() {
     ("ID", ids_arg.ty()),
     ("JSON", js_arg.ty()),
   ] {
-    let err = coerce_literal(&schema, ty, lit, &empty, &mut build)
-      .expect_err("70 * 64 KiB blank block strings must hit byte budget");
+    let err = coerce_literal_with_budget(&schema, ty, lit, &empty, &mut build, byte_budget())
+      .expect_err("repeated blank block strings must hit byte budget");
     assert!(
       err.message().contains("byte budget"),
       "{label}: unexpected error: {err}"
@@ -2437,9 +2649,9 @@ fn ast_object_keys_meter_raw_bytes_and_reject_invalid_utf8_before_decoding() {
   let mut build = TestBuild::new();
   let span = SimpleSpan::default();
 
-  // 1. Oversized (> 4 MiB) raw key on both InputValue and ConstInputValue hits byte budget before
-  // UTF-8 decoding in both input-object and custom-scalar coercion.
-  let huge_key = vec![b'a'; 4 * 1024 * 1024 + 16];
+  // 1. Oversized raw key on both InputValue and ConstInputValue hits byte budget before UTF-8
+  // decoding in both input-object and custom-scalar coercion.
+  let huge_key = vec![b'a'; TEST_BYTE_BUDGET + 16];
   let huge_iv = InputValue::Object(Object::new(
     span,
     Nested::new(vec![ObjectField::new(
@@ -2457,14 +2669,16 @@ fn ast_object_keys_meter_raw_bytes_and_reject_invalid_utf8_before_decoding() {
     )]),
   ));
   for (label, ty) in [("Box", b_arg.ty()), ("JSON", j_arg.ty())] {
-    let err_iv = coerce_literal(&schema, ty, &huge_iv, &empty, &mut build)
-      .expect_err("oversized AST object key must hit byte budget");
+    let err_iv =
+      coerce_literal_with_budget(&schema, ty, &huge_iv, &empty, &mut build, byte_budget())
+        .expect_err("oversized AST object key must hit byte budget");
     assert!(
       err_iv.message().contains("byte budget"),
       "{label} InputValue: unexpected error: {err_iv}"
     );
-    let err_civ = coerce_literal(&schema, ty, &huge_civ, &empty, &mut build)
-      .expect_err("oversized ConstInputValue object key must hit byte budget");
+    let err_civ =
+      coerce_literal_with_budget(&schema, ty, &huge_civ, &empty, &mut build, byte_budget())
+        .expect_err("oversized ConstInputValue object key must hit byte budget");
     assert!(
       err_civ.message().contains("byte budget"),
       "{label} ConstInputValue: unexpected error: {err_civ}"
@@ -2473,7 +2687,8 @@ fn ast_object_keys_meter_raw_bytes_and_reject_invalid_utf8_before_decoding() {
 
   // 2. Byte-backed AST key containing invalid UTF-8 is charged and explicitly rejected on both
   // InputObject and custom-scalar object traversals, for both InputValue and ConstInputValue.
-  let mut bad_utf8_key = vec![b'a'; 1_024];
+  let bad_len = if cfg!(miri) { 128 } else { 1_024 };
+  let mut bad_utf8_key = vec![b'a'; bad_len];
   bad_utf8_key.push(0xFF);
   let bad_iv = InputValue::Object(Object::new(
     span,
@@ -2525,58 +2740,61 @@ fn blank_block_string_variable_default_clones_charge_zero_retained_bytes() {
     .input(f_def.args(), schema.sym(b"bs").unwrap())
     .unwrap();
 
-  let spaces = " ".repeat(65_536);
-  let refs_100 = vec!["$v"; 100].join(", ");
+  let len = if cfg!(miri) { 256 } else { 65_536 };
+  let clones = if cfg!(miri) { 20 } else { 100 };
+  let spaces = " ".repeat(len);
+  let refs = vec!["$v"; clones].join(", ");
   let empty_json = read_json("{}", DEFAULT_MAX_DEPTH).unwrap();
   let mut build = TestBuild::new();
 
-  // 100 substitutions of a String variable whose default is a 64 KiB all-space block string
-  // succeed because the retained cooked value is "" (0 payload bytes), matching JSON "".
-  let doc_s_src =
-    std::format!("query ($v: String = \"\"\"{spaces}\"\"\") {{ f(xs: [{refs_100}]) }}");
+  // Repeated substitutions of a String variable whose default is an all-space block string succeed
+  // because the retained cooked value is "" (0 payload bytes), matching JSON "".
+  let doc_s_src = std::format!("query ($v: String = \"\"\"{spaces}\"\"\") {{ f(xs: [{refs}]) }}");
   let doc_s = parse_doc(&doc_s_src);
   let op_s = get_operation(&doc_s, None).unwrap();
   let vars_s = coerce_variable_values(&schema, op_s, &empty_json.root(), &mut build).unwrap();
   let Selection::Field(fs) = &op_s.unwrap_named_ref().selection_set().selections()[0] else {
     unreachable!();
   };
-  let coerced_s = coerce_literal(
+  let coerced_s = coerce_literal_with_budget(
     &schema,
     xs_arg.ty(),
     fs.arguments().unwrap().arguments()[0].value(),
     &vars_s,
     &mut build,
+    byte_budget(),
   )
-  .expect("100 clones of blank block-string String default must succeed");
+  .expect("clones of blank block-string String default must succeed");
   assert_eq!(
     coerced_s,
-    TestVal::List(vec![TestVal::Str(String::new()); 100])
+    TestVal::List(vec![TestVal::Str(String::new()); clones])
   );
 
   // Same for ID defaults.
-  let doc_id_src = std::format!("query ($v: ID = \"\"\"{spaces}\"\"\") {{ f(ids: [{refs_100}]) }}");
+  let doc_id_src = std::format!("query ($v: ID = \"\"\"{spaces}\"\"\") {{ f(ids: [{refs}]) }}");
   let doc_id = parse_doc(&doc_id_src);
   let op_id = get_operation(&doc_id, None).unwrap();
   let vars_id = coerce_variable_values(&schema, op_id, &empty_json.root(), &mut build).unwrap();
   let Selection::Field(fid) = &op_id.unwrap_named_ref().selection_set().selections()[0] else {
     unreachable!();
   };
-  let coerced_id = coerce_literal(
+  let coerced_id = coerce_literal_with_budget(
     &schema,
     ids_arg.ty(),
     fid.arguments().unwrap().arguments()[0].value(),
     &vars_id,
     &mut build,
+    byte_budget(),
   )
-  .expect("100 clones of blank block-string ID default must succeed");
+  .expect("clones of blank block-string ID default must succeed");
   assert_eq!(
     coerced_id,
-    TestVal::List(vec![TestVal::Str(String::new()); 100])
+    TestVal::List(vec![TestVal::Str(String::new()); clones])
   );
 
   // Same when nested inside an input object variable default.
   let doc_box_src = std::format!(
-    "query ($v: Box = {{ s: \"\"\"{spaces}\"\"\", id: \"\"\"{spaces}\"\"\" }}) {{ f(bs: [{refs_100}]) }}"
+    "query ($v: Box = {{ s: \"\"\"{spaces}\"\"\", id: \"\"\"{spaces}\"\"\" }}) {{ f(bs: [{refs}]) }}"
   );
   let doc_box = parse_doc(&doc_box_src);
   let op_box = get_operation(&doc_box, None).unwrap();
@@ -2584,14 +2802,15 @@ fn blank_block_string_variable_default_clones_charge_zero_retained_bytes() {
   let Selection::Field(fbox) = &op_box.unwrap_named_ref().selection_set().selections()[0] else {
     unreachable!();
   };
-  let coerced_box = coerce_literal(
+  let coerced_box = coerce_literal_with_budget(
     &schema,
     bs_arg.ty(),
     fbox.arguments().unwrap().arguments()[0].value(),
     &vars_box,
     &mut build,
+    byte_budget(),
   )
-  .expect("100 clones of input-object default with blank block strings must succeed");
+  .expect("clones of input-object default with blank block strings must succeed");
   assert_eq!(
     coerced_box,
     TestVal::List(vec![
@@ -2599,29 +2818,30 @@ fn blank_block_string_variable_default_clones_charge_zero_retained_bytes() {
         ("s".into(), TestVal::Str(String::new())),
         ("id".into(), TestVal::Str(String::new())),
       ]);
-      100
+      clones
     ])
   );
 
-  // Contrast: a 64 KiB non-blank block string default retains 65,536 bytes and still hits the
-  // 4 MiB byte budget when cloned 100 times.
-  let big = "a".repeat(65_536);
+  // Contrast: a non-blank block string default retains its cooked bytes and still hits the byte
+  // budget when cloned repeatedly.
+  let big = "a".repeat(len);
   let doc_big_src =
-    std::format!("query ($v: String = \"\"\"\n  {big}\n\"\"\") {{ f(xs: [{refs_100}]) }}");
+    std::format!("query ($v: String = \"\"\"\n  {big}\n\"\"\") {{ f(xs: [{refs}]) }}");
   let doc_big = parse_doc(&doc_big_src);
   let op_big = get_operation(&doc_big, None).unwrap();
   let vars_big = coerce_variable_values(&schema, op_big, &empty_json.root(), &mut build).unwrap();
   let Selection::Field(fbig) = &op_big.unwrap_named_ref().selection_set().selections()[0] else {
     unreachable!();
   };
-  let err_big = coerce_literal(
+  let err_big = coerce_literal_with_budget(
     &schema,
     xs_arg.ty(),
     fbig.arguments().unwrap().arguments()[0].value(),
     &vars_big,
     &mut build,
+    byte_budget(),
   )
-  .expect_err("100 clones of 64 KiB non-blank block-string default must hit byte budget");
+  .expect_err("repeated clones of non-blank block-string default must hit byte budget");
   assert!(
     err_big.message().contains("byte budget"),
     "unexpected error: {err_big}"
@@ -2742,10 +2962,11 @@ fn custom_scalar_literal_variables_are_budgeted() {
     }
   }
 
-  // A 1 MiB `$b: JSON` variable referenced 3 times passes at both `[JSON]` and `JSON`,
-  // and 4 or more references are refused by the 4 MiB byte budget before invoking the builder.
+  // A quarter-budget `$b: JSON` variable referenced 3 times passes at both `[JSON]` and `JSON`,
+  // and 4 or more references are refused by the byte budget before invoking the builder.
+  let quarter_len = TEST_BYTE_BUDGET / 4;
   let mut vars_json = String::from(r#"{"b":""#);
-  vars_json.extend(core::iter::repeat_n('x', 1024 * 1024));
+  vars_json.extend(core::iter::repeat_n('x', quarter_len));
   vars_json.push_str(r#""}"#);
   let tape = read_json(&vars_json, DEFAULT_MAX_DEPTH).unwrap();
 
@@ -2772,7 +2993,8 @@ fn custom_scalar_literal_variables_are_budgeted() {
         custom_literal_calls: 0,
         resolved_refs: 0,
       };
-      let result = coerce_literal(&schema, arg_ty, lit, &vars, &mut build);
+      let result =
+        coerce_literal_with_budget(&schema, arg_ty, lit, &vars, &mut build, byte_budget());
       if refs == 3 {
         assert!(
           result.is_ok(),
@@ -2783,7 +3005,8 @@ fn custom_scalar_literal_variables_are_budgeted() {
           assert_eq!(build.resolved_refs, 3);
         }
       } else {
-        let err = result.expect_err("4+ references to a 1 MiB variable must exceed byte budget");
+        let err =
+          result.expect_err("4+ references to a quarter-budget variable must exceed byte budget");
         assert!(
           err.message().contains("byte budget"),
           "{field} refs={refs} unexpected error: {err}"
@@ -2802,7 +3025,7 @@ fn custom_scalar_literal_variables_are_budgeted() {
   let obj_doc = parse_doc(obj_src);
   let obj_op = get_operation(&obj_doc, None).unwrap();
   let mut s_json = String::from(r#"{"s":""#);
-  s_json.extend(core::iter::repeat_n('y', 1024 * 1024));
+  s_json.extend(core::iter::repeat_n('y', quarter_len));
   s_json.push_str(r#""}"#);
   let s_tape = read_json(&s_json, DEFAULT_MAX_DEPTH).unwrap();
   let mut plain = TestBuild::new();
@@ -2815,12 +3038,13 @@ fn custom_scalar_literal_variables_are_budgeted() {
     custom_literal_calls: 0,
     resolved_refs: 0,
   };
-  let obj_err = coerce_literal(
+  let obj_err = coerce_literal_with_budget(
     &schema,
     one_arg.ty(),
     obj_f.arguments().unwrap().arguments()[0].value(),
     &s_vars,
     &mut obj_build,
+    byte_budget(),
   )
   .expect_err(
     "4 nested String variable references inside a JSON object literal must exceed byte budget",
@@ -2829,12 +3053,14 @@ fn custom_scalar_literal_variables_are_budgeted() {
   assert_eq!(obj_build.custom_literal_calls, 0);
 
   // Work budget: a high-work variable referenced inside a custom scalar literal charges its work.
-  let nulls_4096 = vec!["null"; 4096].join(", ");
-  let refs_260 = vec!["$h"; 260].join(", ");
-  let work_src = std::format!("query ($h: JSON) {{ one(j: [{refs_260}]) }}");
+  let null_count = if cfg!(miri) { 64 } else { 4_096 };
+  let work_refs = if cfg!(miri) { 40 } else { 260 };
+  let nulls = vec!["null"; null_count].join(", ");
+  let refs_work = vec!["$h"; work_refs].join(", ");
+  let work_src = std::format!("query ($h: JSON) {{ one(j: [{refs_work}]) }}");
   let work_doc = parse_doc(&work_src);
   let work_op = get_operation(&work_doc, None).unwrap();
-  let work_json = std::format!(r#"{{"h":[{nulls_4096}]}}"#);
+  let work_json = std::format!(r#"{{"h":[{nulls}]}}"#);
   let work_tape = read_json(&work_json, DEFAULT_MAX_DEPTH).unwrap();
   let work_vars = coerce_variable_values(&schema, work_op, &work_tape.root(), &mut plain).unwrap();
   let Selection::Field(work_f) = &work_op.unwrap_named_ref().selection_set().selections()[0] else {
@@ -2845,15 +3071,16 @@ fn custom_scalar_literal_variables_are_budgeted() {
     custom_literal_calls: 0,
     resolved_refs: 0,
   };
-  let work_err = coerce_literal(
+  let work_err = coerce_literal_with_budget(
     &schema,
     one_arg.ty(),
     work_f.arguments().unwrap().arguments()[0].value(),
     &work_vars,
     &mut work_build,
+    work_budget(),
   )
   .expect_err(
-    "260 references to a 4,096-element JSON variable inside JSON literal must hit work budget",
+    "repeated references to a large JSON variable inside JSON literal must hit work budget",
   );
   assert!(work_err.message().contains("work budget"), "{work_err}");
   assert_eq!(work_build.custom_literal_calls, 0);
@@ -3179,11 +3406,13 @@ fn id_coerces_any_integer_and_refuses_floats() {
     TestVal::Obj(vec![("id".into(), TestVal::Str("3000000000".into()))])
   );
 
-  // Retained byte accounting for large integer IDs: cloning a 64 KiB integer ID 100 times hits
-  // the 4 MiB byte budget from both JSON input and variable default paths.
-  let big_digits = "9".repeat(65_536);
-  let refs_100 = vec!["$id"; 100].join(", ");
-  let clone_src = std::format!("query ($id: ID) {{ f(ids: [{refs_100}]) }}");
+  // Retained byte accounting for large integer IDs: cloning a large integer ID repeatedly hits the
+  // byte budget from both JSON input and variable default paths.
+  let digit_len = if cfg!(miri) { 256 } else { 65_536 };
+  let clones = if cfg!(miri) { 20 } else { 100 };
+  let big_digits = "9".repeat(digit_len);
+  let refs = vec!["$id"; clones].join(", ");
+  let clone_src = std::format!("query ($id: ID) {{ f(ids: [{refs}]) }}");
   let clone_doc = parse_doc(&clone_src);
   let clone_op = get_operation(&clone_doc, None).unwrap();
   let clone_json = std::format!(r#"{{"id":{big_digits}}}"#);
@@ -3194,17 +3423,18 @@ fn id_coerces_any_integer_and_refuses_floats() {
   else {
     unreachable!();
   };
-  let clone_err = coerce_literal(
+  let clone_err = coerce_literal_with_budget(
     &schema,
     ids_arg.ty(),
     clone_f.arguments().unwrap().arguments()[0].value(),
     &clone_vars,
     &mut build,
+    byte_budget(),
   )
-  .expect_err("cloning a 64 KiB integer ID 100 times must exceed byte budget");
+  .expect_err("cloning a large integer ID past the byte budget must fail");
   assert!(clone_err.message().contains("byte budget"), "{clone_err}");
 
-  let def_clone_src = std::format!("query ($id: ID = {big_digits}) {{ f(ids: [{refs_100}]) }}");
+  let def_clone_src = std::format!("query ($id: ID = {big_digits}) {{ f(ids: [{refs}]) }}");
   let def_clone_doc = parse_doc(&def_clone_src);
   let def_clone_op = get_operation(&def_clone_doc, None).unwrap();
   let def_clone_vars =
@@ -3214,14 +3444,15 @@ fn id_coerces_any_integer_and_refuses_floats() {
   else {
     unreachable!();
   };
-  let def_clone_err = coerce_literal(
+  let def_clone_err = coerce_literal_with_budget(
     &schema,
     ids_arg.ty(),
     def_clone_f.arguments().unwrap().arguments()[0].value(),
     &def_clone_vars,
     &mut build,
+    byte_budget(),
   )
-  .expect_err("cloning a 64 KiB integer ID default 100 times must exceed byte budget");
+  .expect_err("cloning a large integer ID default past the byte budget must fail");
   assert!(
     def_clone_err.message().contains("byte budget"),
     "{def_clone_err}"
@@ -3301,18 +3532,26 @@ fn depth_exhaustion_stops_subsequent_variable_coercion_and_callbacks() {
     s
   };
 
-  let ok_json = build_nested(31);
+  let ok_wrappers = if cfg!(miri) { 1usize } else { 31usize };
+  let over_wrappers = ok_wrappers + 1;
+  let ok_json = build_nested(ok_wrappers);
   let ok_tape = read_json(&ok_json, DEFAULT_MAX_DEPTH).unwrap();
   let mut ok_build = TestBuild::new();
-  coerce_variable_values(&schema, op, &ok_tape.root(), &mut ok_build)
-    .expect("depth 125 must succeed");
+  coerce_variable_values_with_budget(&schema, op, &ok_tape.root(), &mut ok_build, depth_budget())
+    .expect("nesting within depth limit must succeed");
   assert_eq!(ok_build.custom_literal_calls.len(), 1);
 
-  let over_json = build_nested(32);
+  let over_json = build_nested(over_wrappers);
   let over_tape = read_json(&over_json, DEFAULT_MAX_DEPTH).unwrap();
   let mut over_build = TestBuild::new();
-  let err = coerce_variable_values(&schema, op, &over_tape.root(), &mut over_build)
-    .expect_err("depth 129 must be refused");
+  let err = coerce_variable_values_with_budget(
+    &schema,
+    op,
+    &over_tape.root(),
+    &mut over_build,
+    depth_budget(),
+  )
+  .expect_err("nesting past depth limit must be refused");
   assert_eq!(err.errors().len(), 1);
   assert!(
     err.errors()[0].message().contains("depth"),
@@ -3325,18 +3564,25 @@ fn depth_exhaustion_stops_subsequent_variable_coercion_and_callbacks() {
   );
 
   // Depth exhaustion inside a variable default literal must also stop before later variables.
+  let def_depth = TEST_DEPTH_LIMIT;
   let mut def_sdl = String::from("scalar JSON\ntype Query { a: String }\n");
-  for i in 0..128usize {
+  for i in 0..def_depth {
     def_sdl.push_str(&std::format!("input D{i} {{ next: D{} = {{}} }}\n", i + 1));
   }
-  def_sdl.push_str("input D128 { leaf: Int = 1 }\n");
+  def_sdl.push_str(&std::format!("input D{def_depth} {{ leaf: Int = 1 }}\n"));
   let def_schema = build_schema(&def_sdl);
   let def_doc = parse_doc("query ($a: D0 = {}, $b: JSON = 1) { a }");
   let def_op = get_operation(&def_doc, None).unwrap();
   let empty_tape = read_json("{}", DEFAULT_MAX_DEPTH).unwrap();
   let mut def_build = TestBuild::new();
-  let def_err = coerce_variable_values(&def_schema, def_op, &empty_tape.root(), &mut def_build)
-    .expect_err("default chain depth 129 must be refused");
+  let def_err = coerce_variable_values_with_budget(
+    &def_schema,
+    def_op,
+    &empty_tape.root(),
+    &mut def_build,
+    depth_budget(),
+  )
+  .expect_err("default chain past depth limit must be refused");
   assert_eq!(def_err.errors().len(), 1);
   assert!(
     def_err.errors()[0].message().contains("depth"),

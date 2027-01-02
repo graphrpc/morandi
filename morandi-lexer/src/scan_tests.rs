@@ -17,7 +17,9 @@ use tokora::{Aside, Scan};
 /// minute.
 const SYMBOLS: usize = if cfg!(miri) { 1 } else { 3 };
 /// How many texts are put together by chance.
-const MIXED: usize = if cfg!(miri) { 4 } else { 600 };
+const MIXED: usize = if cfg!(miri) { 2 } else { 600 };
+/// Upper bound on pieces joined into one random text.
+const MIXED_PIECES: usize = if cfg!(miri) { 4 } else { 24 };
 
 /// What means something to one of the lexers, alone or beside another one.
 const ALPHABET: &[&str] = &[
@@ -327,21 +329,30 @@ where
 
 /// Every text of up to [`SYMBOLS`] symbols, each piece alone, and pieces put together by chance.
 fn texts() -> impl Iterator<Item = String> {
-  let short = (0..=SYMBOLS).flat_map(|length| {
-    (0..ALPHABET.len().pow(length as u32)).map(move |mut number| {
-      let mut text = String::new();
-      for _ in 0..length {
-        text.push_str(ALPHABET[number % ALPHABET.len()]);
-        number /= ALPHABET.len();
-      }
-      text
-    })
+  let alpha_stride = if cfg!(miri) { 2 } else { 1 };
+  let short = (0..=SYMBOLS).flat_map(move |length| {
+    (0..ALPHABET.len().pow(length as u32))
+      .step_by(if length == 0 { 1 } else { alpha_stride })
+      .map(move |mut number| {
+        let mut text = String::new();
+        for _ in 0..length {
+          text.push_str(ALPHABET[number % ALPHABET.len()]);
+          number /= ALPHABET.len();
+        }
+        text
+      })
   });
-  let pieces = PIECES.iter().map(|piece| String::from(*piece));
+  let piece_stride = if cfg!(miri) { 4 } else { 1 };
+  let piece_tail = PIECES.len().saturating_sub(2);
+  let pieces = PIECES
+    .iter()
+    .enumerate()
+    .filter(move |&(idx, _)| idx % piece_stride == 0 || idx >= piece_tail)
+    .map(|(_, piece)| String::from(*piece));
   let mut chance = Chance(0x9E37_79B9_7F4A_7C15);
   let mixed = (0..MIXED).map(move |_| {
     let mut text = String::new();
-    for _ in 0..=chance.below(24) {
+    for _ in 0..=chance.below(MIXED_PIECES) {
       text.push_str(PIECES[chance.below(PIECES.len())]);
       if chance.below(3) != 0 {
         text.push([' ', '\n', ','][chance.below(3)]);
@@ -377,11 +388,29 @@ fn broken(text: &str, chance: &mut Chance) -> Vec<u8> {
 }
 
 fn cuts(text: &str) -> impl Iterator<Item = &str> {
-  text.char_indices().map(|(at, _)| &text[..at])
+  let step = if cfg!(miri) {
+    (text.len() / 8).max(1)
+  } else {
+    1
+  };
+  let tail = text.len().saturating_sub(4);
+  text
+    .char_indices()
+    .enumerate()
+    .filter(move |(i, (at, _))| i % step == 0 || *at >= tail)
+    .map(|(_, (at, _))| &text[..at])
 }
 
 fn byte_cuts(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
-  (0..bytes.len()).map(|at| &bytes[..at])
+  let step = if cfg!(miri) {
+    (bytes.len() / 8).max(1)
+  } else {
+    1
+  };
+  let tail = bytes.len().saturating_sub(2);
+  (0..bytes.len())
+    .filter(move |&at| at % step == 0 || at >= tail)
+    .map(|at| &bytes[..at])
 }
 
 /// Holds one lexer to its word in each of `$states`: over a text, over its bytes, and over bytes that
@@ -423,7 +452,12 @@ macro_rules! agree {
 /// Holds one syntactic lexer to the same items over every backing of a text and of its bytes.
 macro_rules! hold_backings {
   ($lexer:ident, $state:expr) => {{
-    for text in PIECES {
+    let stride = if cfg!(miri) { 4 } else { 1 };
+    let tail = PIECES.len().saturating_sub(2);
+    for (idx, text) in PIECES.iter().enumerate() {
+      if idx % stride != 0 && idx < tail {
+        continue;
+      }
       let (state, bytes) = ($state, text.as_bytes());
       let of_text = outline(lexed::<$lexer<'_, str>, _, str>(text, state));
       let of_bytes = outline(lexed::<$lexer<'_, [u8]>, _, [u8]>(bytes, state));
@@ -559,8 +593,9 @@ mod graphqlx {
 
   #[test]
   fn syntactic_long_number_chain() {
+    let count = if cfg!(miri) { 6 } else { 40 };
     let mut chain = String::new();
-    for i in 0..40 {
+    for i in 0..count {
       if i > 0 {
         chain.push('+');
       }

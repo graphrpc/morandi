@@ -40,13 +40,13 @@ use tokora::{
 };
 
 use super::{
-  GraphqlxContext, GraphqlxInput, at_the_end, commit_keyword,
+  GraphqlxContext, GraphqlxInput, at_the_end, commit_keyword, enclosed,
   generic::{Place, type_path_after},
   graphqlx_api, leading_path_separator, mark, name, name_at_head, path, peek_keyword, refuse_leaf,
   relative_path, unexpected,
 };
 use crate::{
-  combinator::{Enclosed, enclosed, list, make_room, nest, not_closed},
+  combinator::{Enclosed, list, make_room, nest, not_closed},
   graphqlx::{
     ast::{
       BinaryOperator, BooleanValue, BytesValue, CharValue, ConstBlock, ConstInputValue, ConstList,

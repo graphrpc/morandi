@@ -770,6 +770,66 @@ fn serde() {
 }
 
 #[test]
+fn lowered() {
+  let options = CodegenOptions::new()
+    .with_serde(Some(SerdeOptions::new().with_lowered_form(true)))
+    .with_arguments(Some(ArgumentOptions::new()));
+  case("lowered", options, |file| {
+    let items = app_module(file);
+    let has_wire = |attrs: &[syn::Attribute]| {
+      attrs.iter().any(|attr| {
+        attr
+          .to_token_stream()
+          .to_string()
+          .contains("morandi_client")
+      })
+    };
+    let record = items
+      .iter()
+      .find_map(|item| match item {
+        syn::Item::Struct(item) if item.ident == "Record" => Some(item),
+        _ => None,
+      })
+      .expect("`Record`");
+    let form_fields: Vec<String> = record
+      .fields
+      .iter()
+      .filter(|field| has_wire(&field.attrs))
+      .map(|field| field.ident.as_ref().unwrap().to_string())
+      .collect();
+    assert_eq!(
+      form_fields,
+      [
+        "a", "b", "c", "d", "g", "counts", "by_id", "nested", "wide_set"
+      ]
+    );
+    let args = items
+      .iter()
+      .find_map(|item| match item {
+        syn::Item::Struct(item) if item.ident == "QueryFindArgs" => Some(item),
+        _ => None,
+      })
+      .expect("`QueryFindArgs`");
+    assert!(args.fields.iter().all(|field| has_wire(&field.attrs)));
+    for name in ["Pick", "Filter"] {
+      let item = items
+        .iter()
+        .find_map(|item| match item {
+          syn::Item::Enum(item) if item.ident == name => Some(item),
+          _ => None,
+        })
+        .unwrap_or_else(|| panic!("`{name}`"));
+      let wired: Vec<bool> = item
+        .variants
+        .iter()
+        .map(|variant| has_wire(&variant.attrs))
+        .collect();
+      assert_eq!(wired, [true, false], "{name}");
+    }
+  });
+}
+
+#[test]
 fn constants() {
   let options = CodegenOptions::new().with_waived([schema::MISSING_QUERY_ROOT_OPERATION_TYPE]);
   case("constants", options, |file| {

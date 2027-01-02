@@ -1,0 +1,12 @@
+type HashIndex<K> where K: MapKey {
+  m: HashMap<K, Int!>!
+}
+
+type TreeIndex<K> where K: MapKey {
+  m: BTreeMap<K, Int!>!
+}
+
+type Query {
+  hash: HashIndex<Int>!
+  tree: TreeIndex<Int>!
+}

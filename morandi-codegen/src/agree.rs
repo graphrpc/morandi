@@ -9,10 +9,11 @@ use syn::Type;
 use tokora::diagnostic::Location;
 
 use crate::{
-  CodegenOptions, DiagnosticKind, MemberState, Place, Plan,
+  CodegenOptions, DiagnosticKind, MemberState, Place, Plan, SerdeOptions,
   facts::canonical,
   held::Spelling,
   interfaces::listed,
+  kinds::{derives_serde, serde},
   options::{DeriveKind, reparse},
   outline::{Outline, package_of},
   types::routed_by,
@@ -70,6 +71,7 @@ impl Finder<'_> {
       }
     }
     self.check_derives(cx, found, def);
+    self.check_serde_form(cx, found, def);
     if interface && !def.is_marker() && self.outline.place(def.id()) == Place::OtherTree {
       self.check_kin(cx, record, found, def);
     }
@@ -193,6 +195,44 @@ impl Finder<'_> {
         ));
       }
     }
+  }
+
+  /// Reports when `found` was written in the other JSON form than this run uses, so its serde
+  /// impls would read and write a different wire format than the rest of this tree.
+  fn check_serde_form(&self, cx: &mut Cx<'_>, found: &WrittenDef, def: Def<'_>) {
+    let Some(there) = found.lowered_form() else {
+      return;
+    };
+    let serde = serde::switched(self.options);
+    let here_asks = serde.is_some()
+      || derives_serde(&self.options.derives_of(DeriveKind::Struct))
+      || derives_serde(&self.options.derives_of(DeriveKind::ValueEnum))
+      || (def.kind() == DefKind::Enum
+        && derives_serde(&self.options.derives_of(DeriveKind::UnitEnum)));
+    if !here_asks {
+      return;
+    }
+    let here = serde.is_some_and(SerdeOptions::lowered_form);
+    if there == here {
+      return;
+    }
+    let (name, path) = (def.name(), found.spelled());
+    let (theirs, ours, turn) = if here {
+      ("ordinary", "lowered", "true")
+    } else {
+      ("lowered", "ordinary", "false")
+    };
+    cx.report(refusal(
+      def.location(),
+      format!(
+        "`{name}` is found at `{path}`, which was written in the {theirs} JSON form, and this \
+         run writes the {ours} JSON form"
+      ),
+      format!(
+        "set `SerdeOptions::with_lowered_form({turn})` in the run that writes `{name}`, or let \
+         this run write its own `{name}`"
+      ),
+    ));
   }
 }
 

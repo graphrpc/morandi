@@ -319,14 +319,21 @@
 //!
 //! This crate is in progress, and is not published.
 
+#![doc(
+  html_logo_url = "https://raw.githubusercontent.com/graphrpc/morandi/main/art/logo.webp",
+  html_favicon_url = "https://raw.githubusercontent.com/graphrpc/morandi/main/art/logo_72x72.png"
+)]
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
+#![cfg_attr(docsrs, feature(doc_cfg))]
+#![cfg_attr(docsrs, allow(unused_attributes))]
 // Tests read the schema itself.
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 pub mod build;
 pub mod fragment;
 #[cfg(feature = "resolver")]
+#[cfg_attr(docsrs, doc(cfg(feature = "resolver")))]
 pub mod resolver;
 
 pub use accessors::Accessor;

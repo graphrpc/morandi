@@ -2802,7 +2802,7 @@ fn empty_collections_and_documents_honor_verbose_emitter_recovery() {
     diags,
     [
       (SimpleSpan::new(0, 1), SyntaxErrorKind::UnknownCharacter),
-      (SimpleSpan::new(0, 0), SyntaxErrorKind::UnexpectedEndOfInput),
+      (SimpleSpan::new(1, 1), SyntaxErrorKind::UnexpectedEndOfInput),
     ]
   );
 
@@ -2812,7 +2812,7 @@ fn empty_collections_and_documents_honor_verbose_emitter_recovery() {
     diags,
     [
       (SimpleSpan::new(0, 1), SyntaxErrorKind::UnknownCharacter),
-      (SimpleSpan::new(0, 0), SyntaxErrorKind::UnexpectedEndOfInput),
+      (SimpleSpan::new(1, 1), SyntaxErrorKind::UnexpectedEndOfInput),
     ]
   );
 
@@ -2822,7 +2822,7 @@ fn empty_collections_and_documents_honor_verbose_emitter_recovery() {
     diags,
     [
       (SimpleSpan::new(0, 1), SyntaxErrorKind::UnknownCharacter),
-      (SimpleSpan::new(0, 0), SyntaxErrorKind::UnexpectedEndOfInput),
+      (SimpleSpan::new(1, 1), SyntaxErrorKind::UnexpectedEndOfInput),
     ]
   );
 

@@ -147,12 +147,15 @@ for line, (old, new) in enumerate(zip(before, after), start=1):
     raise SystemExit(f"snapshot lock changed `{current}` more than once")
   changes[current] = (old_version.group(1), new_version.group(1))
 
-if set(changes) != expected:
+if changes and set(changes) != expected:
   raise SystemExit(f"snapshot lock changed {sorted(changes)}, expected {sorted(expected)}")
 
-print("ok: private lock refreshed only " + ", ".join(
-  f"{name} {old}->{new}" for name, (old, new) in sorted(changes.items())
-))
+if changes:
+  print("ok: private lock refreshed only " + ", ".join(
+    f"{name} {old}->{new}" for name, (old, new) in sorted(changes.items())
+  ))
+else:
+  print("ok: private lock already matches local path-package versions")
 PY
 }
 

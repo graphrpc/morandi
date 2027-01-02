@@ -1,6 +1,7 @@
 use std::{
   format,
   string::{String, ToString as _},
+  sync::OnceLock,
   vec::Vec,
 };
 
@@ -45,9 +46,12 @@ const COST_SDL: &str = r#"
   scalar PositiveInt
 "#;
 
-fn schema() -> Schema {
-  let doc = syntactic::parse(type_system_document, COST_SDL).expect("fixture SDL parses");
-  Schema::build(&doc).expect("fixture SDL builds")
+fn schema() -> &'static Schema {
+  static SCHEMA: OnceLock<Schema> = OnceLock::new();
+  SCHEMA.get_or_init(|| {
+    let doc = syntactic::parse(type_system_document, COST_SDL).expect("fixture SDL parses");
+    Schema::build(&doc).expect("fixture SDL builds")
+  })
 }
 
 fn parse_doc(source: &str) -> ExecutableDocument<&str> {
@@ -80,8 +84,8 @@ impl Build for DummyBuild {
 
 fn measure_with(policy: CostPolicy, query: &str, vars_json: &str) -> Result<Shape, CostRefusal> {
   let s = schema();
-  let prepared = PreparedCost::new(&s, policy);
-  measure_prepared(&s, &prepared, query, vars_json)
+  let prepared = PreparedCost::new(s, policy);
+  measure_prepared(s, &prepared, query, vars_json)
 }
 
 fn measure_prepared(
@@ -196,7 +200,7 @@ fn the_fragment_memo_is_affine() {
 
 #[test]
 fn introspection_counts_the_schema_sizes() {
-  let t = IntrospectionSizes::of(&schema()).types();
+  let t = IntrospectionSizes::of(schema()).types();
   assert_eq!(
     complexity("{ __schema { types { name } } }", "{}"),
     1 + 2 * t
@@ -224,15 +228,33 @@ fn disabled_introspection_is_refused_through_fragments() {
 
 #[test]
 fn depth_counts_through_fragments() {
-  assert_eq!(refusal(&fragment_chain(33), "{}"), "depth 33 exceeds 32");
-  assert_eq!(complexity(&fragment_chain(32), "{}"), 32);
+  use core::num::NonZeroU32;
+
+  let max_depth = if cfg!(miri) { 6u32 } else { 32u32 };
+  let policy = CostPolicy::new().with_max_depth(NonZeroU32::new(max_depth).unwrap());
+  let over = max_depth as usize + 1;
+  assert_eq!(
+    refusal_with(policy.clone(), &fragment_chain(over), "{}"),
+    format!("depth {over} exceeds {max_depth}")
+  );
+  assert_eq!(
+    measure_with(policy, &fragment_chain(max_depth as usize), "{}")
+      .expect("at exact depth limit must pass")
+      .complexity(),
+    u64::from(max_depth)
+  );
 }
 
 #[test]
 fn depth_is_checked_before_complexity() {
+  use core::num::NonZeroU32;
+
+  let max_depth = if cfg!(miri) { 6u32 } else { 32u32 };
+  let policy = CostPolicy::new().with_max_depth(NonZeroU32::new(max_depth).unwrap());
+  let over = max_depth as usize + 1;
   assert_eq!(
-    refusal(&fragment_chain_unsliced(33), "{}"),
-    "depth 33 exceeds 32"
+    refusal_with(policy, &fragment_chain_unsliced(over), "{}"),
+    format!("depth {over} exceeds {max_depth}")
   );
 }
 
@@ -281,8 +303,9 @@ fn a_second_list_wrapper_multiplies_by_the_assumed_size() {
 
 #[test]
 fn the_estimate_saturates() {
+  let copies = if cfg!(miri) { 2 } else { 64 };
   let mut q = String::from("{\n");
-  for i in 0..64 {
+  for i in 0..copies {
     q.push_str(&format!(
       "  u{i}: users(first: 2147483647) {{ friends(first: 2147483647) {{ friends(first: 2147483647) {{ friends(first: 2147483647) {{ name }} }} }} }}\n"
     ));
@@ -1339,25 +1362,31 @@ fn mixed_interface_three_term_ceiling_covers_every_runtime_type_and_matches_inli
     },
   ];
 
+  let ks: &[u64] = if cfg!(miri) {
+    &[1, 50]
+  } else {
+    &[1, assumed, 50]
+  };
+  let prepared = PreparedCost::new(&s, CostPolicy::new());
   for case in cases {
     let iface_field = case.iface_field;
     let iface_type = case.iface_type;
     let concrete_fields = case.concrete_fields;
     let expected_m = case.expected_m;
     let max_over = case.max_over;
-    for k in [1u64, assumed, 50u64] {
+    for &k in ks {
       let expected = 1 + expected_m(k);
-      let inline = measure_on(
+      let inline = measure_prepared(
         &s,
-        CostPolicy::new(),
+        &prepared,
         &format!("{{ {iface_field}(first: {k}) {{ edges }} }}"),
         "{}",
       )
       .unwrap()
       .complexity();
-      let named = measure_on(
+      let named = measure_prepared(
         &s,
-        CostPolicy::new(),
+        &prepared,
         &format!(
           "{{ {iface_field}(first: {k}) {{ ...F }} }} fragment F on {iface_type} {{ edges }}"
         ),
@@ -1365,9 +1394,9 @@ fn mixed_interface_three_term_ceiling_covers_every_runtime_type_and_matches_inli
       )
       .unwrap()
       .complexity();
-      let nested = measure_on(
+      let nested = measure_prepared(
         &s,
-        CostPolicy::new(),
+        &prepared,
         &format!(
           "{{ {iface_field}(first: {k}) {{ ...Outer }} }} \
            fragment Outer on {iface_type} {{ ...Inner }} \
@@ -1385,9 +1414,9 @@ fn mixed_interface_three_term_ceiling_covers_every_runtime_type_and_matches_inli
       // Invariant: the ceiling is >= every concrete runtime type's cost and within the stated bound.
       let mut worst_concrete = 0u64;
       for &concrete in concrete_fields {
-        let runtime_cost = measure_on(
+        let runtime_cost = measure_prepared(
           &s,
-          CostPolicy::new(),
+          &prepared,
           &format!("{{ {concrete}(first: {k}) {{ edges }} }}"),
           "{}",
         )
@@ -1408,23 +1437,25 @@ fn mixed_interface_three_term_ceiling_covers_every_runtime_type_and_matches_inli
 
   // Also verify A = 1 (assumed_list_size = 1) with d = 5 > A: priced as (5 - 1) + max(k, 1) = 4 + k,
   // identically inline and in named fragments.
-  let policy_a1 = || {
+  let prepared_a1 = PreparedCost::new(
+    &s,
     CostPolicy::new()
       .with_assumed_list_size(NonZeroU32::new(1).unwrap())
-      .with_max_complexity(NonZeroU64::new(10_000).unwrap())
-  };
-  for k in [1u64, 5, 20] {
-    let inline = measure_on(
+      .with_max_complexity(NonZeroU64::new(10_000).unwrap()),
+  );
+  let a1_ks: &[u64] = if cfg!(miri) { &[1, 20] } else { &[1, 5, 20] };
+  for &k in a1_ks {
+    let inline = measure_prepared(
       &s,
-      policy_a1(),
+      &prepared_a1,
       &format!("{{ belowA(first: {k}) {{ edges }} }}"),
       "{}",
     )
     .unwrap()
     .complexity();
-    let named = measure_on(
+    let named = measure_prepared(
       &s,
-      policy_a1(),
+      &prepared_a1,
       &format!("{{ belowA(first: {k}) {{ ...F }} }} fragment F on IBelowA {{ edges }}"),
       "{}",
     )
@@ -1437,17 +1468,17 @@ fn mixed_interface_three_term_ceiling_covers_every_runtime_type_and_matches_inli
   // Multi-wrapper list `[[Int]]` scales both `(D - A)` and `max(k, A)` by `extra = A`.
   for k in [1u64, 10, 50] {
     let expected = 1 + (15 + k.max(10)) * 10;
-    let inline = measure_on(
+    let inline = measure_prepared(
       &s,
-      CostPolicy::new(),
+      &prepared,
       &format!("{{ matrix(first: {k}) {{ edges }} }}"),
       "{}",
     )
     .unwrap()
     .complexity();
-    let named = measure_on(
+    let named = measure_prepared(
       &s,
-      CostPolicy::new(),
+      &prepared,
       &format!("{{ matrix(first: {k}) {{ ...F }} }} fragment F on IMatrix {{ edges }}"),
       "{}",
     )
@@ -1462,12 +1493,18 @@ fn mixed_interface_three_term_ceiling_covers_every_runtime_type_and_matches_inli
 fn selection_order_and_fragment_splitting_do_not_change_estimate() {
   use core::num::NonZeroU64;
 
+  let base_fields: u64 = if cfg!(miri) { 6 } else { 256 };
+  let wrap_count: u64 = if cfg!(miri) { 4 } else { 512 };
+  let distinct_count: u64 = if cfg!(miri) { 4 } else { 64 };
+  let max_cap: u64 = if cfg!(miri) { 1_000 } else { 300_000 };
+  let k_max = 11 + base_fields;
+
   let mut iface_fields = String::new();
   let mut a_fields = String::new();
   let mut b_fields = String::new();
-  let mut sized_names: Vec<std::boxed::Box<str>> = Vec::with_capacity(257);
+  let mut sized_names: Vec<std::boxed::Box<str>> = Vec::with_capacity((base_fields + 1) as usize);
 
-  for i in 0..257u64 {
+  for i in 0..=base_fields {
     let name = format!("f{i}");
     let default_val = 11 + i;
     iface_fields.push_str(&format!("  {name}: [Int]\n"));
@@ -1485,67 +1522,73 @@ fn selection_order_and_fragment_splitting_do_not_change_estimate() {
   let s = schema_from(&sdl);
 
   let mut asc_sels = String::new();
-  for i in 0..256 {
+  for i in 0..base_fields {
     asc_sels.push_str(&format!("f{i} "));
   }
-  for a in 0..256 {
-    asc_sels.push_str(&format!("a{a}: f256 "));
+  for a in 0..base_fields {
+    asc_sels.push_str(&format!("a{a}: f{base_fields} "));
   }
 
   let mut desc_sels = String::new();
-  for a in 0..256 {
-    desc_sels.push_str(&format!("a{a}: f256 "));
+  for a in 0..base_fields {
+    desc_sels.push_str(&format!("a{a}: f{base_fields} "));
   }
-  for i in (0..256).rev() {
+  for i in (0..base_fields).rev() {
     desc_sels.push_str(&format!("f{i} "));
   }
 
-  let policy = || {
+  let prepared = PreparedCost::new(
+    &s,
     CostPolicy::new()
-      .with_sized_fields(sized_names.clone())
-      .with_max_complexity(NonZeroU64::new(300_000).unwrap())
-  };
+      .with_sized_fields(sized_names)
+      .with_max_complexity(NonZeroU64::new(max_cap).unwrap()),
+  );
 
-  // For f0..f255 (defaults 11..266): const_add sums to 1 + 2 + ... + 256 = 32_896, c = 256.
-  // For 256 aliases of f256 (default 267): const_add = 256 * 257 = 65_792, c = 256.
-  // Total: a = 98_688, c = 512 -> cost(k) = 1 + 98_688 + 512 * max(k, 10).
-  for k in [1u64, 10, 50, 267] {
-    let expected = 1 + 98_688 + 512 * k.max(10);
-    let inline_asc = measure_on(
+  let p_a = base_fields * (base_fields + 1) / 2;
+  let const_add = p_a + base_fields * (base_fields + 1);
+  let total_c = 2 * base_fields;
+  let order_ks: &[u64] = if cfg!(miri) {
+    &[1, 50, k_max]
+  } else {
+    &[1, 10, 50, k_max]
+  };
+  for &k in order_ks {
+    let expected = 1 + const_add + total_c * k.max(10);
+    let inline_asc = measure_prepared(
       &s,
-      policy(),
+      &prepared,
       &format!("{{ root(first: {k}) {{ {asc_sels} }} }}"),
       "{}",
     )
     .unwrap()
     .complexity();
-    let inline_desc = measure_on(
+    let inline_desc = measure_prepared(
       &s,
-      policy(),
+      &prepared,
       &format!("{{ root(first: {k}) {{ {desc_sels} }} }}"),
       "{}",
     )
     .unwrap()
     .complexity();
-    let asc = measure_on(
+    let asc = measure_prepared(
       &s,
-      policy(),
+      &prepared,
       &format!("{{ root(first: {k}) {{ ...F }} }} fragment F on I {{ {asc_sels} }}"),
       "{}",
     )
     .unwrap()
     .complexity();
-    let desc = measure_on(
+    let desc = measure_prepared(
       &s,
-      policy(),
+      &prepared,
       &format!("{{ root(first: {k}) {{ ...F }} }} fragment F on I {{ {desc_sels} }}"),
       "{}",
     )
     .unwrap()
     .complexity();
-    let nested = measure_on(
+    let nested = measure_prepared(
       &s,
-      policy(),
+      &prepared,
       &format!(
         "{{ root(first: {k}) {{ ...Outer }} }} \
          fragment Outer on I {{ ...Inner }} \
@@ -1562,66 +1605,70 @@ fn selection_order_and_fragment_splitting_do_not_change_estimate() {
     assert_eq!(nested, expected);
   }
 
-  // Repeated wrappers (512 wrappers around F spreading P 512 times + f256) stay O(1) per spread.
+  // Repeated wrappers around F spreading P repeatedly + f{base_fields} stay O(1) per spread.
   let mut p_sels = String::new();
-  for i in 0..256 {
+  for i in 0..base_fields {
     p_sels.push_str(&format!("f{i} "));
   }
-  let p_spreads_512 = std::vec!["...P"; 512].join(" ");
+  let p_spreads = std::vec!["...P"; wrap_count as usize].join(" ");
   let mut wrappers_defs = String::new();
   let mut wrappers_spreads = String::new();
-  for w in 0..512 {
+  for w in 0..wrap_count {
     wrappers_defs.push_str(&format!("fragment W{w} on I {{ ...F }}\n"));
     wrappers_spreads.push_str(&format!("...W{w} "));
   }
   let doc_wrappers = format!(
-    "{{ root(first: 267) {{ {wrappers_spreads} ...F }} }}\n\
+    "{{ root(first: {k_max}) {{ {wrappers_spreads} ...F }} }}\n\
      {wrappers_defs}\
-     fragment F on I {{ {p_spreads_512} f256 }}\n\
+     fragment F on I {{ {p_spreads} f{base_fields} }}\n\
      fragment P on I {{ {p_sels} }}\n"
   );
-  let p_a = 32_896u64;
-  let f_a = 512 * p_a + 257;
-  let f_c = 512 * 256 + 1;
-  let expected_wrappers = 1u64 + 513u64 * (f_a + f_c * 267);
+  let f_a = wrap_count * p_a + (base_fields + 1);
+  let f_c = wrap_count * base_fields + 1;
+  let expected_wrappers = 1u64 + (wrap_count + 1) * (f_a + f_c * k_max);
   assert_eq!(
-    measure_on(&s, policy(), &doc_wrappers, "{}"),
+    measure_prepared(&s, &prepared, &doc_wrappers, "{}"),
     Err(CostRefusal::Complexity {
       estimated: expected_wrappers,
-      max: 300_000,
+      max: max_cap,
     })
   );
 
-  // Distinct multipliers across 64 wrappers evaluate in O(1) per root via the 3-term memo.
+  // Distinct multipliers across wrappers evaluate in O(1) per root via the 3-term memo.
   let mut distinct_roots = String::new();
   let mut expected_distinct = 0u64;
-  for k in 1..=64u64 {
-    distinct_roots.push_str(&format!("r{k}: root(first: {k}) {{ ...W{k} }} "));
+  for k in 1..=distinct_count {
+    let w_idx = k % wrap_count;
+    distinct_roots.push_str(&format!("r{k}: root(first: {k}) {{ ...W{w_idx} }} "));
     expected_distinct += 1 + f_a + f_c * k.max(10);
   }
   let doc_distinct = format!(
     "{{ {distinct_roots} }}\n\
      {wrappers_defs}\
-     fragment F on I {{ {p_spreads_512} f256 }}\n\
+     fragment F on I {{ {p_spreads} f{base_fields} }}\n\
      fragment P on I {{ {p_sels} }}\n"
   );
   assert_eq!(
-    measure_on(&s, policy(), &doc_distinct, "{}"),
+    measure_prepared(&s, &prepared, &doc_distinct, "{}"),
     Err(CostRefusal::Complexity {
       estimated: expected_distinct,
-      max: 300_000,
+      max: max_cap,
     })
   );
 }
 
 #[test]
 fn changing_multiplier_fragment_cycle_terminates_cleanly() {
+  let field_count: u64 = if cfg!(miri) { 16 } else { 257 };
+  let chain_len: usize = if cfg!(miri) { 8 } else { 127 };
+  let cycle_branches: usize = if cfg!(miri) { 8 } else { 128 };
+
   let mut iface_fields = String::from("  next(first: Int): I\n");
   let mut a_fields = String::from("  next(first: Int): I\n");
   let mut b_fields = String::from("  next(first: Int): I\n");
-  let mut sized_names: Vec<std::boxed::Box<str>> = Vec::with_capacity(257);
+  let mut sized_names: Vec<std::boxed::Box<str>> = Vec::with_capacity(field_count as usize);
 
-  for i in 0..257u64 {
+  for i in 0..field_count {
     let name = format!("f{i}");
     let default_val = 11 + i;
     iface_fields.push_str(&format!("  {name}: [Int]\n"));
@@ -1639,21 +1686,24 @@ fn changing_multiplier_fragment_cycle_terminates_cleanly() {
   let s = schema_from(&sdl);
 
   let mut chain = String::new();
-  for i in 0..127 {
+  for i in 0..chain_len {
     let next = i + 1;
     chain.push_str(&format!("fragment C{i} on I {{ ...C{next} }}\n"));
   }
   let mut tail_body = String::new();
-  for i in 0..257 {
+  for i in 0..field_count {
     tail_body.push_str(&format!("f{i} "));
   }
-  for j in 1..=128 {
+  for j in 1..=cycle_branches {
     tail_body.push_str(&format!("n{j}: next(first: {j}) {{ ...C0 }} "));
   }
-  chain.push_str(&format!("fragment C127 on I {{ {tail_body} }}\n"));
+  chain.push_str(&format!("fragment C{chain_len} on I {{ {tail_body} }}\n"));
 
   let doc = format!("{{ root(first: 10) {{ ...C0 }} }}\n{chain}");
-  let policy = CostPolicy::new().with_sized_fields(sized_names);
+  let mut policy = CostPolicy::new().with_sized_fields(sized_names);
+  if cfg!(miri) {
+    policy = policy.with_max_complexity(core::num::NonZeroU64::new(100).unwrap());
+  }
   assert!(matches!(
     measure_on(&s, policy, &doc, "{}"),
     Err(CostRefusal::Complexity { .. })
@@ -1682,7 +1732,7 @@ fn fragment_chain_1024_and_diamond_dag_are_linear_and_saturate() {
   let chain_s = schema_from(chain_sdl);
   let chain_policy = CostPolicy::new().with_max_complexity(NonZeroU64::new(u64::MAX).unwrap());
 
-  const N: usize = 1_024;
+  const N: usize = if cfg!(miri) { 8 } else { 1_024 };
   let mut defs = String::from("fragment P on I { edges }\nfragment Q on I { edges }\n");
   for i in 1..N {
     let next = i + 1;
@@ -1704,13 +1754,15 @@ fn fragment_chain_1024_and_diamond_dag_are_linear_and_saturate() {
   );
 
   // Under the three-term ceiling, d = 2 <= A = 10 prices as max(k, 10).
-  // F_i carries (1026 - i) copies of `edges`, so sum_{i=1..=1024} = 1024 * 1027 / 2 = 525_824.
+  // F_i carries (N + 2 - i) copies of `edges`, so sum_{i=1..=N} = N * (N + 3) / 2.
   let sum_terms = (N as u64) * ((N as u64) + 3) / 2;
   let expected_chain = (1 + ((N as u64) + 1) * 10)
     + (1 + sum_terms * 10)
     + (1 + sum_terms * 10)
     + (1 + ((N as u64) + 1) * 50);
-  assert_eq!(expected_chain, 10_577_984);
+  if !cfg!(miri) {
+    assert_eq!(expected_chain, 10_577_984);
+  }
   assert_eq!(
     measure_on(&chain_s, chain_policy, &chain_doc, "{}")
       .unwrap()
@@ -1740,17 +1792,23 @@ fn fragment_chain_1024_and_diamond_dag_are_linear_and_saturate() {
     }
   "#;
   let dag_s = schema_from(dag_sdl);
-  let dag_policy = || {
+  let dag_prepared = PreparedCost::new(
+    &dag_s,
     CostPolicy::new()
       .with_sized_fields(std::vec!["f12".into(), "f25".into(), "f40".into()])
-      .with_max_complexity(NonZeroU64::new(u64::MAX).unwrap())
-  };
+      .with_max_complexity(NonZeroU64::new(u64::MAX).unwrap()),
+  );
 
   // W_k = 4*f12 + 5*f25 + 17*f40 -> a = 4*2 + 5*15 + 17*30 = 593, c = 26.
   let mut roots = String::new();
   let mut wrappers = String::new();
   let mut expected_dag = 0u64;
-  for k in 1..=45u64 {
+  let dag_ks: Vec<u64> = if cfg!(miri) {
+    std::vec![1, 10, 45]
+  } else {
+    (1..=45u64).collect()
+  };
+  for k in dag_ks {
     roots.push_str(&format!("r{k}: root(first: {k}) {{ ...W{k} }} "));
     wrappers.push_str(&format!("fragment W{k} on I {{ f12 ...D0 }}\n"));
     expected_dag += 1 + 593 + 26 * k.max(10);
@@ -1764,7 +1822,7 @@ fn fragment_chain_1024_and_diamond_dag_are_linear_and_saturate() {
      fragment D3 on I {{ f40 }}\n"
   );
   assert_eq!(
-    measure_on(&dag_s, dag_policy(), &dag_doc, "{}")
+    measure_prepared(&dag_s, &dag_prepared, &dag_doc, "{}")
       .unwrap()
       .complexity(),
     expected_dag
@@ -1772,20 +1830,28 @@ fn fragment_chain_1024_and_diamond_dag_are_linear_and_saturate() {
 
   // Exponentially-multiplying DAG saturates cleanly to u64::MAX and is refused even when
   // `max_complexity` is `u64::MAX`.
+  let (sat_levels, sat_fanout) = if cfg!(miri) {
+    (22usize, 8usize)
+  } else {
+    (65, 2)
+  };
   let mut sat_frags = String::new();
-  for i in 0..65 {
+  for i in 0..sat_levels {
     let next = i + 1;
-    sat_frags.push_str(&format!(
-      "fragment S{i} on I {{ f12 ...S{next} ...S{next} }}\n"
-    ));
+    let spreads = std::vec![format!("...S{next}"); sat_fanout].join(" ");
+    sat_frags.push_str(&format!("fragment S{i} on I {{ f12 {spreads} }}\n"));
   }
-  sat_frags.push_str("fragment S65 on I { f40 }\n");
-  let sat_doc = format!(
-    "{{ a: root(first: 1) {{ ...S0 }} b: root(first: 10) {{ ...S0 }} c: root(first: 50) {{ ...S0 }} }}\n\
-     {sat_frags}"
-  );
+  sat_frags.push_str(&format!("fragment S{sat_levels} on I {{ f40 }}\n"));
+  let sat_doc = if cfg!(miri) {
+    format!("{{ a: root(first: 1) {{ ...S0 }} c: root(first: 50) {{ ...S0 }} }}\n{sat_frags}")
+  } else {
+    format!(
+      "{{ a: root(first: 1) {{ ...S0 }} b: root(first: 10) {{ ...S0 }} c: root(first: 50) {{ ...S0 }} }}\n\
+       {sat_frags}"
+    )
+  };
   assert_eq!(
-    measure_on(&dag_s, dag_policy(), &sat_doc, "{}"),
+    measure_prepared(&dag_s, &dag_prepared, &sat_doc, "{}"),
     Err(CostRefusal::Complexity {
       estimated: u64::MAX,
       max: u64::MAX,
@@ -1866,16 +1932,18 @@ fn missing_slicing_value_on_implementor_and_concrete_field_enforces_assumed_floo
 fn wide_interface_reuses_implementor_scan_and_skips_non_list_leaves() {
   use core::num::NonZeroU64;
 
+  let field_pairs: u64 = if cfg!(miri) { 8 } else { 128 };
+  let unrelated_types: usize = if cfg!(miri) { 16 } else { 512 };
   let mut iface_fields = String::new();
   let mut impl_fields = String::new();
   let mut query_sels = String::new();
-  for i in 0..128 {
+  for i in 0..field_pairs {
     iface_fields.push_str(&format!("  s{i}: String\n  l{i}: [Int]\n"));
     impl_fields.push_str(&format!("  s{i}: String\n  l{i}(first: Int = 3): [Int]\n"));
     query_sels.push_str(&format!("s{i} l{i} "));
   }
   let mut unrelated = String::new();
-  for u in 0..512 {
+  for u in 0..unrelated_types {
     unrelated.push_str(&format!("type U{u} {{ x: Int }}\n"));
   }
   let sdl = format!(
@@ -1886,12 +1954,11 @@ fn wide_interface_reuses_implementor_scan_and_skips_non_list_leaves() {
   );
   let s = schema_from(&sdl);
   let policy = CostPolicy::new().with_max_complexity(NonZeroU64::new(100_000).unwrap());
-  // 1 (wide) + 128 * 1 (scalars) + 128 * 3 (lists with default 3) = 513.
   assert_eq!(
     measure_on(&s, policy, &format!("{{ wide {{ {query_sels} }} }}"), "{}")
       .unwrap()
       .complexity(),
-    513
+    1 + field_pairs + field_pairs * 3
   );
 }
 
@@ -1899,14 +1966,18 @@ fn wide_interface_reuses_implementor_scan_and_skips_non_list_leaves() {
 fn overlapping_interfaces_share_and_bucket_concrete_field_summaries() {
   use core::num::NonZeroU64;
 
-  // Part A: 16 interfaces sharing 16 list fields across 32 identical implementors.
-  // Part B: 8 interfaces with distinct overlapping implementor sets sharing `g`,
-  // where O0 has `first: Int = 7` and O1..O31 have `first: Int = 2`, so P0 (omitting O0) gets 2
-  // while P1..P7 (including O0) get 7.
+  let iface_count: u64 = if cfg!(miri) { 4 } else { 16 };
+  let field_count: u64 = if cfg!(miri) { 4 } else { 16 };
+  let p_count: u64 = if cfg!(miri) { 4 } else { 8 };
+  let obj_count: u64 = if cfg!(miri) { 6 } else { 32 };
+
+  // Part A: `iface_count` interfaces sharing `field_count` list fields across identical implementors.
+  // Part B: `p_count` interfaces with distinct overlapping implementor sets sharing `g`, where O0
+  // has `first: Int = 7` and O1.. have `first: Int = 2`, so P0 (omitting O0) gets 2 while P1.. get 7.
   let mut field_decls = String::new();
   let mut obj_field_decls = String::new();
   let mut f_sels = String::new();
-  for f in 0..16 {
+  for f in 0..field_count {
     field_decls.push_str(&format!("  f{f}: [Int]\n"));
     obj_field_decls.push_str(&format!("  f{f}(first: Int = 1): [Int]\n"));
     f_sels.push_str(&format!("f{f} "));
@@ -1915,24 +1986,24 @@ fn overlapping_interfaces_share_and_bucket_concrete_field_summaries() {
   let mut sdl = String::new();
   let mut query_fields = String::new();
   let mut query_sels = String::new();
-  for i in 0..16 {
+  for i in 0..iface_count {
     sdl.push_str(&format!("interface I{i} {{\n{field_decls}}}\n"));
     query_fields.push_str(&format!("  i{i}: I{i}\n"));
     query_sels.push_str(&format!("i{i} {{ {f_sels} }} "));
   }
-  for p in 0..8 {
+  for p in 0..p_count {
     sdl.push_str(&format!("interface P{p} {{\n  g: [Int]\n}}\n"));
     query_fields.push_str(&format!("  p{p}: P{p}\n"));
     query_sels.push_str(&format!("p{p} {{ g }} "));
   }
 
-  let all_i = (0..16)
+  let all_i = (0..iface_count)
     .map(|i| format!("I{i}"))
     .collect::<Vec<_>>()
     .join(" & ");
-  for o in 0..32 {
+  for o in 0..obj_count {
     let mut p_impls = Vec::new();
-    for p in 0..8 {
+    for p in 0..p_count {
       if o != p {
         p_impls.push(format!("P{p}"));
       }
@@ -1947,13 +2018,12 @@ fn overlapping_interfaces_share_and_bucket_concrete_field_summaries() {
 
   let s = schema_from(&sdl);
   let policy = CostPolicy::new().with_max_complexity(NonZeroU64::new(100_000).unwrap());
-  // Part A: 16 * (1 + 16 * 1) = 272.
-  // Part B: P0 -> 1 + 2 = 3; P1..P7 -> 7 * (1 + 7) = 56; total = 272 + 59 = 331.
+  let expected = iface_count * (1 + field_count) + (1 + 2) + (p_count - 1) * (1 + 7);
   assert_eq!(
     measure_on(&s, policy, &format!("{{ {query_sels} }}"), "{}")
       .unwrap()
       .complexity(),
-    331
+    expected
   );
 }
 
@@ -1961,15 +2031,19 @@ fn overlapping_interfaces_share_and_bucket_concrete_field_summaries() {
 fn diverse_implementor_only_slicing_args_and_cached_null_profiles() {
   use core::num::NonZeroU64;
 
-  // Part A: 5 custom slicing argument names, 3^5 = 243 implementors covering every combination of
-  // omitted / declared-without-default / default = 1 on an interface exposing no arguments.
-  let arg_names: Vec<std::boxed::Box<str>> =
-    (0..5).map(|i| format!("s{i}").into_boxed_str()).collect();
+  // Part A: custom slicing argument names covering every combination of omitted /
+  // declared-without-default / default = 1 on an interface exposing no arguments.
+  let arg_count: usize = if cfg!(miri) { 2 } else { 5 };
+  let combo_count = 3usize.pow(arg_count as u32);
+  let alias_count: u64 = if cfg!(miri) { 8 } else { 32 };
+  let arg_names: Vec<std::boxed::Box<str>> = (0..arg_count)
+    .map(|i| format!("s{i}").into_boxed_str())
+    .collect();
   let mut sdl = String::from("interface I { nodes: [Int] }\n");
-  for combo in 0..243usize {
+  for combo in 0..combo_count {
     let mut x = combo;
     let mut args = Vec::new();
-    for i in 0..5 {
+    for i in 0..arg_count {
       match x % 3 {
         0 => {}
         1 => args.push(format!("s{i}: Int")),
@@ -1998,18 +2072,17 @@ fn diverse_implementor_only_slicing_args_and_cached_null_profiles() {
   let s = schema_from(&sdl);
   let policy = CostPolicy::new()
     .with_slicing_arguments(arg_names)
-    .expect("5 slicing argument names are within MAX_SLICING_ARGUMENTS")
+    .expect("slicing argument names are within MAX_SLICING_ARGUMENTS")
     .with_max_complexity(NonZeroU64::new(100_000).unwrap());
   let prepared = PreparedCost::new(&s, policy);
 
-  // 32 repeated aliases of `nodes` at k = 1 (max(1, 10) = 10) and k = 20 (max(20, 10) = 20).
-  let aliases: String = (0..32).map(|a| format!("a{a}: nodes ")).collect();
+  let aliases: String = (0..alias_count).map(|a| format!("a{a}: nodes ")).collect();
   let q_a = format!("{{ r1: root(s0: 1) {{ {aliases} }} r20: root(s0: 20) {{ {aliases} }} }}");
   assert_eq!(
     measure_prepared(&s, &prepared, &q_a, "{}")
       .unwrap()
       .complexity(),
-    (1 + 32 * 10) + (1 + 32 * 20)
+    (1 + alias_count * 10) + (1 + alias_count * 20)
   );
 
   // Repeated aliases exercising all-default fast path, exact mask table lookups, and int override.
@@ -2196,12 +2269,15 @@ fn concrete_field_default_order_and_many_non_slicing_args() {
 fn overlapping_interfaces_with_many_distinct_default_triples_reuse_prepared_plan() {
   use core::num::NonZeroU64;
 
-  // 16 overlapping interfaces sharing 8 list fields `f0..f7` and 1 sliced field `g` over 64
-  // common implementors with 64 distinct `(first, last, limit)` default triples plus 16 unique
-  // implementors (one per interface).
+  let iface_count: u64 = if cfg!(miri) { 2 } else { 16 };
+  let field_count: u64 = if cfg!(miri) { 2 } else { 8 };
+  let common_count: u64 = if cfg!(miri) { 3 } else { 64 };
+
+  // Overlapping interfaces sharing list fields and a sliced field `g` over common implementors
+  // with distinct `(first, last, limit)` default triples plus unique per-interface implementors.
   let mut iface_fields = String::new();
   let mut f_sels = String::new();
-  for f in 0..8 {
+  for f in 0..field_count {
     iface_fields.push_str(&format!("  f{f}: [Int]\n"));
     f_sels.push_str(&format!("f{f} "));
   }
@@ -2212,7 +2288,7 @@ fn overlapping_interfaces_with_many_distinct_default_triples_reuse_prepared_plan
   let mut q_f_sels = String::new();
   let mut q_g_override_sels = String::new();
   let mut q_g_default_sels = String::new();
-  for i in 0..16 {
+  for i in 0..iface_count {
     sdl.push_str(&format!("interface I{i} {{\n{iface_fields}}}\n"));
     query_fields.push_str(&format!("  i{i}: I{i}\n"));
     q_f_sels.push_str(&format!("i{i} {{ {f_sels} }} "));
@@ -2220,11 +2296,11 @@ fn overlapping_interfaces_with_many_distinct_default_triples_reuse_prepared_plan
     q_g_default_sels.push_str(&format!("i{i} {{ g }} "));
   }
 
-  let all_i = (0..16)
+  let all_i = (0..iface_count)
     .map(|i| format!("I{i}"))
     .collect::<Vec<_>>()
     .join(" & ");
-  for o in 0..64 {
+  for o in 0..common_count {
     let f1 = 2 + (o % 37);
     let f2 = 2 + (o % 41);
     let f3 = 2 + (o % 43);
@@ -2232,7 +2308,7 @@ fn overlapping_interfaces_with_many_distinct_default_triples_reuse_prepared_plan
     let g2 = 3 + (o % 23);
     let g3 = 3 + (o % 29);
     let mut body = String::new();
-    for f in 0..8 {
+    for f in 0..field_count {
       body.push_str(&format!(
         "  f{f}(first: Int = {f1}, last: Int = {f2}, limit: Int = {f3}): [Int]\n"
       ));
@@ -2242,9 +2318,9 @@ fn overlapping_interfaces_with_many_distinct_default_triples_reuse_prepared_plan
     ));
     sdl.push_str(&format!("type O{o} implements {all_i} {{\n{body}}}\n"));
   }
-  for i in 0..16 {
+  for i in 0..iface_count {
     let mut body = String::new();
-    for f in 0..8 {
+    for f in 0..field_count {
       body.push_str(&format!("  f{f}(first: Int = {}): [Int]\n", 50 + i));
     }
     body.push_str(&format!(
@@ -2259,26 +2335,27 @@ fn overlapping_interfaces_with_many_distinct_default_triples_reuse_prepared_plan
   let policy = CostPolicy::new().with_max_complexity(NonZeroU64::new(100_000).unwrap());
   let prepared = PreparedCost::new(&s, policy);
 
-  // Query 1: each I_i has max f_j = 50 + i -> sum_{i=0..16} (1 + 8 * (50 + i)) = 7_376.
+  let expected_q1: u64 = (0..iface_count).map(|i| 1 + field_count * (50 + i)).sum();
   assert_eq!(
     measure_prepared(&s, &prepared, &format!("{{ {q_f_sels} }}"), "{}")
       .unwrap()
       .complexity(),
-    7_376
+    expected_q1
   );
-  // Query 2: overriding `first: 2` excludes U_i's `first = 60 + i`; max(2, last=25, limit=31) = 31.
+  let max_g2 = (0..common_count).map(|o| 3 + (o % 23)).max().unwrap();
+  let max_g3 = (0..common_count).map(|o| 3 + (o % 29)).max().unwrap();
   assert_eq!(
     measure_prepared(&s, &prepared, &format!("{{ {q_g_override_sels} }}"), "{}")
       .unwrap()
       .complexity(),
-    16 * (1 + 31)
+    iface_count * (1 + 2u64.max(max_g2).max(max_g3))
   );
-  // Query 3: omitting args lets U_i's `first = 60 + i` win -> sum_{i=0..16} (1 + 60 + i) = 1_096.
+  let expected_q3: u64 = (0..iface_count).map(|i| 1 + 60 + i).sum();
   assert_eq!(
     measure_prepared(&s, &prepared, &format!("{{ {q_g_default_sels} }}"), "{}")
       .unwrap()
       .complexity(),
-    1_096
+    expected_q3
   );
 }
 
@@ -2356,7 +2433,17 @@ fn six_defaulted_slicing_arguments_are_exact_for_all_64_written_masks() {
   // Exhaustively verify all 2^6 = 64 written-null masks inline, in named fragments, and against
   // every concrete implementor under k < A, k == A, and k > A. Because I6 declares slicing
   // arguments, neither concrete implementor nor the interface inherits `k`.
-  for null_mask in 0u32..64 {
+  let masks: Vec<u32> = if cfg!(miri) {
+    std::vec![0, 1, 0b000111, 0b111000, 0b001001, 0b110010, 62, 63]
+  } else {
+    (0u32..64).collect()
+  };
+  let ks: &[u64] = if cfg!(miri) {
+    &[1, 500]
+  } else {
+    &[1, assumed, 500]
+  };
+  for null_mask in masks {
     let mut arg_parts = Vec::new();
     for i in 0..6 {
       if ((null_mask >> i) & 1) != 0 {
@@ -2377,7 +2464,7 @@ fn six_defaulted_slicing_arguments_are_exact_for_all_64_written_masks() {
       }
     }
 
-    for k in [1u64, assumed, 500u64] {
+    for &k in ks {
       let expected = 1 + sliced_max;
 
       let inline = measure_prepared(
@@ -2594,8 +2681,10 @@ fn duplicate_ast_arguments_use_first_occurrence_matching_executor() {
 
 #[test]
 fn long_schema_names_and_empty_slicing_policy_keep_introspection_and_measure_fast() {
-  let big_type = format!("T{}", "a".repeat(32_768));
-  let big_scalar = format!("S{}", "b".repeat(32_768));
+  let pad = if cfg!(miri) { 256 } else { 32_768 };
+  let alias_count = if cfg!(miri) { 16usize } else { 200usize };
+  let big_type = format!("T{}", "a".repeat(pad));
+  let big_scalar = format!("S{}", "b".repeat(pad));
   let sdl = format!(
     "scalar {big_scalar}\n\
      interface I {{ xs(last: {big_scalar}): [Int] }}\n\
@@ -2604,12 +2693,12 @@ fn long_schema_names_and_empty_slicing_policy_keep_introspection_and_measure_fas
   );
   let s = schema_from(&sdl);
   let prepared = PreparedCost::new(&s, CostPolicy::new());
-  let aliases: String = (0..200).map(|i| format!("a{i}: xs ")).collect();
+  let aliases: String = (0..alias_count).map(|i| format!("a{i}: xs ")).collect();
   assert_eq!(
     measure_prepared(&s, &prepared, &format!("{{ r {{ {aliases} }} }}"), "{}")
       .unwrap()
       .complexity(),
-    1 + 200 * 10
+    1 + (alias_count as u64) * 10
   );
   assert_eq!(
     measure_prepared(&s, &prepared, "{ ir { xs } }", "{}")
@@ -2637,16 +2726,17 @@ fn long_schema_names_and_empty_slicing_policy_keep_introspection_and_measure_fas
 #[test]
 fn measuring_small_operation_ignores_unrelated_document_fragments() {
   let s = schema();
-  let prepared = PreparedCost::new(&s, CostPolicy::new());
+  let prepared = PreparedCost::new(s, CostPolicy::new());
 
+  let count = if cfg!(miri) { 32 } else { 2_000 };
   let mut doc_src = String::from(
     "query Small { version }\n\
      query SmallSpread { ...Tiny ...Tiny }\n\
      fragment Tiny on Query { version }\n\
      query Big { ...F0 }\n",
   );
-  for i in 0..2_000 {
-    if i + 1 < 2_000 {
+  for i in 0..count {
+    if i + 1 < count {
       let next = i + 1;
       doc_src.push_str(&format!("fragment F{i} on Query {{ ...F{next} }}\n"));
     } else {
@@ -2658,7 +2748,7 @@ fn measuring_small_operation_ignores_unrelated_document_fragments() {
 
   let small = get_operation(&doc, Some("Small")).unwrap();
   assert_eq!(
-    measure(&s, &prepared, &doc, small, &empty)
+    measure(s, &prepared, &doc, small, &empty)
       .unwrap()
       .complexity(),
     1
@@ -2666,7 +2756,7 @@ fn measuring_small_operation_ignores_unrelated_document_fragments() {
 
   let small_spread = get_operation(&doc, Some("SmallSpread")).unwrap();
   assert_eq!(
-    measure(&s, &prepared, &doc, small_spread, &empty)
+    measure(s, &prepared, &doc, small_spread, &empty)
       .unwrap()
       .complexity(),
     2
@@ -2674,7 +2764,7 @@ fn measuring_small_operation_ignores_unrelated_document_fragments() {
 
   let big = get_operation(&doc, Some("Big")).unwrap();
   assert_eq!(
-    measure(&s, &prepared, &doc, big, &empty)
+    measure(s, &prepared, &doc, big, &empty)
       .unwrap()
       .complexity(),
     1
@@ -2781,11 +2871,13 @@ fn declared_slicing_interface_with_d_equal_a_never_inherits_parent_k() {
 #[test]
 fn fragment_radix_index_handles_long_names_shared_prefixes_duplicates_and_cycles() {
   let s = schema();
-  let prepared = PreparedCost::new(&s, CostPolicy::new());
+  let prepared = PreparedCost::new(s, CostPolicy::new());
 
   // 1. One long fragment name followed by many short names, plus edge-splitting cases
   //    (FooBar -> Foo -> FooBaz), duplicates (first wins), unknown spreads, and cycles.
-  let long_name = format!("L{}", "a".repeat(4_096));
+  let long_pad = if cfg!(miri) { 256 } else { 4_096 };
+  let extra_frags = if cfg!(miri) { 16 } else { 64 };
+  let long_name = format!("L{}", "a".repeat(long_pad));
   let mut doc_a = format!(
     "query Q {{ ...{long_name} ...Foo ...FooBar ...FooBaz ...Dup ...Unknown ...CycA }}\n\
      fragment {long_name} on Query {{ version }}\n\
@@ -2797,12 +2889,12 @@ fn fragment_radix_index_handles_long_names_shared_prefixes_duplicates_and_cycles
      fragment CycA on Query {{ version ...CycB }}\n\
      fragment CycB on Query {{ ...CycA }}\n"
   );
-  for i in 0..64 {
+  for i in 0..extra_frags {
     doc_a.push_str(&format!("fragment S{i} on Query {{ version }}\n"));
   }
   // 1 (long) + 1 (Foo) + 2 (FooBar) + 3 (FooBaz) + 1 (first Dup) + 0 (Unknown) + 1 (CycA) = 9.
   assert_eq!(
-    measure_prepared(&s, &prepared, &doc_a, "{}")
+    measure_prepared(s, &prepared, &doc_a, "{}")
       .unwrap()
       .complexity(),
     9
@@ -2810,14 +2902,15 @@ fn fragment_radix_index_handles_long_names_shared_prefixes_duplicates_and_cycles
 
   // 2. Sorted fragment names sharing a long common prefix.
   let prefix = format!("P{}", "x".repeat(128));
-  let mut doc_b = format!("query Q {{ ...{prefix}_0000 ...{prefix}_0063 }}\n");
-  for i in 0..64 {
+  let last_idx = extra_frags - 1;
+  let mut doc_b = format!("query Q {{ ...{prefix}_0000 ...{prefix}_{last_idx:04} }}\n");
+  for i in 0..extra_frags {
     doc_b.push_str(&format!(
       "fragment {prefix}_{i:04} on Query {{ version }}\n"
     ));
   }
   assert_eq!(
-    measure_prepared(&s, &prepared, &doc_b, "{}")
+    measure_prepared(s, &prepared, &doc_b, "{}")
       .unwrap()
       .complexity(),
     2
@@ -2828,12 +2921,15 @@ fn fragment_radix_index_handles_long_names_shared_prefixes_duplicates_and_cycles
 fn wide_interface_and_shared_prefix_object_groups_prepare_and_measure_linearly() {
   use core::num::NonZeroU64;
 
-  // 1. One wide interface with 128 sliced fields and a single implementor.
+  let wide_fields: u64 = if cfg!(miri) { 16 } else { 128 };
+  let prefix_count: u64 = if cfg!(miri) { 4 } else { 8 };
+
+  // 1. One wide interface with sliced fields and a single implementor.
   let mut iface_body = String::new();
   let mut impl_body = String::new();
   let mut query_sels = String::new();
   let mut expected_wide = 1u64;
-  for i in 0..128u64 {
+  for i in 0..wide_fields {
     let default_val = 2 + (i % 7);
     iface_body.push_str(&format!("  f{i}(first: Int): [Int]\n"));
     impl_body.push_str(&format!("  f{i}(first: Int = {default_val}): [Int]\n"));
@@ -2841,22 +2937,22 @@ fn wide_interface_and_shared_prefix_object_groups_prepare_and_measure_linearly()
     expected_wide += default_val;
   }
 
-  // 2. 8 objects sharing an 8-interface prefix plus each implementing a unique tail interface,
+  // 2. Objects sharing an interface prefix plus each implementing a unique tail interface,
   //    exercising multi-depth linear object-group partitioning.
   let mut prefix_ifaces = String::new();
   let mut unique_ifaces = String::new();
   let mut prefix_query_fields = String::new();
-  for i in 0..8 {
+  for i in 0..prefix_count {
     prefix_ifaces.push_str(&format!("interface P{i} {{ shared(first: Int): [Int] }}\n"));
     unique_ifaces.push_str(&format!("interface U{i} {{ shared(first: Int): [Int] }}\n"));
     prefix_query_fields.push_str(&format!("  u{i}: U{i}\n"));
   }
-  let shared_prefix = (0..8)
+  let shared_prefix = (0..prefix_count)
     .map(|i| format!("P{i}"))
     .collect::<Vec<_>>()
     .join(" & ");
   let mut objs = String::new();
-  for i in 0..8 {
+  for i in 0..prefix_count {
     objs.push_str(&format!(
       "type Obj{i} implements {shared_prefix} & U{i} {{ shared(first: Int = {}): [Int] }}\n",
       3 + i
@@ -2886,19 +2982,20 @@ fn wide_interface_and_shared_prefix_object_groups_prepare_and_measure_linearly()
     .complexity(),
     expected_wide
   );
-  // P0 is implemented by all Obj0..Obj7 -> max default is 3 + 7 = 10.
+  // P0 is implemented by all Obj0..Obj{prefix_count-1} -> max default is 3 + prefix_count - 1.
   assert_eq!(
     measure_prepared(&s, &prepared, "{ p0 { shared } }", "{}")
       .unwrap()
       .complexity(),
-    1 + 10
+    1 + 3 + (prefix_count - 1)
   );
-  // U4 is implemented only by Obj4 -> default is 3 + 4 = 7.
+  // U{pick} is implemented only by Obj{pick} -> default is 3 + pick.
+  let pick = prefix_count / 2;
   assert_eq!(
-    measure_prepared(&s, &prepared, "{ u4 { shared } }", "{}")
+    measure_prepared(&s, &prepared, &format!("{{ u{pick} {{ shared }} }}"), "{}")
       .unwrap()
       .complexity(),
-    1 + 7
+    1 + 3 + pick
   );
 }
 
@@ -2942,10 +3039,11 @@ fn spread_free_inline_stack_and_overflow_spill_match_expected_cost() {
     1 + 7 + 1
   );
 
-  // Chain of 80 fragments forces FrameStack past INLINE_FRAMES (64) into overflow spill and back.
+  // Chain past INLINE_FRAMES (64) forces FrameStack into overflow spill and back.
+  let chain_len: u64 = if cfg!(miri) { 66 } else { 80 };
   let mut deep_doc = String::from("{ node { ...F0 } }\n");
-  for i in 0..80 {
-    if i + 1 < 80 {
+  for i in 0..chain_len {
+    if i + 1 < chain_len {
       let next = i + 1;
       deep_doc.push_str(&format!(
         "fragment F{i} on Node {{ next {{ ...F{next} }} }}\n"
@@ -2955,9 +3053,9 @@ fn spread_free_inline_stack_and_overflow_spill_match_expected_cost() {
     }
   }
   let shape = measure_prepared(&s, &prepared, &deep_doc, "{}").unwrap();
-  // 1 (node) + 79 (next) + 1 (leaf) = 81 depth and 81 complexity.
-  assert_eq!(shape.depth(), 81);
-  assert_eq!(shape.complexity(), 81);
+  // 1 (node) + (chain_len - 1) (next) + 1 (leaf) = chain_len + 1 depth and complexity.
+  assert_eq!(shape.depth(), u32::try_from(chain_len + 1).unwrap());
+  assert_eq!(shape.complexity(), chain_len + 1);
 }
 
 #[test]
@@ -2965,10 +3063,10 @@ fn sized_fields_bitset_handles_empty_duplicates_and_high_symbols() {
   let s = schema();
 
   // Empty sized_fields disables inheritance even on `edges` (`Conn.edges` falls back to A = 10).
-  let no_sized = PreparedCost::new(&s, CostPolicy::new().with_sized_fields(Vec::new()));
+  let no_sized = PreparedCost::new(s, CostPolicy::new().with_sized_fields(Vec::new()));
   assert_eq!(
     measure_prepared(
-      &s,
+      s,
       &no_sized,
       "{ conn(first: 50) { edges { node { id } } } }",
       "{}"
@@ -2980,7 +3078,7 @@ fn sized_fields_bitset_handles_empty_duplicates_and_high_symbols() {
 
   // Duplicate and unknown sized_fields entries still inherit `k = 50` on `edges`.
   let dup_sized = PreparedCost::new(
-    &s,
+    s,
     CostPolicy::new().with_sized_fields(std::vec![
       "unknownField".into(),
       "edges".into(),
@@ -2989,7 +3087,7 @@ fn sized_fields_bitset_handles_empty_duplicates_and_high_symbols() {
   );
   assert_eq!(
     measure_prepared(
-      &s,
+      s,
       &dup_sized,
       "{ conn(first: 50) { edges { node { id } } } }",
       "{}"
@@ -3084,7 +3182,7 @@ fn prepared_cost_handles_chunked_implemented_and_unimplemented_interface_fields(
 
   // Spanning `CHUNK_LEN` across both an unimplemented interface (folded without builders) and an
   // implemented interface (folded through `ChunkedVec` builders/runs/accs).
-  let per_iface = if cfg!(miri) { 64usize } else { CHUNK_LEN + 10 };
+  let per_iface = if cfg!(miri) { 8usize } else { CHUNK_LEN + 10 };
   let mut sdl = String::from("type Item { id: ID }\ninterface Unimpl {\n");
   for i in 0..per_iface {
     sdl.push_str(&std::format!(
@@ -3346,7 +3444,7 @@ fn standard_introspection_passes_default_policy_on_minimal_eight_type_and_perf_s
   assert_eq!(shape_eight_7.introspection_complexity(), 30_527);
 
   // 3. Large schemas matching the perf lane's `execute_introspection` and `schema_valid` shapes.
-  let n_intro = if cfg!(miri) { 16usize } else { 128 };
+  let n_intro = if cfg!(miri) { 4usize } else { 128 };
   let mut intro_sdl = String::from(
     "type Query { root: T0 }\nenum Mode { A B C }\ninput Filter { mode: Mode limit: Int = 10 }\n",
   );
@@ -3378,7 +3476,7 @@ fn standard_introspection_passes_default_policy_on_minimal_eight_type_and_perf_s
     "schema must exceed the ordinary 10_000 ceiling"
   );
 
-  let n_valid = if cfg!(miri) { 16usize } else { 512 };
+  let n_valid = if cfg!(miri) { 4usize } else { 512 };
   let mut valid_sdl = String::from("type Query { root: T0 }\n");
   for i in 0..n_valid {
     let next = (i + 1) % n_valid;
@@ -3407,10 +3505,15 @@ fn standard_introspection_passes_default_policy_on_minimal_eight_type_and_perf_s
 
 #[test]
 fn repeated_introspection_aliases_add_up_under_single_introspection_ceiling() {
-  for (sdl, expected_single) in [
-    ("type Query { a: String }", 11_059u64),
-    (EIGHT_TYPE_SDL, 38_146u64),
-  ] {
+  let cases: &[(&str, u64)] = if cfg!(miri) {
+    &[("type Query { a: String }", 11_059u64)]
+  } else {
+    &[
+      ("type Query { a: String }", 11_059u64),
+      (EIGHT_TYPE_SDL, 38_146u64),
+    ]
+  };
+  for &(sdl, expected_single) in cases {
     let s = schema_from(sdl);
     let prepared = PreparedCost::new(&s, CostPolicy::new());
     let ceiling = expected_single * 2;
@@ -3461,8 +3564,8 @@ fn ordinary_and_introspection_ceilings_are_enforced_independently() {
   use core::num::NonZeroU64;
 
   let s = schema();
-  let prepared = PreparedCost::new(&s, CostPolicy::new());
-  let standard = measure_prepared(&s, &prepared, STANDARD_INTROSPECTION_QUERY, "{}")
+  let prepared = PreparedCost::new(s, CostPolicy::new());
+  let standard = measure_prepared(s, &prepared, STANDARD_INTROSPECTION_QUERY, "{}")
     .expect("standard query passes on COST_SDL")
     .introspection_complexity();
   assert_eq!(standard, 25_248);
@@ -3470,14 +3573,14 @@ fn ordinary_and_introspection_ceilings_are_enforced_independently() {
 
   // Ordinary at exact ceiling (10_000) beside full `__schema` passes.
   let both_ok = repeated_introspection_query(1, "items(first: 5000) { id }");
-  let shape = measure_prepared(&s, &prepared, &both_ok, "{}")
+  let shape = measure_prepared(s, &prepared, &both_ok, "{}")
     .expect("ordinary 10_000 beside standard introspection must pass");
   assert_eq!(shape.introspection_complexity(), standard);
   assert_eq!(shape.complexity(), 10_000 + standard);
 
   // Costly ordinary field beside `__schema` is refused by the ordinary ceiling.
   let costly_ordinary = repeated_introspection_query(1, "items(first: 5001) { id }");
-  let err_ordinary = measure_prepared(&s, &prepared, &costly_ordinary, "{}")
+  let err_ordinary = measure_prepared(s, &prepared, &costly_ordinary, "{}")
     .expect_err("costly ordinary field beside __schema must be refused");
   assert!(err_ordinary.is_complexity());
   assert_eq!(
@@ -3494,7 +3597,7 @@ fn ordinary_and_introspection_ceilings_are_enforced_independently() {
 
   // Cheap ordinary field beside 3x `__schema` is refused by the introspection ceiling.
   let excessive_intro = repeated_introspection_query(3, "version");
-  let err_intro = measure_prepared(&s, &prepared, &excessive_intro, "{}")
+  let err_intro = measure_prepared(s, &prepared, &excessive_intro, "{}")
     .expect_err("excessive __schema beside cheap ordinary field must be refused");
   assert!(err_intro.is_introspection_complexity());
   assert_eq!(
@@ -3516,7 +3619,7 @@ fn ordinary_and_introspection_ceilings_are_enforced_independently() {
   // Root `__typename` counts toward ordinary complexity, not introspection.
   assert_eq!(
     measure_prepared(
-      &s,
+      s,
       &prepared,
       "{ items(first: 5000) { id } __typename }",
       "{}"
@@ -3542,7 +3645,7 @@ fn ordinary_and_introspection_ceilings_are_enforced_independently() {
       items(first: 5) { id }
     }
   "#;
-  let mixed_shape = measure_prepared(&s, &prepared, root_frags, "{}").unwrap();
+  let mixed_shape = measure_prepared(s, &prepared, root_frags, "{}").unwrap();
   // Ordinary: version (1) + items(first: 5) { id } (10) = 11.
   // Introspection: __type { name } (2) + __schema { queryType { name } } (3) = 5.
   assert_eq!(mixed_shape.introspection_complexity(), 5);
@@ -3675,24 +3778,29 @@ fn saturated_prices_are_refused_under_both_ceilings() {
   use core::num::NonZeroU64;
 
   let minimal = schema_from("type Query { a: String }");
+  let max_prepared = PreparedCost::new(
+    &minimal,
+    CostPolicy::new()
+      .with_max_complexity(NonZeroU64::MAX)
+      .with_max_introspection_complexity(NonZeroU64::MAX),
+  );
 
   // 1. Ordinary complexity saturation is refused even when `max_complexity == u64::MAX`.
+  let (sat_levels, sat_fanout) = if cfg!(miri) {
+    (22usize, 8usize)
+  } else {
+    (65, 2)
+  };
   let mut ord_frags = String::new();
-  for i in 0..65 {
+  for i in 0..sat_levels {
     let next = i + 1;
-    ord_frags.push_str(&format!(
-      "fragment O{i} on Query {{ a ...O{next} ...O{next} }}\n"
-    ));
+    let spreads = std::vec![format!("...O{next}"); sat_fanout].join(" ");
+    ord_frags.push_str(&format!("fragment O{i} on Query {{ a {spreads} }}\n"));
   }
-  ord_frags.push_str("fragment O65 on Query { a }\n");
+  ord_frags.push_str(&format!("fragment O{sat_levels} on Query {{ a }}\n"));
   let ord_sat = format!("{{ ...O0 }}\n{ord_frags}");
-  let ord_err = measure_on(
-    &minimal,
-    CostPolicy::new().with_max_complexity(NonZeroU64::MAX),
-    &ord_sat,
-    "{}",
-  )
-  .expect_err("saturated ordinary complexity must be refused at u64::MAX ceiling");
+  let ord_err = measure_prepared(&minimal, &max_prepared, &ord_sat, "{}")
+    .expect_err("saturated ordinary complexity must be refused at u64::MAX ceiling");
   assert_eq!(
     ord_err,
     CostRefusal::Complexity {
@@ -3709,21 +3817,19 @@ fn saturated_prices_are_refused_under_both_ceilings() {
 
   // 2. Introspection complexity saturation is refused even when ceiling is `u64::MAX`.
   let mut intro_frags = String::new();
-  for i in 0..65 {
+  for i in 0..sat_levels {
     let next = i + 1;
+    let spreads = std::vec![format!("...S{next}"); sat_fanout].join(" ");
     intro_frags.push_str(&format!(
-      "fragment S{i} on __Schema {{ queryType {{ name }} ...S{next} ...S{next} }}\n"
+      "fragment S{i} on __Schema {{ queryType {{ name }} {spreads} }}\n"
     ));
   }
-  intro_frags.push_str("fragment S65 on __Schema { queryType { name } }\n");
+  intro_frags.push_str(&format!(
+    "fragment S{sat_levels} on __Schema {{ queryType {{ name }} }}\n"
+  ));
   let intro_sat = format!("{{ __schema {{ ...S0 }} }}\n{intro_frags}");
-  let intro_err = measure_on(
-    &minimal,
-    CostPolicy::new().with_max_introspection_complexity(NonZeroU64::MAX),
-    &intro_sat,
-    "{}",
-  )
-  .expect_err("saturated introspection complexity must be refused at u64::MAX ceiling");
+  let intro_err = measure_prepared(&minimal, &max_prepared, &intro_sat, "{}")
+    .expect_err("saturated introspection complexity must be refused at u64::MAX ceiling");
   assert_eq!(
     intro_err,
     CostRefusal::IntrospectionComplexity {
@@ -3946,19 +4052,47 @@ fn saturated_aggregate_complexity_is_refused() {
   let mut intro_frags = std::string::String::from("fragment I0 on __Type { name } ");
   let mut chosen_level = 0usize;
   let mut intro_cost = 0u64;
-  for k in 1..=62 {
-    intro_frags.push_str(&std::format!(
-      "fragment I{k} on __Type {{ ...I{prev} ...I{prev} }} ",
-      prev = k - 1
-    ));
-    let probe = std::format!("{{ __schema {{ types {{ ...I{k} }} }} }} {intro_frags}");
-    let cost = measure_prepared(&s, &prepared, &probe, "{}")
-      .expect("probe fits under u64::MAX - 1")
-      .introspection_complexity();
-    if cost > u64::MAX / 2 && cost < u64::MAX {
-      chosen_level = k;
-      intro_cost = cost;
-      break;
+  if cfg!(miri) {
+    // 18 levels of 8-way fanout (`2^54`) followed by single doublings (`2^55..=2^62`) reach
+    // `(u64::MAX / 2, u64::MAX)` in a few probes instead of sixty.
+    for k in 1..=18usize {
+      let prev = k - 1;
+      let spreads = std::vec![std::format!("...I{prev}"); 8].join(" ");
+      intro_frags.push_str(&std::format!("fragment I{k} on __Type {{ {spreads} }} "));
+    }
+    for k in 19..=26usize {
+      let prev = k - 1;
+      intro_frags.push_str(&std::format!(
+        "fragment I{k} on __Type {{ ...I{prev} ...I{prev} }} "
+      ));
+    }
+    for k in [24usize, 23, 25, 22, 26, 21, 20, 19] {
+      let probe = std::format!("{{ __schema {{ types {{ ...I{k} }} }} }} {intro_frags}");
+      let Ok(shape) = measure_prepared(&s, &prepared, &probe, "{}") else {
+        continue;
+      };
+      let cost = shape.introspection_complexity();
+      if cost > u64::MAX / 2 && cost < u64::MAX {
+        chosen_level = k;
+        intro_cost = cost;
+        break;
+      }
+    }
+  } else {
+    for k in 1..=62 {
+      intro_frags.push_str(&std::format!(
+        "fragment I{k} on __Type {{ ...I{prev} ...I{prev} }} ",
+        prev = k - 1
+      ));
+      let probe = std::format!("{{ __schema {{ types {{ ...I{k} }} }} }} {intro_frags}");
+      let cost = measure_prepared(&s, &prepared, &probe, "{}")
+        .expect("probe fits under u64::MAX - 1")
+        .introspection_complexity();
+      if cost > u64::MAX / 2 && cost < u64::MAX {
+        chosen_level = k;
+        intro_cost = cost;
+        break;
+      }
     }
   }
   assert!(

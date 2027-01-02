@@ -240,3 +240,23 @@ mod enclosed {
     assert_eq!(told, []);
   }
 }
+
+#[cfg(feature = "graphqlx")]
+#[test]
+fn enclosed_to_source_end_places_eof_past_trailing_trivia() {
+  use morandi_lexer::SyntaxErrorKind;
+  use tokora::{SimpleSpan, punct::Brace};
+
+  use super::enclosed_to_source_end;
+  use crate::graphqlx::syntactic;
+
+  let src = "  # trailing";
+  let errors = syntactic::parse(
+    |inp| enclosed_to_source_end::<_, Brace, ()>(inp, |_, _, _| Ok(false)),
+    src,
+  )
+  .unwrap_err();
+  let first = errors.iter().next().expect("one error");
+  assert_eq!(first.kind(), SyntaxErrorKind::UnexpectedEndOfInput);
+  assert_eq!(first.span(), SimpleSpan::new(src.len(), src.len()));
+}

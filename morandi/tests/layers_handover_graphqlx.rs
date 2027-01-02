@@ -802,6 +802,171 @@ mod lossless {
     }
   }
 
+  /// Truncated top-level items, comment-only or whitespace-only documents, truncated executable
+  /// definitions, and standalone delimited productions behind trailing trivia: the syntactic layer
+  /// places `unexpected-end-of-input` at the end of the source text, matching the lossless layer.
+  #[test]
+  fn truncated_inputs_behind_trailing_trivia_agree_at_source_end_in_both_layers() {
+    use morandi::parser::graphqlx::{
+      ast::{DefinitionTypeGenerics, FieldsDefinition, List, Object, SelectionSet},
+      error::GraphqlxErrors,
+      lossless::{parse_document, parse_executable_document},
+      syntactic::{self, document, executable_document, package_document},
+    };
+
+    const END: &str = "morandi::syntax::unexpected-end-of-input";
+
+    let first_syntactic = |refused: GraphqlxErrors<&str>| -> String {
+      let first = refused.iter().next().expect("one syntactic error");
+      let span = first.primary().span().expect("a span");
+      format!(
+        "{} at {}..{}",
+        first.code().as_str(),
+        span.start(),
+        span.end()
+      )
+    };
+    let first_lossless_span = |parse: &Parse| -> core::ops::Range<usize> {
+      parse
+        .diagnostics()
+        .iter()
+        .find(|diagnostic| diagnostic.severity() == Severity::Error)
+        .expect("one lossless error")
+        .span()
+    };
+
+    // Truncated top-level items and trivia-only documents at the type-system, mixed, and package
+    // roots.
+    for text in [
+      "const # c",
+      "\"d\" # c",
+      "type # c",
+      "enum # c",
+      "scalar # c",
+      "union # c",
+      "interface # c",
+      "mod # c",
+      "mod m # c",
+      "schema # c",
+      "use # c",
+      "extend type T\n",
+      "extend type T # c",
+      "extend scalar Url # c",
+      "type A = # c",
+      "const X: i32 # c",
+      "const X: i32 = # c",
+      "type T<A> where A: Node # c",
+      "directive @d on # c",
+      "input I { a: ~ # c",
+      "input I { a: T = ~ # c",
+      "# comment only\n",
+      "   \n  ",
+    ] {
+      let end = text.len();
+      let expected = format!("{END} at {end}..{end}");
+      let (lossless, syntactic) = lent(text);
+      assert_eq!(
+        syntactic,
+        [expected.as_str()],
+        "type-system syntactic: {text:?}"
+      );
+      assert_eq!(
+        lossless.first().map(String::as_str),
+        Some(expected.as_str()),
+        "type-system lossless: {text:?}: {lossless:?}"
+      );
+
+      let mixed_syn = syntactic::parse(document, text).expect_err("mixed syntactic refuses");
+      assert_eq!(
+        first_syntactic(mixed_syn),
+        expected,
+        "mixed syntactic: {text:?}"
+      );
+      assert_eq!(
+        first_lossless_span(&parse_document(text)),
+        end..end,
+        "mixed lossless: {text:?}"
+      );
+
+      let pkg_syn =
+        syntactic::parse(package_document, text).expect_err("package syntactic refuses");
+      assert_eq!(
+        first_syntactic(pkg_syn),
+        expected,
+        "package syntactic: {text:?}"
+      );
+    }
+
+    // Executable definitions cut off before their selection set or body, plus trivia-only
+    // documents, at the executable and mixed roots.
+    for text in [
+      "query # c",
+      "query Q # c",
+      "fragment # c",
+      "fragment F on T # c",
+      "query { ... on T # c",
+      "# comment only\n",
+      "   \n  ",
+    ] {
+      let end = text.len();
+      let expected = format!("{END} at {end}..{end}");
+
+      let exec_syn =
+        syntactic::parse(executable_document, text).expect_err("executable syntactic refuses");
+      assert_eq!(
+        first_syntactic(exec_syn),
+        expected,
+        "executable syntactic: {text:?}"
+      );
+      assert_eq!(
+        first_lossless_span(&parse_executable_document(text)),
+        end..end,
+        "executable lossless: {text:?}"
+      );
+
+      let mixed_syn = syntactic::parse(document, text).expect_err("mixed syntactic refuses");
+      assert_eq!(
+        first_syntactic(mixed_syn),
+        expected,
+        "mixed syntactic: {text:?}"
+      );
+      assert_eq!(
+        first_lossless_span(&parse_document(text)),
+        end..end,
+        "mixed lossless: {text:?}"
+      );
+    }
+
+    // Standalone delimited productions on trivia-only input report end-of-input at source end.
+    let trivia = "  # c";
+    let expected = format!("{END} at {}..{}", trivia.len(), trivia.len());
+    assert_eq!(
+      first_syntactic(syntactic::parse(FieldsDefinition::graphqlx, trivia).unwrap_err()),
+      expected,
+      "FieldsDefinition"
+    );
+    assert_eq!(
+      first_syntactic(syntactic::parse(SelectionSet::graphqlx, trivia).unwrap_err()),
+      expected,
+      "SelectionSet"
+    );
+    assert_eq!(
+      first_syntactic(syntactic::parse(List::graphqlx, trivia).unwrap_err()),
+      expected,
+      "List"
+    );
+    assert_eq!(
+      first_syntactic(syntactic::parse(Object::graphqlx, trivia).unwrap_err()),
+      expected,
+      "Object"
+    );
+    assert_eq!(
+      first_syntactic(syntactic::parse(DefinitionTypeGenerics::graphqlx, trivia).unwrap_err()),
+      expected,
+      "DefinitionTypeGenerics"
+    );
+  }
+
   /// A union, or a union extension, with no members and a `where` behind its header, at the end of
   /// input: both layers refuse the missing `=` at the `where`, before the clause is read, so that
   /// their first error is the same code at the same span.
@@ -1143,7 +1308,7 @@ mod lossless {
         theirs.len()
       ));
     }
-    if ours.first() != theirs.first() && !same_end_of_input(text, ours.first(), theirs.first()) {
+    if ours.first() != theirs.first() {
       failures.push(format!(
         "{text}: T2, lossless {ours:?}, syntactic {theirs:?}"
       ));
@@ -1163,61 +1328,12 @@ mod lossless {
     let mut spans: Vec<(usize, usize)> =
       ours.iter().map(|(_, start, end)| (*start, *end)).collect();
     spans.sort_unstable();
-    if spans.windows(2).any(|pair| pair[0] == pair[1]) && !KNOWN_DOUBLES.contains(&text) {
+    if spans.windows(2).any(|pair| pair[0] == pair[1]) {
       failures.push(format!(
         "{text}: D5, two lossless errors share a span: {ours:?}"
       ));
     }
     failures
-  }
-
-  /// The cuts whose lossless errors share a span: a module's keyword alone, bare and behind a
-  /// comment, whose end of input the lossless layer refuses twice. They are issue 322's class,
-  /// listed there by these texts.
-  const KNOWN_DOUBLES: [&str; 2] = ["mod", "mod # c"];
-
-  /// Whether two first errors are one end-of-input refusal the two layers place differently: both
-  /// `unexpected-end-of-input`, both empty, and nothing but whitespace and comments between them.
-  /// The syntactic layer places it at the end of the last token and the lossless layer at the end
-  /// of the text, which issue 325 tracks; any other gap between them is still a T2 failure.
-  fn same_end_of_input(
-    text: &str,
-    ours: Option<&(String, usize, usize)>,
-    theirs: Option<&(String, usize, usize)>,
-  ) -> bool {
-    const END: &str = "morandi::syntax::unexpected-end-of-input";
-    let (Some((ours_code, ours_start, ours_end)), Some((theirs_code, theirs_start, theirs_end))) =
-      (ours, theirs)
-    else {
-      return false;
-    };
-    if ours_code != END
-      || theirs_code != END
-      || ours_start != ours_end
-      || theirs_start != theirs_end
-    {
-      return false;
-    }
-    let (from, to) = (*ours_start.min(theirs_start), *ours_start.max(theirs_start));
-    only_trivia(&text[from..to])
-  }
-
-  /// Whether `slice` is whitespace and comments and nothing else, a comment running from its `#` to
-  /// the end of its line.
-  fn only_trivia(slice: &str) -> bool {
-    let mut chars = slice.chars();
-    while let Some(c) = chars.next() {
-      if c == '#' {
-        for c in chars.by_ref() {
-          if c == '\n' || c == '\r' {
-            break;
-          }
-        }
-      } else if !c.is_whitespace() {
-        return false;
-      }
-    }
-    true
   }
 
   /// Every form of [`ITEM_FORMS`] cut after each of its tokens but the last, bare and behind a
@@ -1229,11 +1345,6 @@ mod lossless {
   /// - T3: every later lossless error is an opener around the cut left unclosed, at that opener,
   ///   or the end of input refused where the text ends;
   /// - D5: no two lossless errors share a primary span.
-  ///
-  /// Two readings are pre-existing and named where they are read: an end-of-input refusal the
-  /// syntactic layer places at the last token's end and the lossless layer at the text's end is one
-  /// refusal where only whitespace and comments stand between, issue 325; and the two `mod`
-  /// cuts that refuse the end of input twice are issue 322's, listed by their texts.
   ///
   /// The bare cuts are 112 points: the forms' 128, less the 16 that are a prefix two forms share.
   /// Every failure is gathered and named.
@@ -1387,23 +1498,6 @@ mod lossless {
     ))
   }
 
-  /// Each primary span two or more of `reading`'s lossless errors share, as the text it covers and
-  /// the codes reported at it.
-  fn shared_spans_of(text: &str, reading: &Reading) -> Vec<(String, Vec<Option<String>>)> {
-    let mut at: std::collections::BTreeMap<(usize, usize), Vec<Option<String>>> =
-      std::collections::BTreeMap::new();
-    for (code, start, end) in &reading.ours {
-      at.entry((*start, *end)).or_default().push(code.clone());
-    }
-    at.into_iter()
-      .filter(|(_, codes)| codes.len() > 1)
-      .map(|((start, end), mut codes)| {
-        codes.sort();
-        (text[start..end].to_string(), codes)
-      })
-      .collect()
-  }
-
   /// Whether two of `reading`'s lossless errors share a primary span, D5.
   fn spans_shared(reading: &Reading) -> bool {
     let mut spans: Vec<(usize, usize)> = reading
@@ -1427,12 +1521,11 @@ mod lossless {
   ///   and span, and at the mixed root, whose tree keeps no code, in span;
   /// - D5: over the runs that hold no `const`, no two lossless errors share a primary span.
   ///
-  /// A D4 or a D5 failure is named with both layers' errors, and with the same run at an input
-  /// field's default: one that shows there too is pre-existing. Two shapes an input field cannot
-  /// write have a control of their own, written with no run in them: an empty query after a scalar
-  /// at the mixed root, and an object field whose arguments its object's `}` cuts. A failure with
-  /// the same errors as one of those controls is pre-existing too. Any other failure fails the
-  /// test, and the pre-existing ones are a census, by check and by the control that shows each.
+  /// A D4 failure is named with both layers' errors, and with the same run at an input field's
+  /// default: one that shows there too is pre-existing. An empty query after a scalar at the mixed
+  /// root has a control of its own, written with no run in it. Any other failure (including every
+  /// D5 same-span double report) fails the test, and any pre-existing D4 failures are held to a
+  /// census.
   #[test]
   fn every_short_run_at_an_item_reads_alike_in_both_layers() {
     type Read = fn(&str) -> Reading;
@@ -1458,12 +1551,9 @@ mod lossless {
         read_type_system,
       ),
     ];
-    // The second controls: an empty query after a scalar at the mixed root, and an object field
-    // whose arguments its object's `}` cuts. The 12 doubles the second shows are issue 322's.
+    // The second control: an empty query after a scalar at the mixed root.
     const EMPTY_QUERY: &str = "scalar Z\n{ }";
-    const CUT_ARGUMENTS: &str = "type T { f ( g: T }";
     let empty_query = read_mixed(EMPTY_QUERY);
-    let cut_arguments = read_type_system(CUT_ARGUMENTS);
     let mut texts = 0usize;
     let mut accepted = 0usize;
     let mut ours: Vec<String> = Vec::new();
@@ -1481,6 +1571,12 @@ mod lossless {
         let run = tokens.join(" ");
         let holds_const = tokens.contains(&"const");
         let control = read_type_system(&format!("input I {{ a: T = {run} }}"));
+        if !holds_const && spans_shared(&control) {
+          ours.push(format!(
+            "D5, control \"input I {{ a: T = {run} }}\": lossless {:?}",
+            control.ours
+          ));
+        }
         for (root, before, after, read) in places {
           let text = format!("{before}{run}{after}");
           let reading = read(&text);
@@ -1536,22 +1632,7 @@ mod lossless {
             }
           }
           if !holds_const && spans_shared(&reading) {
-            let class = if spans_shared(&control) {
-              Some("D5, an input field's default")
-            } else if spans_shared(&cut_arguments)
-              && shared_spans_of(&text, &reading) == shared_spans_of(CUT_ARGUMENTS, &cut_arguments)
-            {
-              Some("D5, a field's arguments cut by its object's brace")
-            } else {
-              None
-            };
-            match class {
-              Some(class) => pre_existing
-                .entry(class)
-                .or_default()
-                .push(format!("D5, {shown}")),
-              None => ours.push(format!("D5, {shown}")),
-            }
+            ours.push(format!("D5, {shown}"));
           }
         }
       }
@@ -1583,10 +1664,7 @@ mod lossless {
       .collect();
     assert_eq!(
       census,
-      [
-        ("D5, a field's arguments cut by its object's brace", 12),
-        ("D5, an input field's default", 322),
-      ],
+      [],
       "the pre-existing failures moved; each class's first failures:\n{}",
       pre_existing
         .iter()
@@ -1597,6 +1675,64 @@ mod lossless {
         .collect::<Vec<_>>()
         .join("\n\n")
     );
+  }
+
+  /// Bare `mod`, unclosed field arguments cut by `}`, stray closers in required values and type
+  /// containers, and unclosed type arguments cut by an enclosing `}` each report a given primary
+  /// span at most once.
+  #[test]
+  fn malformed_closers_and_bare_mod_do_not_double_report_a_span() {
+    for text in [
+      "mod",
+      "mod # c",
+      "mod a { mod }",
+      "type T { f ( g: T }",
+      "input I { a: T = ) }",
+      "input I { a: T = > }",
+      "input I { a: T = A ( }",
+      "input I { a: T = A < }",
+      "input I { a: T = A < ) }",
+      "input I { a: T = A ( > }",
+      "const X: T = A ( }\nscalar Z",
+      "const X: T = A < }\nscalar Z",
+      "const X: T = A < )\nscalar Z",
+      "const X: T = A ( >\nscalar Z",
+      "type T { f: T = A < g: T }",
+      "type T { f: [ }",
+      "type T { f: [ ) }",
+      "mod ) scalar S",
+      "type T { f(x: Int = } scalar S",
+      "type T { f: [Box<} scalar S",
+      "const X: T = const { Box<Foo<>>(1) }",
+      "const X: T = const { [Box<[]>(1), 2] }",
+    ] {
+      for (root, reading) in [
+        ("type-system", read_type_system(text)),
+        ("mixed", read_mixed(text)),
+      ] {
+        assert_eq!(reading.text, text, "{root} {text:?}: round-trip");
+        assert!(!reading.valid, "{root} {text:?}: must report an error");
+        assert!(
+          !spans_shared(&reading),
+          "{root} {text:?}: two lossless errors share a span: {:?}",
+          reading.ours
+        );
+      }
+    }
+    for text in [
+      "scalar S = map!{F<T {x:1} => 2} { q } scalar Next",
+      "type T { f: Int = > X } { q } scalar S",
+      "scalar S = F<{> { q: f }",
+    ] {
+      let reading = read_mixed(text);
+      assert_eq!(reading.text, text, "mixed {text:?}: round-trip");
+      assert!(!reading.valid, "mixed {text:?}: must report an error");
+      assert!(
+        !spans_shared(&reading),
+        "mixed {text:?}: two lossless errors share a span: {:?}",
+        reading.ours
+      );
+    }
   }
 
   /// A missing operand inside a block, and an operator with nothing after it, is one error in both

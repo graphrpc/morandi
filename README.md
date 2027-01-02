@@ -1,16 +1,20 @@
 <div align="center">
 
-<img alt="morandi" src="https://raw.githubusercontent.com/graphrpc/morandi/main/art/logo.webp" height="140">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/graphrpc/morandi/main/art/logo-dark.webp">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/graphrpc/morandi/main/art/logo.webp">
+  <img alt="morandi" src="https://raw.githubusercontent.com/graphrpc/morandi/main/art/logo.webp" height="140">
+</picture>
 
 <h1>morandi</h1>
 
 <p>
-  <a href="https://github.com/graphrpc/morandi"><img alt="GitHub" src="https://img.shields.io/badge/github-graphrpc%2Fmorandi-8E7B96?style=flat&logo=github&logoColor=FADBE4&labelColor=665768" height="24"></a>
-  <a href="https://crates.io/crates/morandi"><img alt="Crates.io" src="https://img.shields.io/crates/v/morandi?style=flat&logo=rust&logoColor=FADBE4&label=crates.io&labelColor=665768&color=D198AE" height="24"></a>
-  <a href="https://docs.rs/morandi"><img alt="Docs.rs" src="https://img.shields.io/docsrs/morandi?style=flat&logo=docsdotrs&logoColor=FADBE4&label=docs.rs&labelColor=665768&color=8FA6C2" height="24"></a>
-  <a href="https://github.com/graphrpc/morandi/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/graphrpc/morandi/ci.yml?branch=main&style=flat&logo=githubactions&logoColor=FADBE4&label=ci&labelColor=665768" height="24"></a>
-  <a href="https://app.codecov.io/gh/graphrpc/morandi"><img alt="Coverage" src="https://img.shields.io/codecov/c/github/graphrpc/morandi?style=flat&logo=codecov&logoColor=CBEAD9&label=coverage&labelColor=665768" height="24"></a>
-  <a href="#license"><img alt="License" src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-9E8D99?style=flat&labelColor=665768" height="24"></a>
+  <a href="https://github.com/graphrpc/morandi"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/badge/github-graphrpc%2Fmorandi-8F77A8?style=flat&logo=github&logoColor=FADBE4&labelColor=362A35"><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/badge/github-graphrpc%2Fmorandi-DFD3EC?style=flat&logo=github&logoColor=6E4C5E&labelColor=F5E4EA"><img alt="GitHub" src="https://img.shields.io/badge/github-graphrpc%2Fmorandi-DFD3EC?style=flat&logo=github&logoColor=6E4C5E&labelColor=F5E4EA" height="24"></picture></a>
+  <a href="https://crates.io/crates/morandi"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/crates/v/morandi?style=flat&logo=rust&logoColor=FADBE4&label=crates.io&labelColor=362A35&color=C87F9B"><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/crates/v/morandi?style=flat&logo=rust&logoColor=6E4C5E&label=crates.io&labelColor=F5E4EA&color=F3C8D7"><img alt="Crates.io" src="https://img.shields.io/crates/v/morandi?style=flat&logo=rust&logoColor=6E4C5E&label=crates.io&labelColor=F5E4EA&color=F3C8D7" height="24"></picture></a>
+  <a href="https://docs.rs/morandi"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/docsrs/morandi?style=flat&logo=docsdotrs&logoColor=FADBE4&label=docs.rs&labelColor=362A35&color=6F97BC"><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/docsrs/morandi?style=flat&logo=docsdotrs&logoColor=6E4C5E&label=docs.rs&labelColor=F5E4EA&color=CEE2F2"><img alt="Docs.rs" src="https://img.shields.io/docsrs/morandi?style=flat&logo=docsdotrs&logoColor=6E4C5E&label=docs.rs&labelColor=F5E4EA&color=CEE2F2" height="24"></picture></a>
+  <a href="https://github.com/graphrpc/morandi/actions/workflows/ci.yml"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/github/actions/workflow/status/graphrpc/morandi/ci.yml?branch=main&style=flat&logo=githubactions&logoColor=FADBE4&label=ci&labelColor=362A35"><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/github/actions/workflow/status/graphrpc/morandi/ci.yml?branch=main&style=flat&logo=githubactions&logoColor=6E4C5E&label=ci&labelColor=F5E4EA"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/graphrpc/morandi/ci.yml?branch=main&style=flat&logo=githubactions&logoColor=6E4C5E&label=ci&labelColor=F5E4EA" height="24"></picture></a>
+  <a href="https://app.codecov.io/gh/graphrpc/morandi"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/codecov/c/github/graphrpc/morandi?style=flat&logo=codecov&logoColor=CBEAD9&label=coverage&labelColor=362A35"><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/codecov/c/github/graphrpc/morandi?style=flat&logo=codecov&logoColor=4A7C64&label=coverage&labelColor=F5E4EA"><img alt="Coverage" src="https://img.shields.io/codecov/c/github/graphrpc/morandi?style=flat&logo=codecov&logoColor=4A7C64&label=coverage&labelColor=F5E4EA" height="24"></picture></a>
+  <a href="#license"><picture><source media="(prefers-color-scheme: dark)" srcset="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-BC917C?style=flat&labelColor=362A35"><source media="(prefers-color-scheme: light)" srcset="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-F1DFD2?style=flat&labelColor=F5E4EA"><img alt="License" src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-F1DFD2?style=flat&labelColor=F5E4EA" height="24"></picture></a>
 </p>
 
 **A GraphQL and GraphQLx toolkit for Rust: parse, check, run, and serve — each part by itself.**

@@ -32,7 +32,10 @@ use tokora::{
 
 use super::GraphQLx;
 use crate::{
-  combinator::{list_of, make_room},
+  combinator::{
+    enclosed_short_to_source_end as enclosed_short, enclosed_to_source_end as enclosed, list_of,
+    make_room,
+  },
   graphqlx::{
     ast,
     error::{Expectation, GraphqlxError as Error, GraphqlxErrors, expectation_from_token_kind},
@@ -272,20 +275,17 @@ where
 /// Refuses the head, which is not `expected` and stays, or the end of the source in its place. A
 /// stop of the input is given as what it is.
 ///
-/// The end of the source is told at the last token's end, and inside a `const { … }` block as
-/// [`at_the_end`] tells it. So a helper that is no block's own refuses it where the block's
-/// productions do.
+/// The end of the source is told at the end of the text, past any trailing trivia, as
+/// [`at_the_end`] tells it.
 #[cold]
 #[inline(never)]
 fn unexpected<'inp, C: GraphqlxContext<'inp>>(
   inp: &mut GraphqlxInput<'inp, C>,
   expected: Expectation,
 ) -> FailureOf<'inp, C> {
-  let (end, in_block) = (inp.offset(), inp.state().in_const_block());
   Failure::new(match inp.head() {
     Ok(Some(head)) => Error::unexpected_token(head.kind(), expected, head.span()),
-    Ok(None) if in_block => return at_the_end(inp, expected),
-    Ok(None) => Error::maybe_unexpected_token(None, expected, SimpleSpan::new(end, end)),
+    Ok(None) => return at_the_end(inp, expected),
     Err(failure) => return failure,
   })
 }
@@ -319,16 +319,18 @@ fn take_refused<'inp, C: GraphqlxContext<'inp>>(
 }
 
 /// Refuses and takes what stands where a committed production of one token wants `expected`. The end
-/// of the source is told as that and not as a missing `expected`.
+/// of the source is told as that and not as a missing `expected`, past any trailing trivia.
 #[cold]
 #[inline(never)]
 fn refuse_token<'inp, C: GraphqlxContext<'inp>>(
   inp: &mut GraphqlxInput<'inp, C>,
   expected: Expectation,
 ) -> FailureOf<'inp, C> {
-  let end = inp.offset();
   match inp.is_end() {
-    Ok(true) => Failure::new(Error::unexpected_end_of_input(SimpleSpan::new(end, end))),
+    Ok(true) => {
+      let end = inp.source().len();
+      Failure::new(Error::unexpected_end_of_input(SimpleSpan::new(end, end)))
+    }
     Ok(false) => {
       let refused = unexpected(inp, expected);
       take_refused(inp, refused)
@@ -476,14 +478,15 @@ where
   inp.emit(closer, error.into())
 }
 
-/// Tells that a document holds nothing: its end stands where `expected` is wanted.
+/// Tells that a document holds nothing: the end of its source text stands where `expected` is
+/// wanted.
 #[cold]
 #[inline(never)]
 fn refuse_empty_document<'inp, C: GraphqlxContext<'inp>>(
   inp: &mut GraphqlxInput<'inp, C>,
   expected: Expectation,
 ) -> PResult<'inp, (), C> {
-  let end = inp.offset();
+  let end = inp.source().len();
   let span = SimpleSpan::new(end, end);
   let error = Error::maybe_unexpected_token(None, expected, span);
   inp.emit(span, error.into())
@@ -642,8 +645,8 @@ fn path_root<'inp, C: GraphqlxContext<'inp>>(
 
 /// Parses the `::` that ends a root's sigil.
 ///
-/// The end of the source is refused as every [`mark`]'s is, and inside a `const { … }` block where
-/// the block's own productions refuse it: see [`at_the_end`].
+/// The end of the source is refused as every [`mark`]'s is, and inside a `const { … }` block as a
+/// missing `::` via [`at_the_end`].
 fn root_separator<'inp, C: GraphqlxContext<'inp>>(
   inp: &mut GraphqlxInput<'inp, C>,
 ) -> PResult<'inp, (), C> {
@@ -661,7 +664,7 @@ fn root_separator<'inp, C: GraphqlxContext<'inp>>(
 fn leading_path_separator<'inp, C: GraphqlxContext<'inp>>(
   inp: &mut GraphqlxInput<'inp, C>,
 ) -> FailureOf<'inp, C> {
-  let end = inp.offset();
+  let end = inp.source().len();
   match inp.head() {
     Ok(head) => {
       let span = head.map_or_else(|| SimpleSpan::new(end, end), |head| head.span());

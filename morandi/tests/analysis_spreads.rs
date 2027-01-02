@@ -393,6 +393,7 @@ fn a_directives_suggestion_asks_no_type_parameter() {
 }
 
 /// The fields of the query root of [`SHOP`], each with the type of its value.
+#[cfg(feature = "validator")]
 const PLACES: &[(&str, &str)] = &[
   ("product", "Product"),
   ("customer", "Customer"),

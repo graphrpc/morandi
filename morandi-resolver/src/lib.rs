@@ -1,5 +1,11 @@
 #![doc = include_str!("../README.md")]
+#![doc(
+  html_logo_url = "https://raw.githubusercontent.com/graphrpc/morandi/main/art/logo.webp",
+  html_favicon_url = "https://raw.githubusercontent.com/graphrpc/morandi/main/art/logo_72x72.png"
+)]
 #![deny(missing_docs)]
+#![cfg_attr(docsrs, feature(doc_cfg))]
+#![cfg_attr(docsrs, allow(unused_attributes))]
 // All of the crate's `unsafe` is in `held`, which is the one module that allows it.
 #![deny(unsafe_code)]
 #![cfg_attr(
@@ -22,6 +28,7 @@
 mod caught;
 mod failure;
 #[cfg(feature = "graphql")]
+#[cfg_attr(docsrs, doc(cfg(feature = "graphql")))]
 pub mod graphql;
 #[allow(unsafe_code)]
 mod held;
@@ -52,6 +59,7 @@ pub use level::{Each, Level};
 pub use packvec_0_3::Utf8Bytes;
 pub use resolver::{Cx, Resolver, Want};
 #[cfg(feature = "graphql")]
+#[cfg_attr(docsrs, doc(cfg(feature = "graphql")))]
 pub use table::check::Mismatches;
 pub use table::{
   Answer, Answers, ObjectAnswers, Root, blocking, blocking_source, lend, lend_option, level, now,

@@ -21,8 +21,8 @@ use crate::{
     diagnostic::Diagnostics,
     id::{ApplicationId, DefId, IdRange, MemberId},
     model::{
-      Application, ApplicationArgument, Collection, Def, DefKind, Description, IntPrimitive,
-      Member, Model, Primitive, Resolution, ValueKind,
+      Application, ApplicationArgument, Collection, Def, DefKind, Description, Member, Model,
+      Primitive, Resolution, ValueKind,
     },
   },
   kernel::escape::escape,
@@ -231,14 +231,15 @@ fn is_block(text: &str) -> bool {
       .any(|line: &str| holds(line) && !line.starts_with([' ', '\t']))
 }
 
-/// Whether the wire has the integers of `int` as strings: those that a double does not hold are.
-pub(super) fn is_text_integer(int: IntPrimitive) -> bool {
-  let number = if int.is_signed() {
+/// Whether the JSON of a lowered schema has an integer of `width` bits as a string: one that a double
+/// does not hold is.
+pub const fn is_text_integer(signed: bool, width: u32) -> bool {
+  let number = if signed {
     SIGNED_NUMBER
   } else {
     UNSIGNED_NUMBER
   };
-  int.width() > number
+  width > number
 }
 
 /// What a scalar that GraphQL has none of says of itself, and of its form on the wire.
@@ -249,7 +250,7 @@ fn scalar_description(model: &Model, def: DefId) -> String {
     } else {
       "An unsigned"
     };
-    let form = if is_text_integer(int) {
+    let form = if is_text_integer(int.is_signed(), int.width()) {
       ", written as a string"
     } else {
       ""

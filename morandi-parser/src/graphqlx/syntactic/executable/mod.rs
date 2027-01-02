@@ -10,6 +10,7 @@ use tokora::{PResult, SimpleSpan, punct::Paren};
 use super::{
   GraphqlxContext, GraphqlxInput,
   directive::{eat_const_directives, eat_directives},
+  enclosed,
   generic::{
     Place, eat_definition_name, eat_executable_definition_type_generics, eat_where_clause,
     executable_definition_name,
@@ -23,7 +24,7 @@ use super::{
   value::{default_value, eat_string},
 };
 use crate::{
-  combinator::{Enclosed, enclosed, list, make_room},
+  combinator::{Enclosed, list, make_room},
   graphqlx::{
     ast::{
       Constrained, DescribedExecutableDefinition, DescribedVariableDefinition,

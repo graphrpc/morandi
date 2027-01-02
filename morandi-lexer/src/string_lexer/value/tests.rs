@@ -432,7 +432,7 @@ fn decoding_appends_to_what_is_there() {
 /// holds it, and leaves how much more to the standard library.
 #[test]
 fn the_string_door_reserves_a_fresh_string_once_and_exactly() {
-  const RUN: usize = 4096;
+  const RUN: usize = if cfg!(miri) { 128 } else { 4096 };
   let spelling = format!("\"{}\\n\"", "a".repeat(RUN));
   let value = format!("{}\n", "a".repeat(RUN));
 
@@ -467,8 +467,8 @@ fn the_string_door_reserves_a_fresh_string_once_and_exactly() {
 /// same run changes its capacity a few times.
 #[test]
 fn a_reused_string_is_not_reallocated_for_every_longer_value() {
-  const FIRST: usize = 4096;
-  const COUNT: usize = 1000;
+  const FIRST: usize = if cfg!(miri) { 64 } else { 4096 };
+  const COUNT: usize = if cfg!(miri) { 64 } else { 1000 };
 
   let mut scratch = String::new();
   let mut capacity = scratch.capacity();
