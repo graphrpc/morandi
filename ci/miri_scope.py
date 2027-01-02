@@ -69,6 +69,7 @@ the log rather than in a reader's assumption.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import contextlib
 import io
 import json
@@ -121,6 +122,13 @@ RUNNING = re.compile(r"^\s+Running (?:unittests )?(\S+)")
 COUNT = re.compile(r"^running (\d+) tests?$")
 # `test result: ok. 4 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 1.2s`
 IGNORED = re.compile(r"^test result:.*?(\d+) ignored")
+# One listed lib unit test from `cargo ... --lib -- --list`: `module::path::test_name: test`.
+LISTED_TEST = re.compile(r"^(\S+): test$")
+# One executed test outcome line: `test module::path::test_name [- should panic] ... ok` /
+# `... ignored` / `... ignored, reason` / `... FAILED`.
+TEST_OUTCOME = re.compile(
+    r"^test (\S+)(?: - should panic)? \.\.\. (ok|ignored|FAILED)(?:$|[,\s])"
+)
 # A real `#[cfg_attr(miri, ignore ...)]` — anchored at column 0 modulo indentation so the several
 # mentions of the construct in these files' module docs, which begin `//!`, cannot be counted. The
 # attribute is written across four lines, so `\s` has to be allowed to cross them.
@@ -311,6 +319,17 @@ MIRI_PACKAGES = (
 # members compiled together, and the lexer's and the parser's cells still interpret their default
 # set.
 MIRI_SHARD_FEATURES = {"morandi-compiler": ("graphql", "graphqlx")}
+
+# Members whose `--lib` unit-test binary exhausts Miri's 4 GiB 32-bit address space on
+# `i686-unknown-linux-gnu` when all library tests share one process. On that target both scripts
+# list the library's unit tests once (`-- --list`), partition them by module prefix through
+# `--plan-i686-shards`, execute one `cargo miri test --lib` process per shard so every module group
+# gets a fresh 4 GiB address space, and pass `--lib-list` to this guard so it verifies that every
+# listed test ran exactly once across the shards with the declared ignore count.
+MIRI_I686_SHARDED_PACKAGES = (
+    "morandi-compiler",
+    "morandi-proto",
+)
 
 # The publishable members deliberately NOT selected by `.github/workflows/miri.yml`, each with an
 # executable exclusion claim re-verified by `--verify-exclusions`:
@@ -984,29 +1003,142 @@ def partition(
     return excluded, compiled
 
 
+def listed_lib_tests(list_log: pathlib.Path, package: str | None = None) -> list[str]:
+    """Parse every listed lib unit test out of `cargo ... --lib -- --list` output.
+
+    Accepts either raw `cargo test --lib -- --list` output (collecting only under `Running
+    unittests src/lib.rs (...)` and checking that binary's package when `package` is given) or a
+    plain `<test_name>: test` listing. Raises `ValueError` on an empty, duplicate, multi-binary,
+    or wrong-package listing so a broken `--list` step fails closed.
+    """
+    lines = [ANSI.sub("", raw) for raw in list_log.read_text(encoding="utf-8", errors="replace").splitlines()]
+    has_running = any(RUNNING.match(line) for line in lines)
+    in_lib = not has_running
+    lib_binaries = 0
+    tests: list[str] = []
+    for line in lines:
+        running = RUNNING.match(line)
+        if running:
+            target = running.group(1)
+            if target.endswith("lib.rs"):
+                lib_binaries += 1
+                if lib_binaries > 1:
+                    raise ValueError(
+                        f"{list_log}: expected one lib unit-test binary in `--list`, found {lib_binaries}"
+                    )
+                tail = line.split("(", 1)
+                binary_path = tail[1].rstrip(") ") if len(tail) == 2 else "<unknown path>"
+                if package is not None and package_of(binary_path, (package,)) != package:
+                    raise ValueError(
+                        f"{list_log}: lib binary `{binary_path}` does not belong to `{package}`"
+                    )
+                in_lib = True
+            else:
+                in_lib = False
+            continue
+        if not in_lib:
+            continue
+        listed = LISTED_TEST.match(line.strip())
+        if listed:
+            tests.append(listed.group(1))
+    if has_running and lib_binaries == 0:
+        raise ValueError(f"{list_log}: no `Running unittests src/lib.rs` block found in `--list` output")
+    if not tests:
+        raise ValueError(f"{list_log}: `--list` reported zero lib unit tests")
+    dups = sorted(name for name, count in Counter(tests).items() if count > 1)
+    if dups:
+        raise ValueError(f"{list_log}: duplicate test name(s) in `--list`: {', '.join(dups[:5])}")
+    return tests
+
+
+def module_shard_key(test_name: str) -> str:
+    """Group key for partitioning a crate's `--lib` tests across processes by module.
+
+    Uses the first two module segments (`a::b::`) when a test sits at least two modules deep, one
+    segment (`a::`) for a single-level module, and `""` for a crate-root test (which falls back to
+    `--exact`).
+    """
+    parts = test_name.split("::")
+    if len(parts) >= 3:
+        return f"{parts[0]}::{parts[1]}::"
+    if len(parts) == 2:
+        return f"{parts[0]}::"
+    return ""
+
+
+def libtest_matches(test_name: str, args: list[str]) -> bool:
+    """Whether Rust's `libtest` would select `test_name` for filter `args`."""
+    if not args:
+        return True
+    if args[0] == "--exact":
+        return test_name in args[1:]
+    return any(flt in test_name for flt in args)
+
+
+def plan_module_shards(test_names: list[str]) -> list[list[str]]:
+    """Partition `test_names` into disjoint `libtest` filter argument lists by module.
+
+    Each group uses its clean module prefix (`a::b::`) whenever substring matching selects that
+    exact group and nothing outside it; otherwise (crate-root tests or a substring collision across
+    modules) it emits `["--exact", ...]` for that group. Verifies exact 1-to-1 coverage under
+    `libtest` semantics before returning.
+    """
+    if not test_names:
+        raise ValueError("cannot plan module shards for an empty test list")
+    dups = sorted(name for name, count in Counter(test_names).items() if count > 1)
+    if dups:
+        raise ValueError(f"duplicate test name(s) in shard input: {', '.join(dups[:5])}")
+
+    groups: dict[str, list[str]] = {}
+    for name in sorted(test_names):
+        groups.setdefault(module_shard_key(name), []).append(name)
+
+    shards: list[list[str]] = []
+    for key in sorted(groups):
+        group = groups[key]
+        if key and [t for t in sorted(test_names) if key in t] == group:
+            shards.append([key])
+        else:
+            shards.append(["--exact", *group])
+
+    # Self-verify exact partition under `libtest`'s filter semantics.
+    hit_counts: Counter[str] = Counter()
+    for shard_args in shards:
+        matched = [t for t in test_names if libtest_matches(t, shard_args)]
+        if not matched:
+            raise ValueError(f"planned shard {shard_args!r} matches zero tests")
+        hit_counts.update(matched)
+    missing = sorted(set(test_names) - set(hit_counts))
+    overlapped = sorted(name for name, count in hit_counts.items() if count != 1)
+    if missing or overlapped:
+        raise ValueError(
+            f"planned shards failed exact-partition check (missing={missing[:5]}, "
+            f"overlapped={overlapped[:5]})"
+        )
+    return shards
+
+
 def ran_counts(log: pathlib.Path):
-    """Read the log into (targets -> tests, lib binaries in order, target -> ignored,
-    lib binary -> ignored).
+    """Read the log into (targets -> tests, lib runs in order, target -> ignored).
 
     Integration targets and lib binaries are kept apart because cargo spells every package's
     unit-test binary `Running unittests src/lib.rs (<path>)` — the same text for all of them,
     distinguished only by the path in parentheses. Collapsing them onto one key silently keeps
     whichever ran first, and on a workspace-wide selection that is a coin toss between packages:
     the CI log of run 31073592771 has two, `morandi`'s and the since-dissolved
-    `morandi-apollo-bench`'s, both empty. So they are returned as a LIST and the caller requires one
-    per selected package.
+    `morandi-apollo-bench`'s, both empty.
 
-    The SAME collapse used to swallow the lib binaries' `ignored` digits — one key, first writer
-    wins, and no reader — so those are returned keyed by binary path, which is the only thing that
-    tells one of them from another.
+    Each lib binary invocation is kept as its own record (`path`, `count`, `ignored`, `tests`) so
+    both single-process cells and sharded i686 cells (where one binary path runs once per module
+    shard in the same log) keep every invocation's count, ignore digit, and executed test names
+    without collapsing them.
     """
     counts: dict[str, int] = {}
-    libs: list[tuple[str, int]] = []
+    lib_runs: list[dict] = []
     ignored: dict[str, int] = {}
-    lib_ignored: dict[str, int] = {}
     current: str | None = None
     binary: str | None = None
-    current_path: str = ""
+    current_lib: dict | None = None
     for raw in log.read_text(encoding="utf-8", errors="replace").splitlines():
         line = ANSI.sub("", raw)
         running = RUNNING.match(line)
@@ -1016,25 +1148,37 @@ def ran_counts(log: pathlib.Path):
             current = binary
             tail = line.split("(", 1)
             current_path = tail[1].rstrip(") ") if len(tail) == 2 else "<unknown path>"
+            if binary == "<lib>":
+                current_lib = {"path": current_path, "count": None, "ignored": None, "tests": []}
+                lib_runs.append(current_lib)
+            else:
+                current_lib = None
             continue
-        count = COUNT.match(line.strip())
+        stripped = line.strip()
+        count = COUNT.match(stripped)
         if count and current is not None:
             n = int(count.group(1))
-            if current == "<lib>":
-                libs.append((current_path, n))
+            if current == "<lib>" and current_lib is not None:
+                current_lib["count"] = n
             else:
                 # A binary reports `running N tests` once; keep the first, so a `--no-capture`
                 # re-run appended to the same log cannot overwrite it.
                 counts.setdefault(current, n)
             current = None
             continue
-        skipped = IGNORED.match(line.strip())
+        if binary == "<lib>" and current_lib is not None:
+            outcome = TEST_OUTCOME.match(stripped)
+            if outcome:
+                current_lib["tests"].append((outcome.group(1), outcome.group(2)))
+                continue
+        skipped = IGNORED.match(stripped)
         if skipped and binary is not None:
-            if binary == "<lib>":
-                lib_ignored.setdefault(current_path, int(skipped.group(1)))
+            if binary == "<lib>" and current_lib is not None:
+                if current_lib["ignored"] is None:
+                    current_lib["ignored"] = int(skipped.group(1))
             else:
                 ignored.setdefault(binary, int(skipped.group(1)))
-    return counts, libs, ignored, lib_ignored
+    return counts, lib_runs, ignored
 
 
 def selftest(tests_dir: pathlib.Path, manifest: pathlib.Path) -> int:
@@ -1187,6 +1331,11 @@ def selftest(tests_dir: pathlib.Path, manifest: pathlib.Path) -> int:
         print(f"::error::miri_scope selftest: MIRI_SHARD_FEATURES names {stray}, which no Miri "
               "cell selects")
         return 1
+    stray_i686 = sorted(set(MIRI_I686_SHARDED_PACKAGES) - set(MIRI_PACKAGES))
+    if stray_i686:
+        print(f"::error::miri_scope selftest: MIRI_I686_SHARDED_PACKAGES names {stray_i686}, "
+              "which no Miri cell selects")
+        return 1
     trees: dict[str, tuple[pathlib.Path, pathlib.Path, list[str]]] = {}
     shard_clean: dict[str, list[tuple[str, int | None]]] = {}
     shard_skips: dict[str, tuple[dict[str, int], dict[str, int]]] = {}
@@ -1304,6 +1453,163 @@ def selftest(tests_dir: pathlib.Path, manifest: pathlib.Path) -> int:
         if not held:
             bad += 1
 
+    # Sharded `--lib` planning and completeness checks for i686 cells.
+    plan_cases: list[tuple[str, bool]] = []
+    proto_sample = [
+        "coerce::tests::a",
+        "cost::tests::b",
+        "execute::introspect::tests::c",
+        "execute::plan::tests::d",
+        "execute::tests::e",
+        "execute::text::tests::f",
+        "values::tests::g",
+    ]
+    proto_shards = plan_module_shards(proto_sample)
+    plan_cases.append((
+        "plan_module_shards groups disjoint modules by two-segment prefix",
+        proto_shards == [
+            ["coerce::tests::"],
+            ["cost::tests::"],
+            ["execute::introspect::"],
+            ["execute::plan::"],
+            ["execute::tests::"],
+            ["execute::text::"],
+            ["values::tests::"],
+        ],
+    ))
+    collision_sample = [
+        "values::tests::a",
+        "outer::values::tests::b",
+        "root_only_test",
+    ]
+    collision_shards = plan_module_shards(collision_sample)
+    plan_cases.append((
+        "plan_module_shards falls back to `--exact` on substring collisions and root tests",
+        any(s[0] == "--exact" and "values::tests::a" in s for s in collision_shards)
+        and any(s[0] == "--exact" and "root_only_test" in s for s in collision_shards),
+    ))
+    dup_rejected = False
+    try:
+        plan_module_shards(["a::b::t", "a::b::t"])
+    except ValueError:
+        dup_rejected = True
+    plan_cases.append((
+        "plan_module_shards refuses duplicate test names",
+        dup_rejected,
+    ))
+    for name, held in plan_cases:
+        print(f"  {'ok  ' if held else 'FAIL'} {name}")
+        if not held:
+            bad += 1
+
+    # Synthetic sharded `--lib` logs checked against `--lib-list` for `home` (a member carrying
+    # declared lib ignores so summed ignore checking across shards is exercised on a real count).
+    sharded_pkg = home
+    sharded_binary = sharded_pkg.replace("-", "_")
+    sharded_skips = shard_skips[sharded_pkg][1].get(sharded_pkg, 0)
+    # Build two modules whose combined tests exceed `sharded_skips` so at least one test executes.
+    m1_ignored = sharded_skips // 2
+    m2_ignored = sharded_skips - m1_ignored
+    m1_tests = [(f"alpha::tests::ok_{k}", "ok") for k in range(2)] + [
+        (f"alpha::tests::ign_{k}", "ignored") for k in range(m1_ignored)
+    ]
+    m2_tests = [
+        ("beta::tests::ok_0", "ok"),
+        ("beta::tests::panics_0", "should_panic"),
+    ] + [
+        (f"beta::tests::ign_{k}", "ignored") for k in range(m2_ignored)
+    ]
+    all_sharded_tests = [name for name, _ in m1_tests + m2_tests]
+
+    def make_list_log(names: list[str], binary: str = sharded_binary) -> str:
+        header = f"     Running unittests src/lib.rs (/tmp/build/deps/{binary}-deadbeef)"
+        body = [f"{name}: test" for name in names]
+        return "\n".join([header, *body, f"{len(names)} tests, 0 benchmarks", ""])
+
+    def make_shard_block(
+        tests: list[tuple[str, str]],
+        *,
+        binary: str = sharded_binary,
+        count_override: int | None = None,
+        ignored_override: int | None = None,
+        omit_result: bool = False,
+        colour: bool = False,
+    ) -> str:
+        prefix = "\x1b[1m\x1b[32m     Running\x1b[0m" if colour else "     Running"
+        out = [f"{prefix} unittests src/lib.rs (/tmp/build/deps/{binary}-deadbeef)"]
+        total = len(tests) if count_override is None else count_override
+        out.append(f"running {total} tests")
+        for name, status in tests:
+            if status == "ignored":
+                out.append(f"test {name} ... ignored, cost gate")
+            elif status == "should_panic":
+                out.append(f"test {name} - should panic ... ok")
+            else:
+                out.append(f"test {name} ... {status}")
+        if not omit_result:
+            ign = sum(1 for _, st in tests if st == "ignored") if ignored_override is None else ignored_override
+            passed = max(0, total - ign)
+            out.append(
+                f"test result: ok. {passed} passed; 0 failed; {ign} ignored; "
+                "0 measured; 0 filtered out; finished in 0.1s"
+            )
+        return "\n".join(out) + "\n"
+
+    sharded_clean_list = make_list_log(all_sharded_tests)
+    sharded_clean_log = make_shard_block(m1_tests) + make_shard_block(m2_tests)
+    sharded_cases: list[tuple[str, str, str, int, int]] = [
+        # (name, list_log_text, run_log_text, miri_status, expected_exit)
+        ("a correct sharded `--lib` run passes",
+         sharded_clean_list, sharded_clean_log, 0, 0),
+        ("a colourised sharded `--lib` run passes",
+         sharded_clean_list,
+         make_shard_block(m1_tests, colour=True) + make_shard_block(m2_tests, colour=True),
+         0, 0),
+        ("a sharded `--lib` run missing one listed test fails",
+         sharded_clean_list,
+         make_shard_block(m1_tests[:-1]) + make_shard_block(m2_tests),
+         0, 1),
+        ("a sharded `--lib` run missing an entire module shard fails",
+         sharded_clean_list,
+         make_shard_block(m1_tests),
+         0, 1),
+        ("a sharded `--lib` run executing one test in two shards fails",
+         sharded_clean_list,
+         make_shard_block(m1_tests) + make_shard_block([m1_tests[0], *m2_tests]),
+         0, 1),
+        ("a sharded `--lib` run executing an unlisted test fails",
+         sharded_clean_list,
+         make_shard_block(m1_tests) + make_shard_block([*m2_tests, ("gamma::tests::extra", "ok")]),
+         0, 1),
+        ("a sharded `--lib` run with a zero-test shard fails",
+         sharded_clean_list,
+         make_shard_block(m1_tests) + make_shard_block([]) + make_shard_block(m2_tests),
+         0, 1),
+        ("a sharded `--lib` run carrying another member's binary fails",
+         sharded_clean_list,
+         make_shard_block(m1_tests) + make_shard_block(m2_tests, binary=away.replace("-", "_")),
+         0, 1),
+        ("a sharded `--lib` run whose summed ignores exceed declared fails",
+         sharded_clean_list,
+         make_shard_block(m1_tests, ignored_override=m1_ignored + 1) + make_shard_block(m2_tests),
+         0, 1),
+        ("a sharded `--lib` run that aborted mid-way reports truncation, not a scope finding",
+         sharded_clean_list,
+         make_shard_block(m1_tests),
+         1, 0),
+        ("a sharded `--lib` run with an empty `--lib-list` fails when Miri succeeded",
+         "     Running unittests src/lib.rs (/tmp/build/deps/" + sharded_binary + "-deadbeef)\n0 tests, 0 benchmarks\n",
+         sharded_clean_log,
+         0, 1),
+    ]
+    if sharded_skips > 0:
+        sharded_cases.append((
+            "a sharded `--lib` run whose summed ignores are below declared fails",
+            sharded_clean_list,
+            make_shard_block(m1_tests) + make_shard_block(m2_tests, ignored_override=max(0, m2_ignored - 1)),
+            0, 1,
+        ))
+
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="miri-scope-selftest-"))
     try:
         runs = [(*case, None) for case in cases] + shard_cases
@@ -1315,6 +1621,24 @@ def selftest(tests_dir: pathlib.Path, manifest: pathlib.Path) -> int:
             with contextlib.redirect_stdout(buf):
                 got = check(where, recipe, path, tests_selected=sel, miri_status=status,
                             shard=shard)
+            mark = "ok  " if got == want else "FAIL"
+            if got != want:
+                bad += 1
+            print(f"  {mark} [{got} vs want {want}] {name}")
+            if got != want:
+                print("       ---- guard output ----")
+                for line in buf.getvalue().splitlines():
+                    print(f"       {line}")
+        for i, (name, list_text, log_text, status, want) in enumerate(sharded_cases):
+            list_path = tmp / f"sharded{i}.list"
+            log_path = tmp / f"sharded{i}.log"
+            list_path.write_text(list_text, encoding="utf-8")
+            log_path.write_text(log_text, encoding="utf-8")
+            where, recipe = trees[sharded_pkg][:2]
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                got = check(where, recipe, log_path, tests_selected=False, miri_status=status,
+                            shard=sharded_pkg, lib_list=list_path)
             mark = "ok  " if got == want else "FAIL"
             if got != want:
                 bad += 1
@@ -1352,8 +1676,8 @@ def selftest(tests_dir: pathlib.Path, manifest: pathlib.Path) -> int:
             bad += 1
             print(f"  FAIL [{got!r} vs want {want!r}] cfg `{text}`")
 
-    total_cases = (len(budget_cases) + len(wf_cases) + len(scoping_cases) + len(cases)
-                   + len(shard_cases) + len(cfg_cases))
+    total_cases = (len(budget_cases) + len(wf_cases) + len(scoping_cases) + len(plan_cases)
+                   + len(cases) + len(shard_cases) + len(sharded_cases) + len(cfg_cases))
     if bad:
         print(f"::error::miri_scope selftest: {bad} of {total_cases} cases did "
               "not behave as written — this guard does not check what its header claims")
@@ -1378,6 +1702,7 @@ def check(
     cargo_features: list[str] | None = None,
     default_features: bool = True,
     shard: str | None = None,
+    lib_list: pathlib.Path | None = None,
 ) -> int:
     """Print the covered/excluded split, then return 0 if the run matched it and 1 if it did not.
 
@@ -1386,6 +1711,11 @@ def check(
     tree partitioned is its own `tests/` — which may be absent, since the lib binary is still
     checked — and the declared ignores held against the run are the entries in its own directory.
     Without `shard` this is the five-member check `--selftest` exercises over `morandi/tests/`.
+
+    When `lib_list` is given (an i686 cell that partitioned `--lib` into one process per module
+    shard), the guard allows multiple invocations of `shard`'s lib binary in `log` and requires
+    that every test in `lib_list` ran exactly once across those shards, with summed ignores equal
+    to `shard`'s declared count.
     """
     packages = (shard,) if shard else MIRI_PACKAGES
     restored = MIRI_SHARD_FEATURES.get(shard, ()) if shard else ()
@@ -1405,7 +1735,8 @@ def check(
               "pass by having nothing to check, which is the defect it exists to catch")
         return 1
 
-    counts, libs, ignored, lib_ignored = ran_counts(log)
+    counts, lib_runs, ignored = ran_counts(log)
+    libs = [(run["path"], run["count"]) for run in lib_runs if run["count"] is not None]
     declared = declared_ignores(tests_dir)
     lib_declared = declared_lib_ignores(packages)
     sources = (
@@ -1449,59 +1780,159 @@ def check(
     aborted = miri_status != 0
     failures: list[str] = []
     notes: list[str] = []
+    expected_lib_tests: list[str] | None = None
 
-    if not libs:
-        (notes if aborted else failures).append(
-            "no lib unit-test binary ran; every cell must interpret one per selected package"
-        )
-    elif len(libs) != len(packages):
-        wider = len(libs) > len(packages)
-        failures.append(
-            f"{len(libs)} lib unit-test binaries ran and these scripts select "
-            f"{len(packages)} package(s) ({', '.join(packages)}), so the selection is "
-            + ("WIDER than they pass — that is #77's mechanism seen from the other end"
-               if wider else
-               "NARROWER than they pass — a package's unit tests stopped being interpreted and "
-               "nothing else would have said so")
-            + "; the binaries were: "
-            + ", ".join(path for path, _ in libs)
-        )
-    elif any(count == 0 for _, count in libs):
-        failures.append(
-            "a lib unit-test binary reported `running 0 tests`: "
-            + ", ".join(path for path, count in libs if count == 0)
-        )
+    if lib_list is not None:
+        if shard is None:
+            failures.append("`--lib-list` requires `--package`")
+        else:
+            try:
+                expected_lib_tests = listed_lib_tests(lib_list, shard)
+            except (OSError, ValueError) as err:
+                (notes if aborted else failures).append(str(err))
 
-    # The per-test half, for the half of a cell that was never asked. Each lib binary's `ignored`
-    # digit is held against what that package's `src/` declares — the check the integration targets
-    # have had since #73's repair and the libraries did not, even though they are the larger part of
-    # what a cell interprets.
-    for path, _ in libs:
-        package = package_of(path, packages)
-        if package is None:
-            failures.append(
-                f"{path}: a lib unit-test binary whose file name matches no selected package "
-                f"({', '.join(packages)}). Cargo names it after the package it belongs to, so "
-                "either the selection is wider than these scripts pass or this guard can no longer "
-                "tell whose unit tests it is reading — and it cannot check a skip count it cannot "
-                "attribute"
-            )
-            continue
-        want = lib_declared.get(package, 0)
-        got = lib_ignored.get(path)
-        if got is None:
+        if not lib_runs:
             (notes if aborted else failures).append(
-                f"{package}: its lib unit-test binary printed no `test result:` line, so this "
-                "guard cannot tell how many of its tests were skipped"
+                "no sharded lib unit-test run appeared in the log"
             )
-        elif got != want:
+        else:
+            for idx, run in enumerate(lib_runs, start=1):
+                path = run["path"]
+                package = package_of(path, packages)
+                if package is None:
+                    failures.append(
+                        f"{path}: shard {idx} ran a lib unit-test binary whose file name matches "
+                        f"no selected package ({', '.join(packages)})"
+                    )
+                if run["count"] is None:
+                    (notes if aborted else failures).append(
+                        f"{path}: shard {idx} printed no `running N tests` line"
+                    )
+                elif run["count"] == 0:
+                    failures.append(
+                        f"{path}: shard {idx} reported `running 0 tests` — an empty shard hides "
+                        "a stale or mismatched filter"
+                    )
+                if run["ignored"] is None:
+                    (notes if aborted else failures).append(
+                        f"{path}: shard {idx} printed no `test result:` line"
+                    )
+                elif (
+                    not aborted
+                    and run["count"] is not None
+                    and len(run["tests"]) != run["count"]
+                ):
+                    failures.append(
+                        f"{path}: shard {idx} declared `running {run['count']} tests` but printed "
+                        f"{len(run['tests'])} individual test outcome line(s)"
+                    )
+
+            executed_pairs = [pair for run in lib_runs for pair in run["tests"]]
+            executed_names = [name for name, _ in executed_pairs]
+            dup_names = sorted(name for name, c in Counter(executed_names).items() if c > 1)
+            if dup_names:
+                failures.append(
+                    f"{len(dup_names)} lib unit test(s) executed in more than one shard: "
+                    + ", ".join(dup_names[:10])
+                )
+            if expected_lib_tests is not None:
+                expected_set = set(expected_lib_tests)
+                executed_set = set(executed_names)
+                unexpected = sorted(executed_set - expected_set)
+                if unexpected:
+                    failures.append(
+                        f"{len(unexpected)} lib unit test(s) ran that were not in `--lib-list`: "
+                        + ", ".join(unexpected[:10])
+                    )
+                missing_tests = sorted(expected_set - executed_set)
+                if missing_tests:
+                    (notes if aborted else failures).append(
+                        f"{len(missing_tests)} listed lib unit test(s) did not run across the "
+                        f"shards: {', '.join(missing_tests[:10])}"
+                    )
+                total_count = sum(run["count"] for run in lib_runs if run["count"] is not None)
+                if not aborted and total_count != len(expected_lib_tests):
+                    failures.append(
+                        f"sharded lib runs reported {total_count} test(s) in total, but "
+                        f"`--lib-list` listed {len(expected_lib_tests)}"
+                    )
+            if shard is not None and not aborted:
+                want = lib_declared.get(shard, 0)
+                total_ignored = sum(
+                    run["ignored"] for run in lib_runs if run["ignored"] is not None
+                )
+                line_ignored = sum(1 for _, st in executed_pairs if st == "ignored")
+                total_count = sum(run["count"] for run in lib_runs if run["count"] is not None)
+                if total_ignored != want:
+                    failures.append(
+                        f"{shard}: sharded lib runs reported {total_ignored} ignored test(s) in "
+                        f"total and its `src/` declares {want}"
+                    )
+                elif line_ignored != total_ignored:
+                    failures.append(
+                        f"{shard}: sharded lib `test result:` lines reported {total_ignored} "
+                        f"ignored test(s) but {line_ignored} individual test line(s) were ignored"
+                    )
+                elif total_count > 0 and total_ignored == total_count:
+                    failures.append(
+                        f"{shard}: all {total_count} sharded lib unit tests were ignored"
+                    )
+    else:
+        if not libs:
+            (notes if aborted else failures).append(
+                "no lib unit-test binary ran; every cell must interpret one per selected package"
+            )
+        elif len(libs) != len(packages):
+            wider = len(libs) > len(packages)
             failures.append(
-                f"{package}: its lib unit-test binary reported {got} ignored test(s) and its "
-                f"`src/` declares {want}. A per-test `#[cfg_attr(miri, ignore)]` on a lib test is "
-                "the quietest coverage cut in this repository — the binary still runs, still "
-                "passes, and one digit moves — so it is counted out of the sources and required to "
-                "match, the same way an integration target's is"
+                f"{len(libs)} lib unit-test binaries ran and these scripts select "
+                f"{len(packages)} package(s) ({', '.join(packages)}), so the selection is "
+                + ("WIDER than they pass — that is #77's mechanism seen from the other end"
+                   if wider else
+                   "NARROWER than they pass — a package's unit tests stopped being interpreted and "
+                   "nothing else would have said so")
+                + "; the binaries were: "
+                + ", ".join(path for path, _ in libs)
             )
+        elif any(count == 0 for _, count in libs):
+            failures.append(
+                "a lib unit-test binary reported `running 0 tests`: "
+                + ", ".join(path for path, count in libs if count == 0)
+            )
+
+        # The per-test half, for the half of a cell that was never asked. Each lib binary's `ignored`
+        # digit is held against what that package's `src/` declares — the check the integration targets
+        # have had since #73's repair and the libraries did not, even though they are the larger part of
+        # what a cell interprets.
+        for run in lib_runs:
+            if run["count"] is None:
+                continue
+            path = run["path"]
+            package = package_of(path, packages)
+            if package is None:
+                failures.append(
+                    f"{path}: a lib unit-test binary whose file name matches no selected package "
+                    f"({', '.join(packages)}). Cargo names it after the package it belongs to, so "
+                    "either the selection is wider than these scripts pass or this guard can no longer "
+                    "tell whose unit tests it is reading — and it cannot check a skip count it cannot "
+                    "attribute"
+                )
+                continue
+            want = lib_declared.get(package, 0)
+            got = run["ignored"]
+            if got is None:
+                (notes if aborted else failures).append(
+                    f"{package}: its lib unit-test binary printed no `test result:` line, so this "
+                    "guard cannot tell how many of its tests were skipped"
+                )
+            elif got != want:
+                failures.append(
+                    f"{package}: its lib unit-test binary reported {got} ignored test(s) and its "
+                    f"`src/` declares {want}. A per-test `#[cfg_attr(miri, ignore)]` on a lib test is "
+                    "the quietest coverage cut in this repository — the binary still runs, still "
+                    "passes, and one digit moves — so it is counted out of the sources and required to "
+                    "match, the same way an integration target's is"
+                )
 
     for name in compiled:
         got = counts.get(name)
@@ -1587,6 +2018,14 @@ def check(
 
     covered = sorted(n for n in compiled if n in counts)
     where = "so far" if aborted else "interpreted"
+    if lib_list is not None:
+        executed_total = sum(len(run["tests"]) for run in lib_runs)
+        listed_total = len(expected_lib_tests) if expected_lib_tests is not None else 0
+        print(f"miri_scope OK: {len(lib_runs)} sharded lib run(s) "
+              f"({executed_total}/{listed_total} listed tests) + "
+              f"{len(covered)} integration targets {where}; {len(excluded)} excluded for the "
+              "recorded reasons and none of them ran")
+        return 0
     # Each selected package's lib count, named rather than summed: a total would hide one package
     # shrinking while another grew, which is the shape this guard exists to refuse.
     lib_counts = " + ".join(str(count) for _, count in libs) if libs else "not reached"
@@ -1651,6 +2090,25 @@ def main() -> int:
         "execute.",
     )
     ap.add_argument(
+        "--print-i686-sharded",
+        action="store_true",
+        help="Print `1` when `--package` partitions its `--lib` tests across module processes on "
+        "`i686-unknown-linux-gnu` (`MIRI_I686_SHARDED_PACKAGES`), or `0` otherwise.",
+    )
+    ap.add_argument(
+        "--plan-i686-shards",
+        action="store_true",
+        help="Read `--lib-list` (captured from `cargo miri test ... --lib -- --list`) and print "
+        "one disjoint module shard's libtest filter arguments per line.",
+    )
+    ap.add_argument(
+        "--lib-list",
+        type=pathlib.Path,
+        help="Output of `cargo miri test ... --lib -- --list` for a sharded i686 cell. Required "
+        "with `--plan-i686-shards`; when passed with `--log`, verifies every listed test ran "
+        "exactly once across the module shards.",
+    )
+    ap.add_argument(
         "--selftest",
         action="store_true",
         help="Prove every branch of the guard can fail, against synthesised logs, and exit. "
@@ -1707,6 +2165,28 @@ def main() -> int:
             print(token)
         return 0
 
+    if args.print_i686_sharded:
+        if not args.package:
+            ap.error("--print-i686-sharded requires --package")
+        print("1" if args.package in MIRI_I686_SHARDED_PACKAGES else "0")
+        return 0
+
+    if args.plan_i686_shards:
+        if not args.package or not args.lib_list:
+            ap.error("--plan-i686-shards requires --package and --lib-list")
+        if not args.lib_list.is_file():
+            print(f"::error::miri_scope: no such lib list: {args.lib_list}", file=sys.stderr)
+            return 1
+        try:
+            listed = listed_lib_tests(args.lib_list, args.package)
+            shards = plan_module_shards(listed)
+        except (OSError, ValueError) as err:
+            print(f"::error::miri_scope: {err}", file=sys.stderr)
+            return 1
+        for shard_args in shards:
+            print(" ".join(shard_args))
+        return 0
+
     if args.selftest:
         return selftest(args.tests_dir, args.manifest)
 
@@ -1726,6 +2206,9 @@ def main() -> int:
     if not args.log.is_file():
         print(f"::error::miri_scope: no such log: {args.log}", file=sys.stderr)
         return 1
+    if args.lib_list is not None and not args.lib_list.is_file():
+        print(f"::error::miri_scope: no such lib list: {args.lib_list}", file=sys.stderr)
+        return 1
 
     return check(
         args.tests_dir,
@@ -1736,6 +2219,7 @@ def main() -> int:
         cargo_features=[f for f in args.cargo_features.split(",") if f],
         default_features=not args.no_default_features,
         shard=args.package,
+        lib_list=args.lib_list,
     )
 
 
