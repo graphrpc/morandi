@@ -1647,7 +1647,54 @@ pub const EXEMPTIONS: &[Exemption] = &[
              `Product.reviews` or a scalar name) passed into the application's reporting hook, \
              not a GraphQL document. `Resolver` carries no source type parameter.",
   },
+  // ── `morandi-wasm`: UTF-16 WebAssembly editor bindings ─────────────────────────────────────
+  Exemption {
+    module: "morandi_wasm",
+    entry: "tokenize",
+    param: "source",
+    kind: Kind::Structural,
+    issue: None,
+    reason: WASM_UTF16_TEXT,
+  },
+  Exemption {
+    module: "morandi_wasm",
+    entry: "analyze",
+    param: "source",
+    kind: Kind::Structural,
+    issue: None,
+    reason: WASM_UTF16_TEXT,
+  },
+  Exemption {
+    module: "morandi_wasm",
+    entry: "analyze_document",
+    param: "source",
+    kind: Kind::Structural,
+    issue: None,
+    reason: WASM_UTF16_TEXT,
+  },
+  Exemption {
+    module: "morandi_wasm",
+    entry: "analyze_schema",
+    param: "source",
+    kind: Kind::Structural,
+    issue: None,
+    reason: WASM_UTF16_TEXT,
+  },
+  Exemption {
+    module: "morandi_wasm",
+    entry: "analyze_mixed",
+    param: "source",
+    kind: Kind::Structural,
+    issue: None,
+    reason: WASM_UTF16_TEXT,
+  },
 ];
+
+/// UTF-8 source text passed across the JavaScript / WebAssembly bridge for UTF-16 span mapping.
+const WASM_UTF16_TEXT: &str = "Browser and WebAssembly editor bindings convert every token and \
+   diagnostic span to UTF-16 code-unit offsets over validated UTF-8 text (`&str`) bridged from \
+   JavaScript strings via `wasm-bindgen`; non-UTF-8 byte slices have no well-defined UTF-16 \
+   code-unit mapping, and `wasm-bindgen` exports cannot be generic over a source trait.";
 
 /// An HTTP header field name (RFC 9110 §5.1) passed to `graphql-http-proto`.
 const HTTP_HEADER_NAME: &str = "An HTTP header field name (RFC 9110 token) used for request header \

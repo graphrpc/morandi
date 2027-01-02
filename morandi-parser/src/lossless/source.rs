@@ -199,6 +199,7 @@ impl Refused {
   /// Written as a comparison rather than as a second `try_from` so a 32-bit target compiles it
   /// without a lint about a conversion that cannot fail.
   #[inline]
+  #[allow(clippy::absurd_extreme_comparisons)]
   pub const fn for_source_len(source_len: usize) -> Option<Self> {
     if source_len > Self::MAX_SOURCE_LEN {
       Some(Self::SourceTooLong(SourceTooLong::new(

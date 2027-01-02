@@ -994,6 +994,17 @@ pub const EXEMPTIONS: &[Exemption] = &[
              program's schema. Like `morandi_codegen::build::Failed`, it is a rendered verdict \
              whose underlying parser and schema errors already answer `Diagnose`.",
   },
+  Exemption {
+    path: "morandi_wasm::Diagnostic",
+    kind: Kind::NotDiagnostic,
+    element: None,
+    issue: None,
+    reason: "A serialized UTF-16 browser DTO projected from `GraphqlxLosslessErrorValue`'s \
+             `Diagnose` output (plain-word message, optional help, code, severity, and UTF-16 \
+             line/column span) for JavaScript editors. It is a rendered JSON boundary record \
+             rather than a Rust parser error type, and `morandi-wasm` is outside the `morandi` \
+             facade crate.",
+  },
 ];
 
 /// Refuses a table that would let a type through without an argument.

@@ -233,6 +233,28 @@ pub fn parse_document_from_with_limits<Src: LosslessSource + ?Sized>(
   document_root_from(src, LosslessState::new(limits))
 }
 
+/// [`parse_document_from_with_limits`], lending each error diagnostic to `lend` in order while it
+/// still borrows the source.
+///
+/// A [`Parse`] keeps only each diagnostic's span and severity so it can outlive the input. This
+/// door hands `lend` every [`GraphqlxLosslessErrorValue`] the parse records — carrying its
+/// [`Diagnose`](tokora::diagnostic::Diagnose) code, plain-word message, and help text — before
+/// returning the same lossless tree.
+pub fn parse_document_from_reporting<Src: LosslessSource + ?Sized>(
+  src: &Src,
+  limits: LosslessLimits,
+  lend: impl FnMut(&GraphqlxLosslessErrorValue<&str>),
+) -> Result<Parse, Refused> {
+  LosslessSource::lossless_view(src).as_text().map(|text| {
+    parse_lossless_document(
+      text,
+      LosslessState::new(limits),
+      super::document::document,
+      lend,
+    )
+  })
+}
+
 /// Parse a source as a GraphQLx **type-system** (SDL-only) document, losslessly.
 ///
 /// [`parse_document`]'s root without the executable half: the tree that
@@ -283,6 +305,25 @@ pub fn parse_type_system_document_from_with_limits<Src: LosslessSource + ?Sized>
   type_system_document_root_from(src, LosslessState::new(limits))
 }
 
+/// [`parse_type_system_document_from_with_limits`], lending each error diagnostic to `lend` in
+/// order while it still borrows the source.
+///
+/// See [`parse_document_from_reporting`] for what `lend` receives.
+pub fn parse_type_system_document_from_reporting<Src: LosslessSource + ?Sized>(
+  src: &Src,
+  limits: LosslessLimits,
+  lend: impl FnMut(&GraphqlxLosslessErrorValue<&str>),
+) -> Result<Parse, Refused> {
+  LosslessSource::lossless_view(src).as_text().map(|text| {
+    parse_lossless_document(
+      text,
+      LosslessState::new(limits),
+      super::document::type_system_document,
+      lend,
+    )
+  })
+}
+
 /// Parse a source as a GraphQLx **executable** document, losslessly.
 ///
 /// [`parse_type_system_document`]'s mirror: `UseOrExecutableDefinition+`, the tree
@@ -325,6 +366,25 @@ pub fn parse_executable_document_from_with_limits<Src: LosslessSource + ?Sized>(
   limits: LosslessLimits,
 ) -> Result<Parse, Refused> {
   executable_document_root_from(src, LosslessState::new(limits))
+}
+
+/// [`parse_executable_document_from_with_limits`], lending each error diagnostic to `lend` in
+/// order while it still borrows the source.
+///
+/// See [`parse_document_from_reporting`] for what `lend` receives.
+pub fn parse_executable_document_from_reporting<Src: LosslessSource + ?Sized>(
+  src: &Src,
+  limits: LosslessLimits,
+  lend: impl FnMut(&GraphqlxLosslessErrorValue<&str>),
+) -> Result<Parse, Refused> {
+  LosslessSource::lossless_view(src).as_text().map(|text| {
+    parse_lossless_document(
+      text,
+      LosslessState::new(limits),
+      super::executable::executable_document,
+      lend,
+    )
+  })
 }
 
 /// Nodes that no production opens, for `tests/lossless_x_runner.rs`.
