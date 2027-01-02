@@ -71,6 +71,10 @@ name = "driver"
 required-features = ["tokio"]
 
 [[test]]
+name = "http_audits"
+required-features = ["tokio", "smol"]
+
+[[test]]
 name = "provider_by_default"
 required-features = ["tls-aws-lc-rs", "tls-ring"]
 
