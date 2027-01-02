@@ -1,4 +1,8 @@
 #![doc = include_str!("../README.md")]
+#![doc(
+  html_logo_url = "https://raw.githubusercontent.com/graphrpc/morandi/main/art/logo.webp",
+  html_favicon_url = "https://raw.githubusercontent.com/graphrpc/morandi/main/art/logo_72x72.png"
+)]
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
