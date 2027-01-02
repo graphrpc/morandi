@@ -2,6 +2,7 @@
 //! the whole output it expects.
 
 mod app;
+mod audits;
 mod auth;
 mod clock;
 mod cors;
