@@ -16,11 +16,11 @@ use tokora::{
 };
 
 use super::{
-  GraphqlxContext, GraphqlxInput, graphqlx_api, leading_path_separator, name_at_head, path,
-  relative_path, unexpected,
+  GraphqlxContext, GraphqlxInput, enclosed, graphqlx_api, leading_path_separator, name_at_head,
+  path, relative_path, unexpected,
 };
 use crate::{
-  combinator::{Enclosed, enclosed, nest, not_closed},
+  combinator::{Enclosed, nest, not_closed},
   graphqlx::{
     ast::{DefinitionTypePath, Path, Type, TypeGenerics},
     error::{Expectation, GraphqlxError as Error},

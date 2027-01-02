@@ -6251,10 +6251,7 @@ mod lossless {
   }
 
   /// A text with no definition is refused as an unexpected end of input in both layers, at every
-  /// root, where the syntactic layer's repetition reported its failed minimum as `invalid-syntax`.
-  /// Where the text is empty both layers say it at the same offset; where it is trivia alone the
-  /// lossless layer says it past the trivia and the syntactic layer, which reads none, where its
-  /// last token ended.
+  /// root, at the end of the source text (both on empty text and behind trailing trivia).
   #[test]
   fn an_empty_document_is_one_code_in_both_layers() {
     const END: &str = "morandi::syntax::unexpected-end-of-input";
@@ -6283,17 +6280,17 @@ mod lossless {
       );
       assert_eq!(
         syntactic_first(text),
-        Some((String::from(END), 0..0)),
+        Some((String::from(END), end..end)),
         "{text:?}"
       );
       assert_eq!(
         syntactic_first_mixed(text).map(|(code, span, _)| (code, span)),
-        Some((String::from(END), 0..0)),
+        Some((String::from(END), end..end)),
         "{text:?}"
       );
       assert_eq!(
         syntactic_first_executable(text),
-        Some((String::from(END), 0..0)),
+        Some((String::from(END), end..end)),
         "{text:?}"
       );
     }
