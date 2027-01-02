@@ -9,6 +9,7 @@ pub(crate) mod reads;
 mod requests;
 mod root_stack;
 pub(crate) mod shop;
+mod spec_musts;
 mod turns;
 mod values;
 mod variables;
