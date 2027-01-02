@@ -153,7 +153,7 @@ name: Miri
 # `MIRI_PACKAGES`, and the remaining seven publishable crates are recorded in `MIRI_NOT_SELECTED`
 # (six carry no production `unsafe` of their own, and `morandi-resolver` is interpreted under both
 # aliasing models plus its defect plants by `.github/workflows/resolver.yml`). Of the selected
-# members' own fourteen targets the cells build seven, and 40 of the tests inside the targets and
+# members' own fifteen targets the cells build eight, and 40 of the tests inside the targets and
 # libraries the guard declares are skipped. All of it is derived and all of it is printed by
 # `ci/miri_scope.py`: per cell at its end, and for `morandi/tests/`, the fixture `--selftest`
 # partitions, before every cell starts:
@@ -172,7 +172,7 @@ name: Miri
 #       with `not(miri)`; and `morandi-compiler`'s `introspection_allocation` (behind
 #       `introspection`) and `schema_error_allocation` (`not(miri)`).
 #       Excluded / compiled per cell: morandi-lexer 0/1, morandi-parser 5/2, morandi-compiler 2/2,
-#       morandi-proto 0/2.
+#       morandi-proto 0/3.
 #   40  individual tests, not targets, all inside what the cells build:
 #
 #       * `morandi-proto`'s `response::tests::a_deep_path_costs_its_depth_in_links_and_not_its_
