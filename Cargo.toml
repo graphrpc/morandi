@@ -97,7 +97,7 @@ members = [
 # glob cannot swallow it. `ci/noalloc/` is excluded for the same reason: no other member's features
 # may unify into its `morandi`. `graphql-http-proto/fuzz` is built by nightly, with a sanitizer, and
 # carries its own `[workspace]` table too.
-exclude = ["ci/downstream", "ci/noalloc", "graphql-http-proto/fuzz"]
+exclude = ["ci/downstream", "ci/noalloc", "graphql-http-proto/fuzz", "oracles/random-graphql"]
 
 resolver = "3"
 
