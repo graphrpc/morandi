@@ -3,7 +3,101 @@
 use js_sys::Uint32Array;
 use wasm_bindgen::prelude::wasm_bindgen;
 
-use crate::{Analysis, TokenKind, analyze_document, analyze_mixed, analyze_schema, tokenize};
+use crate::{
+  Analysis, Pane, TokenKind, Workspace, analyze_document, analyze_mixed, analyze_schema,
+  check_workspace, tokenize,
+};
+
+fn parse_pane(pane: &str) -> Pane {
+  match pane {
+    "schema" => Pane::Schema,
+    _ => Pane::Document,
+  }
+}
+
+/// Stateful browser workspace holding a compiled `morandi-compiler` schema + document pair along
+/// with lossless syntax tokens, hover lookup, cursor completion, and browsable schema docs.
+#[wasm_bindgen]
+pub struct WorkspaceSession {
+  inner: Workspace,
+}
+
+#[wasm_bindgen]
+impl WorkspaceSession {
+  /// Compiles `schema` and `document` together in one pass.
+  #[wasm_bindgen(constructor)]
+  pub fn new(schema: &str, document: &str) -> Self {
+    Self {
+      inner: Workspace::new(schema, document),
+    }
+  }
+
+  /// Replaces the schema and document texts and re-runs `morandi-compiler`.
+  #[wasm_bindgen]
+  pub fn update(&mut self, schema: &str, document: &str) {
+    self.inner = Workspace::new(schema, document);
+  }
+
+  /// Packed UTF-16 syntax tokens for the schema pane.
+  #[wasm_bindgen]
+  pub fn schema_tokens(&self) -> Uint32Array {
+    Uint32Array::from(self.inner.schema_tokens())
+  }
+
+  /// Packed UTF-16 syntax tokens for the document pane.
+  #[wasm_bindgen]
+  pub fn document_tokens(&self) -> Uint32Array {
+    Uint32Array::from(self.inner.document_tokens())
+  }
+
+  /// Compiler diagnostics, secondary labels, and clickable suggestions serialized as compact JSON.
+  #[wasm_bindgen]
+  pub fn diagnostics_json(&self) -> String {
+    self.inner.report().to_json()
+  }
+
+  /// Browsable schema documentation extracted from `morandi-compiler`'s model as compact JSON.
+  #[wasm_bindgen]
+  pub fn schema_docs_json(&self) -> String {
+    self.inner.schema_docs().to_json()
+  }
+
+  /// Hover card for `pane` (`"document"` or `"schema"`) at `utf16_offset`, or `"null"`.
+  #[wasm_bindgen]
+  pub fn hover_json(&self, pane: &str, utf16_offset: u32) -> String {
+    match self.inner.hover(parse_pane(pane), utf16_offset) {
+      Some(info) => info.to_json(),
+      None => String::from("null"),
+    }
+  }
+
+  /// Cursor completions for `pane` (`"document"` or `"schema"`) at `utf16_offset` as compact JSON.
+  #[wasm_bindgen]
+  pub fn complete_json(&self, pane: &str, utf16_offset: u32) -> String {
+    self
+      .inner
+      .complete(parse_pane(pane), utf16_offset)
+      .to_json()
+  }
+
+  /// Whether `morandi-compiler` accepted the workspace with zero errors.
+  #[wasm_bindgen]
+  pub fn is_ok(&self) -> bool {
+    self.inner.compiler_analysis().is_ok()
+  }
+
+  /// Total error count reported by `morandi-compiler`.
+  #[wasm_bindgen]
+  pub fn error_count(&self) -> u32 {
+    u32::try_from(self.inner.compiler_analysis().diagnostics().error_count()).unwrap_or(u32::MAX)
+  }
+}
+
+/// Stateless semantic + syntax check of `schema` and `document` returning compact JSON.
+#[wasm_bindgen(js_name = check_workspace)]
+pub fn wasm_check_workspace(schema: &str, document: &str) -> String {
+  check_workspace(schema, document).to_json()
+}
 
 /// Owned single-pass analysis result returned to JavaScript so an editor can fetch both packed
 /// syntax tokens and JSON diagnostics from one lossless parse.

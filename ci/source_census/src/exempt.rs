@@ -1688,6 +1688,22 @@ pub const EXEMPTIONS: &[Exemption] = &[
     issue: None,
     reason: WASM_UTF16_TEXT,
   },
+  Exemption {
+    module: "morandi_wasm",
+    entry: "check_workspace",
+    param: "*",
+    kind: Kind::Structural,
+    issue: None,
+    reason: WASM_UTF16_TEXT,
+  },
+  Exemption {
+    module: "morandi_wasm::workspace",
+    entry: "Workspace::new",
+    param: "*",
+    kind: Kind::Structural,
+    issue: None,
+    reason: WASM_UTF16_TEXT,
+  },
 ];
 
 /// UTF-8 source text passed across the JavaScript / WebAssembly bridge for UTF-16 span mapping.
