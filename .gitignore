@@ -37,3 +37,5 @@
 /ci/introspection-parity/node_modules/
 # The same for the clients that the reactor's audit server is run against.
 /morandi-reactor/oracles/node_modules/
+# The same for the random differential oracle's pinned graphql-js install.
+/oracles/random-graphql/node_modules/
