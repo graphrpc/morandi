@@ -127,11 +127,15 @@ fn directive_application_lookup_is_linear() {
 /// Looking up fields of an input object literal under a type parameter scales sub-quadratically.
 #[test]
 fn open_input_object_field_lookup_is_not_quadratic() {
-  let (small_n, large_n) = (32usize, 512usize);
+  let (small_n, large_n) = if cfg!(miri) {
+    (16usize, 128usize)
+  } else {
+    (32usize, 512usize)
+  };
   let (small_sdl, small) = lowered_work(&input_object_literal_schema(small_n));
   let (large_sdl, large) = lowered_work(&input_object_literal_schema(large_n));
   assert!(small_sdl.contains("f0000: 1"));
-  assert!(large_sdl.contains("f0511: 1"));
+  assert!(large_sdl.contains(&format!("f{:04}: 1", large_n - 1)));
   assert!(small.member_comparisons > 0);
   // A quadratic scan performs n*(n+1)/2 = 131,328 comparisons at n=512 (~248x the n=32 count).
   let quadratic = (large_n as u64) * (large_n as u64 + 1) / 2;
@@ -151,7 +155,11 @@ fn open_input_object_field_lookup_is_not_quadratic() {
 /// Looking up enum values in a literal under a type parameter scales sub-quadratically.
 #[test]
 fn open_enum_value_lookup_is_not_quadratic() {
-  let (small_n, large_n) = (32usize, 512usize);
+  let (small_n, large_n) = if cfg!(miri) {
+    (16usize, 64usize)
+  } else {
+    (32usize, 512usize)
+  };
   let (small_sdl, small) = lowered_work(&enum_literal_schema(small_n));
   let (large_sdl, large) = lowered_work(&enum_literal_schema(large_n));
   assert!(small_sdl.contains("v: [E] = ["));
@@ -381,8 +389,13 @@ fn literal_default_honors_max_nesting_depth() {
 /// per shared literal table row rather than once per emitted copy.
 #[test]
 fn converted_object_caches_shared_custom_scalar_literals() {
-  let pad = " ".repeat(16 * 1024);
-  let copies: Vec<&str> = core::iter::repeat_n("SEED", 64).collect();
+  let (pad_bytes, copy_count) = if cfg!(miri) {
+    (256usize, 8usize)
+  } else {
+    (16 * 1024, 64)
+  };
+  let pad = " ".repeat(pad_bytes);
+  let copies: Vec<&str> = core::iter::repeat_n("SEED", copy_count).collect();
   let source = format!(
     "scalar Json\n\
      input Cell<T = f32> {{\n\
@@ -399,7 +412,7 @@ fn converted_object_caches_shared_custom_scalar_literals() {
   let (sdl, work) = lowered_work(&source);
   assert_eq!(work.literal_parses, 1, "{work:?}");
   let expected_entry = "{x: 16777216.0, raw: [1], tag: 1}";
-  assert_eq!(sdl.matches(expected_entry).count(), 64, "{sdl}");
+  assert_eq!(sdl.matches(expected_entry).count(), copy_count, "{sdl}");
 
   // A shared unspellable custom-scalar literal is also refused cleanly across converted uses.
   let bad = "\

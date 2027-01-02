@@ -36,10 +36,11 @@ fn ticks(text: &str) -> u64 {
 
 /// Whether twice the program takes no more than twice the steps, a tenth allowed.
 fn linear(program: impl Fn(usize) -> String) {
-  let (small, large) = (ticks(&program(256)), ticks(&program(512)));
+  let (small_n, large_n) = if cfg!(miri) { (16, 32) } else { (256, 512) };
+  let (small, large) = (ticks(&program(small_n)), ticks(&program(large_n)));
   assert!(
     large * 10 <= small * 22,
-    "{small} steps for 256, and {large} for 512"
+    "{small} steps for {small_n}, and {large} for {large_n}"
   );
 }
 

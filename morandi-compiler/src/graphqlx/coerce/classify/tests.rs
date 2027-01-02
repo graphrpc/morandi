@@ -4,6 +4,14 @@
 //! nothing else of the node's syntactic kind. These tests hold the sources to that: a function that
 //! names `RawKind::` outside `classify.rs` is one that reads a leaf, or one of the few that go
 //! through a literal without deciding what it is.
+//!
+//! # Under Miri
+//!
+//! Both tests here carry `#[cfg_attr(miri, ignore)]` for their kind: they are pure source-text
+//! censuses scanning `include_str!` files line-by-line in a crate that forbids `unsafe`, with no
+//! runtime compiler execution or undefined-behaviour question. Under Stacked Borrows on
+//! `x86_64-unknown-linux-gnu` (`2027-01-01`), `what_a_node_is_written_as_is_read_by_leaf_readers_alone`
+//! took 1,229.6 s and `no_function_is_told_who_pays` took 121.3 s.
 
 use std::vec::Vec;
 
@@ -111,6 +119,12 @@ fn declared(line: &str) -> Option<&str> {
   (modifiers && !name.is_empty()).then_some(name)
 }
 
+#[cfg_attr(
+  miri,
+  ignore = "source-text census scanning `include_str!` files line-by-line in a crate that forbids \
+            `unsafe`; no runtime compiler execution or undefined-behaviour question (1,229.6 s \
+            under Stacked Borrows on x86_64-unknown-linux-gnu)"
+)]
 #[test]
 fn what_a_node_is_written_as_is_read_by_leaf_readers_alone() {
   for &(file, source, readers) in SOURCES {
@@ -139,6 +153,12 @@ fn what_a_node_is_written_as_is_read_by_leaf_readers_alone() {
   }
 }
 
+#[cfg_attr(
+  miri,
+  ignore = "source-text census scanning `include_str!` files line-by-line in a crate that forbids \
+            `unsafe`; no runtime compiler execution or undefined-behaviour question (121.3 s \
+            under Stacked Borrows on x86_64-unknown-linux-gnu)"
+)]
 #[test]
 fn no_function_is_told_who_pays() {
   for &(file, source, _) in SOURCES {
