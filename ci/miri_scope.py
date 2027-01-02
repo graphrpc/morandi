@@ -235,6 +235,8 @@ WORKFLOW = REPO_ROOT / ".github" / "workflows" / "miri.yml"
 #                                            the hash's four output properties
 #   morandi-compiler/src/graphqlx/coerce/classify/tests.rs
 #                                            two source-text censuses over coercion sources
+#   morandi-compiler/src/graphqlx/select/plan/tests.rs
+#                                            a linear-time complexity gate over two 1 000 000-element sets
 MIRI_DECLARED_IGNORES = {
     "morandi-proto/src/response/tests.rs": 2,
     "morandi-proto/src/execute/tests.rs": 21,
@@ -244,6 +246,7 @@ MIRI_DECLARED_IGNORES = {
     "morandi-compiler/src/schema/builder/tests.rs": 1,
     "morandi-compiler/src/schema/repr/name/tests.rs": 4,
     "morandi-compiler/src/graphqlx/coerce/classify/tests.rs": 2,
+    "morandi-compiler/src/graphqlx/select/plan/tests.rs": 1,
 }
 
 # The same decision as one number, because `.github/workflows/miri.yml` states a total and every

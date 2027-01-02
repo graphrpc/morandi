@@ -1,4 +1,11 @@
 //! What it costs to hold the ways to a field against one another.
+//!
+//! # Under Miri
+//!
+//! `two_long_sets_are_joined_in_one_pass` carries `#[cfg_attr(miri, ignore)]` for its kind: it is a
+//! linear-time complexity gate merging two 1,000,000-element sets in a crate that forbids `unsafe`,
+//! not a question of undefined behaviour. `Ways::keep` and `Ways::with` are covered under Miri by
+//! `the_variables_of_a_way_are_paid_for`.
 
 use std::vec::Vec;
 
@@ -138,8 +145,13 @@ fn the_variables_of_a_way_are_paid_for() {
 
 /// Two long sets are joined in one pass, however their variables lie to one another: to put each of
 /// the first ones of these in its place among the others would take minutes.
+#[cfg_attr(
+  miri,
+  ignore = "linear-time complexity gate over two 1,000,000-element sets in a crate that forbids \
+            `unsafe`; `Ways::keep` and `Ways::with` are covered under Miri by \
+            `the_variables_of_a_way_are_paid_for`"
+)]
 #[test]
-#[cfg_attr(miri, ignore = "the sets are long")]
 fn two_long_sets_are_joined_in_one_pass() {
   const MANY: u32 = 1_000_000;
   let all = asks(2 * MANY, 0);
