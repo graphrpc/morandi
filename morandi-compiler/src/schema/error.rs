@@ -69,12 +69,18 @@ pub enum SchemaErrorKind {
   /// root at all is still [`MissingQueryRootOperationType`](Self::MissingQueryRootOperationType)
   /// beside this.
   SchemaExtensionWithoutSchema,
-  /// A definition redefines an introspection type (draft §3.3).
+  /// A definition redefines an introspection type, or a non-scalar definition or extension uses
+  /// the name of one of the five built-in scalars (draft §3.3, §3.5).
   ///
-  /// The five built-in scalars and the five specified directives are *not* in this class: a
-  /// document that spells one out replaces it, which is what makes a printed schema re-readable.
-  /// A built-in scalar spelled out is still the specification's, though, so it takes no
-  /// `@specifiedBy`: that is [`SpecifiedByOnBuiltInScalar`](Self::SpecifiedByOnBuiltInScalar).
+  /// The five built-in scalars (`Int`, `Float`, `String`, `Boolean`, `ID`) and the five specified
+  /// directives are replaceable when spelled with their own kind: a document that writes
+  /// `scalar Int` or `extend scalar Int` replaces or extends the built-in scalar, which is what
+  /// makes a printed schema re-readable. A built-in scalar spelled out is still the
+  /// specification's, though, so it takes no `@specifiedBy`: that is
+  /// [`SpecifiedByOnBuiltInScalar`](Self::SpecifiedByOnBuiltInScalar). Defining or extending one
+  /// of the five names as an object, interface, union, enum, or input object is refused here
+  /// before its body is read, leaving the built-in scalar intact so no downstream cascade follows.
+  ///
   /// The introspection types are `__`-prefixed and injected unconditionally, so a definition of
   /// one is a genuine collision. An extension of one may add directives and nothing else: one that
   /// adds more is [`IntrospectionTypeExtension`](Self::IntrospectionTypeExtension).
@@ -558,7 +564,7 @@ impl SchemaErrorKind {
       Self::UndefinedExtensionTarget => "extension target is not defined",
       Self::ExtensionKindMismatch => "extension does not match the kind of the type it extends",
       Self::SchemaExtensionWithoutSchema => "schema extension has no schema to extend",
-      Self::RedefinedBuiltInType => "redefinition of an introspection type",
+      Self::RedefinedBuiltInType => "redefinition of a built-in type",
       Self::IntrospectionTypeExtension => "introspection type extension adds more than directives",
       Self::ReservedTypeName => "type name is reserved for introspection",
       Self::UndefinedType => "undefined type",
@@ -919,7 +925,7 @@ impl SchemaErrorKind {
         "`extend schema` adds to a schema the document defines: write a `schema` definition, or define the `Query` type that omitting one presumes.",
       ),
       Self::RedefinedBuiltInType => Some(
-        "the `__`-prefixed introspection types are injected by every build and cannot be replaced.",
+        "the `__`-prefixed introspection types cannot be replaced, and the five built-in scalars (`Int`, `Float`, `String`, `Boolean`, `ID`) cannot be defined or extended as another kind.",
       ),
       Self::IntrospectionTypeExtension => Some(
         "an extension may add directives to an introspection type and nothing else; the `__`-prefixed types are the introspection system the specification defines.",

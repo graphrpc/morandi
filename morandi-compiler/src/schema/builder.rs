@@ -3565,6 +3565,21 @@ impl SchemaBuilder {
   ) where
     S: AsRef<[u8]>,
   {
+    // A built-in scalar name may be spelled out as a `scalar` (which replaces the injected one),
+    // but defining it as any other kind is refused immediately before its body is read so the
+    // built-in scalar stays intact and no downstream cascade follows.
+    if !built_in
+      && let Some(name) = non_scalar_definition_name(definition)
+      && let Some(subject) = built_in_scalar_name(name.source().as_ref())
+    {
+      self.errors.push(
+        SchemaErrorKind::RedefinedBuiltInType,
+        subject,
+        *name.as_span(),
+        self.document,
+      );
+      return;
+    }
     match definition {
       TypeDefinition::Scalar(def) => self.scalar(def, description, built_in),
       TypeDefinition::Object(def) => self.object(def, description, built_in),
@@ -4449,6 +4464,21 @@ impl SchemaBuilder {
   where
     S: AsRef<[u8]>,
   {
+    // Non-scalar extensions of the five built-in scalar names follow the same rule as non-scalar
+    // definitions: refused at the target name before reading the body, leaving
+    // `extend scalar <Name>` alone as the valid form.
+    if let TypeSystemExtension::Type(ty) = extension
+      && let Some(name) = non_scalar_extension_name(ty)
+      && let Some(subject) = built_in_scalar_name(name.source().as_ref())
+    {
+      self.errors.push(
+        SchemaErrorKind::RedefinedBuiltInType,
+        subject,
+        *name.as_span(),
+        self.document,
+      );
+      return;
+    }
     let mut raw = RawExtension::default();
     match extension {
       TypeSystemExtension::Schema(schema) => {
@@ -5044,8 +5074,10 @@ impl SchemaBuilder {
       }
     }
 
-    // Built-in scalars and directives are replaceable: a document that spells one out keeps its
-    // own, which is what makes a printed schema re-readable.
+    // Built-in scalars and directives are replaceable when spelled out with their own kind: a
+    // document that writes `scalar Int` keeps its own, which is what makes a printed schema
+    // re-readable. Any non-scalar definition of a built-in scalar name was already refused and
+    // dropped at ingest, so injection still installs the built-in scalar in its place.
     for entry in built_ins.scalars.definitions() {
       let TypeSystemDefinitionOrExtension::Definition(described) = entry else {
         continue;
@@ -9396,6 +9428,41 @@ fn map_location(location: &Location) -> Option<DirectiveLocation> {
 
 #[cfg(test)]
 mod tests;
+
+/// The canonical name of a built-in scalar, or `None` for any other spelling.
+fn built_in_scalar_name(bytes: &[u8]) -> Option<&'static str> {
+  match BuiltInScalar::from_name(bytes)? {
+    BuiltInScalar::Int => Some("Int"),
+    BuiltInScalar::Float => Some("Float"),
+    BuiltInScalar::String => Some("String"),
+    BuiltInScalar::Boolean => Some("Boolean"),
+    BuiltInScalar::Id => Some("ID"),
+  }
+}
+
+/// The name of a non-scalar type definition, or `None` for a scalar definition.
+fn non_scalar_definition_name<S>(definition: &TypeDefinition<S>) -> Option<&Name<S>> {
+  match definition {
+    TypeDefinition::Scalar(_) => None,
+    TypeDefinition::Object(def) => Some(def.name()),
+    TypeDefinition::Interface(def) => Some(def.name()),
+    TypeDefinition::Union(def) => Some(def.name()),
+    TypeDefinition::Enum(def) => Some(def.name()),
+    TypeDefinition::InputObject(def) => Some(def.name()),
+  }
+}
+
+/// The target name of a non-scalar type extension, or `None` for a scalar extension.
+fn non_scalar_extension_name<S>(extension: &TypeExtension<S>) -> Option<&Name<S>> {
+  match extension {
+    TypeExtension::Scalar(_) => None,
+    TypeExtension::Object(def) => Some(def.name()),
+    TypeExtension::Interface(def) => Some(def.name()),
+    TypeExtension::Union(def) => Some(def.name()),
+    TypeExtension::Enum(def) => Some(def.name()),
+    TypeExtension::InputObject(def) => Some(def.name()),
+  }
+}
 
 /// The name of a type definition, as a `&str` over the built-in SDL's `&'static str` source.
 ///
