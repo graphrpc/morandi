@@ -10,7 +10,7 @@ use morandi::{
     ModuleId, Namespace, Options, Origin, Package, PackageId, PackageKind, Primitive, SourceFile,
     SourceId, Tier, analyze,
   },
-  diagnostic::{Diagnose, Location},
+  diagnostic::{Diagnose, Location, Severity},
   lexer::tokora::SimpleSpan,
 };
 
@@ -579,4 +579,78 @@ fn only_the_first_scalar_of_a_graphql_name_replaces_and_only_a_scalar() {
     .expect("the first `Int` replaces `i32`");
   assert_eq!(model.def(int).location(), at(schema, text, "Int", 0));
   assert_eq!(model.builtins().primitive(Primitive::F64), None);
+}
+
+#[test]
+fn prelude_shadowing_and_built_in_scalar_extensions() {
+  // All five GraphQL built-in scalar names replace their `core`/`alloc` definitions in the root
+  // module, and directives-only scalar extensions in the root package are accepted.
+  let root_scalars = "type Query { i: Int f: Float s: String b: Boolean id: ID }\n\
+                      directive @tag on SCALAR\n\
+                      scalar Int\nscalar Float\nscalar String\nscalar Boolean\nscalar ID\n\
+                      extend scalar Int @tag\nextend scalar Float @tag\n\
+                      extend scalar String @tag\nextend scalar Boolean @tag\n\
+                      extend scalar ID @tag\n";
+  let root = package("app", Layout::Flat, &[("schema.graphqlx", root_scalars)]);
+  let analysis = analyze(&root, &[], &Limits::new(), &Options::new());
+  assert!(analysis.is_ok(), "{:#?}", analysis.diagnostics());
+  assert!(analysis.diagnostics().is_empty());
+
+  // Declaring prelude primitive names warns `shadowed-primitive` without failing the analysis,
+  // whereas non-primitive prelude types shadow silently.
+  let shadowed = "type Query { ok: Int }\n\
+                  type i32 { a: Int }\n\
+                  type bool { a: Int }\n\
+                  type string { a: Int }\n\
+                  type bytes { a: Int }\n\
+                  type NonZeroU32 { a: Int }\n\
+                  type Tier { a: Int }\n\
+                  type MapKey { a: Int }\n\
+                  type TypeRef { a: Int }\n\
+                  type NonZero { a: Int }\n\
+                  type BTreeMap { a: Int }\n\
+                  type HashMap { a: Int }\n";
+  let root = package("app", Layout::Flat, &[("schema.graphqlx", shadowed)]);
+  let analysis = analyze(&root, &[], &Limits::new(), &Options::new());
+  assert!(analysis.is_ok(), "{:#?}", analysis.diagnostics());
+  let warnings: Vec<(&str, Severity)> = analysis
+    .diagnostics()
+    .iter()
+    .map(|diagnostic: &Diagnostic| (diagnostic.code().as_str(), diagnostic.severity()))
+    .collect();
+  assert_eq!(
+    warnings,
+    [
+      ("morandi::graphqlx::shadowed-primitive", Severity::Warning),
+      ("morandi::graphqlx::shadowed-primitive", Severity::Warning),
+      ("morandi::graphqlx::shadowed-primitive", Severity::Warning),
+      ("morandi::graphqlx::shadowed-primitive", Severity::Warning),
+      ("morandi::graphqlx::shadowed-primitive", Severity::Warning),
+    ]
+  );
+
+  // Non-scalar extensions of the five built-in scalars without a local shadowing definition fail
+  // with `extension-kind-mismatch` against the prelude scalar.
+  for (name, extension) in [
+    ("Int", "extend type Int { x: String }\n"),
+    ("Float", "extend input Float { x: Int }\n"),
+    ("String", "extend interface String { x: Int }\n"),
+    ("Boolean", "extend enum Boolean { YES }\n"),
+    ("ID", "extend union ID = Query\n"),
+  ] {
+    let text = format!("type Query {{ ok: Int }}\n{extension}");
+    let root = Package::new("app", Layout::Flat, Tier::Std)
+      .with_files([SourceFile::new("schema.graphqlx", text.as_str())]);
+    let analysis = analyze(&root, &[], &Limits::new(), &Options::new());
+    let codes: Vec<&str> = analysis
+      .diagnostics()
+      .iter()
+      .map(|diagnostic: &Diagnostic| diagnostic.code().as_str())
+      .collect();
+    assert_eq!(
+      codes,
+      ["morandi::schema::extension-kind-mismatch"],
+      "{name}: {codes:?}"
+    );
+  }
 }

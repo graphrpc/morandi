@@ -12,11 +12,14 @@
 //! # Why the built-in scalars and directives are conditional
 //!
 //! `Int`, `Float`, `String`, `Boolean`, `ID` and the five specified directives are injected only
-//! when the document does not define them. A document that spells one out replaces it, which is
-//! what the ecosystem does and what a schema printed by one server and re-read by another
-//! requires — a printed schema repeats the built-ins verbatim, and rejecting that would make
-//! round-tripping impossible. The introspection types are not replaceable the same way: they are
-//! `__`-prefixed, so a definition of one is a reserved-name violation, reported as
+//! when the document does not define them. A document that spells a built-in scalar out as a
+//! `scalar` (or a specified directive as a `directive`) replaces it, which is what the ecosystem
+//! does and what a schema printed by one server and re-read by another requires — a printed schema
+//! repeats the built-ins verbatim, and rejecting that would make round-tripping impossible. A
+//! non-scalar definition or non-scalar extension of one of the five scalar names is refused as
+//! [`RedefinedBuiltInType`](super::SchemaErrorKind::RedefinedBuiltInType). The introspection types
+//! are not replaceable the same way: they are `__`-prefixed, so a definition of one is a
+//! reserved-name violation, also reported as
 //! [`RedefinedBuiltInType`](super::SchemaErrorKind::RedefinedBuiltInType).
 //!
 //! # The descriptions are graphql-js's, not the specification's

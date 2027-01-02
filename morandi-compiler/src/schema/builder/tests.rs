@@ -2664,8 +2664,8 @@ fn a_row_is_found_by_type_and_name() {
 #[test]
 fn the_scalar_column_is_the_name_and_a_name_is_its_bytes() {
   let schema = Schema::build(&parse(
-    "scalar Int scalar Url scalar Ints scalar id enum Float { Int ID } \
-     type Query { i: Int f(b: Boolean): Float u: Url s: Ints t: id }",
+    "scalar Int scalar Url scalar Ints scalar id enum Choice { Int ID } \
+     type Query { i: Int f(b: Boolean): Float c: Choice u: Url s: Ints t: id }",
   ))
   .expect("an ordinary schema");
 
@@ -2684,6 +2684,7 @@ fn the_scalar_column_is_the_name_and_a_name_is_its_bytes() {
     seen,
     [
       BuiltInScalar::Int,
+      BuiltInScalar::Float,
       BuiltInScalar::String,
       BuiltInScalar::Boolean,
       BuiltInScalar::Id
