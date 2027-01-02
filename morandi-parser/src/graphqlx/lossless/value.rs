@@ -1003,7 +1003,10 @@ pub(crate) fn collection_or_enum<'inp, C: GraphqlxLosslessContext<'inp>>(
 /// everywhere else the path the name begins, `path`'s loop with the first name already
 /// consumed, and what goes on behind it. A map's key named like an item's keyword is read on
 /// from here behind [`key_head`], which took its name.
-#[inline(always)]
+///
+/// Kept out of line so its locals do not sit on [`collection_or_enum`]'s stack frame when the
+/// non-keyword path arm recurses into typed forms.
+#[inline(never)]
 pub(crate) fn collection_or_enum_behind_name<'inp, C: GraphqlxLosslessContext<'inp>>(
   inp: &mut GraphqlxLosslessInput<'inp, C>,
   marks: NameMarks,
@@ -1092,18 +1095,26 @@ pub(crate) fn typed_form<'inp, C: GraphqlxLosslessContext<'inp>>(
     (Some(Kind::LParen), Some(owners)) => block_typed_value_body(inp, value, owners),
     (Some(Kind::LBrace), None) => typed_object_body(inp, value, konst),
     (Some(Kind::LParen), None) => typed_value_body(inp, value, konst),
-    (head, block) => {
-      recover::report_unexpected(inp, TYPED_FORM_HEADS)?;
-      node_at(inp, value, K::TypedObjectValue, |_| Ok(()))?;
-      match (head, block) {
-        (Some(head), Some(owners))
-          if is_closer(head) && head != Kind::RBrace && !owners.owns(head) =>
-        {
-          block_skip(inp, owners.with_operators())
-        }
-        _ => Ok(()),
-      }
+    (head, block) => typed_form_missing_body(inp, value, head, block),
+  }
+}
+
+/// Cold recovery tail of [`typed_form`] when neither `{` nor `(` follows the type path.
+#[cold]
+#[inline(never)]
+fn typed_form_missing_body<'inp, C: GraphqlxLosslessContext<'inp>>(
+  inp: &mut GraphqlxLosslessInput<'inp, C>,
+  value: EventMark,
+  head: Option<Kind>,
+  block: Option<Owners>,
+) -> PResult<'inp, (), C> {
+  recover::report_unexpected(inp, TYPED_FORM_HEADS)?;
+  node_at(inp, value, K::TypedObjectValue, |_| Ok(()))?;
+  match (head, block) {
+    (Some(head), Some(owners)) if is_closer(head) && head != Kind::RBrace && !owners.owns(head) => {
+      block_skip(inp, owners.with_operators())
     }
+    _ => Ok(()),
   }
 }
 
@@ -1539,15 +1550,22 @@ pub(crate) fn block_object_field<'inp, C: GraphqlxLosslessContext<'inp>>(
 ) -> PResult<'inp, (), C> {
   node(inp, K::ObjectField, |inp| {
     expect(inp, Kind::Identifier)?;
-    if !eat_if(inp, Kind::Colon)? {
-      recover::report_unexpected(inp, COLON_HEADS)?;
-      block_skip_to(inp, Kind::Colon, Owners::MEMBERS)?;
-      if !eat_if(inp, Kind::Colon)? {
-        return Ok(());
-      }
+    if !eat_if(inp, Kind::Colon)? && !block_object_field_recover_colon(inp)? {
+      return Ok(());
     }
     block_expression(inp, Owners::MEMBERS)
   })
+}
+
+/// Cold recovery tail of [`block_object_field`] when `:` does not immediately follow the key name.
+#[cold]
+#[inline(never)]
+fn block_object_field_recover_colon<'inp, C: GraphqlxLosslessContext<'inp>>(
+  inp: &mut GraphqlxLosslessInput<'inp, C>,
+) -> PResult<'inp, bool, C> {
+  recover::report_unexpected(inp, COLON_HEADS)?;
+  block_skip_to(inp, Kind::Colon, Owners::MEMBERS)?;
+  eat_if(inp, Kind::Colon)
 }
 
 /// `Expression => Expression` — a map entry inside a block, both halves expressions.
@@ -1559,15 +1577,22 @@ pub(crate) fn block_map_entry<'inp, C: GraphqlxLosslessContext<'inp>>(
 ) -> PResult<'inp, (), C> {
   node(inp, K::MapEntry, |inp| {
     block_expression(inp, Owners::MEMBERS.with(Kind::FatArrow))?;
-    if !eat_if(inp, Kind::FatArrow)? {
-      recover::report_unexpected(inp, FAT_ARROW_HEADS)?;
-      block_skip_to(inp, Kind::FatArrow, Owners::MEMBERS)?;
-      if !eat_if(inp, Kind::FatArrow)? {
-        return Ok(());
-      }
+    if !eat_if(inp, Kind::FatArrow)? && !block_map_entry_recover_fat_arrow(inp)? {
+      return Ok(());
     }
     block_expression(inp, Owners::MEMBERS)
   })
+}
+
+/// Cold recovery tail of [`block_map_entry`] when `=>` does not follow the key expression.
+#[cold]
+#[inline(never)]
+fn block_map_entry_recover_fat_arrow<'inp, C: GraphqlxLosslessContext<'inp>>(
+  inp: &mut GraphqlxLosslessInput<'inp, C>,
+) -> PResult<'inp, bool, C> {
+  recover::report_unexpected(inp, FAT_ARROW_HEADS)?;
+  block_skip_to(inp, Kind::FatArrow, Owners::MEMBERS)?;
+  eat_if(inp, Kind::FatArrow)
 }
 
 /// What stands in front of a part a production inside a block reads, `part`, skipped as
@@ -1687,12 +1712,7 @@ pub(crate) fn block_brace_members<'inp, C: GraphqlxLosslessContext<'inp>>(
         at_member = true;
       }
       Kind::Separator if collection != Some(Collection::Set) => {
-        let heads = match collection {
-          Some(_) => BLOCK_OPERAND_HEADS,
-          None => OBJECT_FIELD_HEADS,
-        };
-        recover::report_unexpected(inp, heads)?;
-        expect(inp, Kind::Separator)?;
+        block_brace_leading_separator(inp, collection)?;
       }
       _ if at_member => {
         match collection {
@@ -1716,6 +1736,21 @@ pub(crate) fn block_brace_members<'inp, C: GraphqlxLosslessContext<'inp>>(
       }
     }
   }
+}
+
+/// Cold recovery tail of [`block_brace_members`] for a leading `,` before a map entry or field.
+#[cold]
+#[inline(never)]
+fn block_brace_leading_separator<'inp, C: GraphqlxLosslessContext<'inp>>(
+  inp: &mut GraphqlxLosslessInput<'inp, C>,
+  collection: Option<Collection>,
+) -> PResult<'inp, (), C> {
+  let heads = match collection {
+    Some(_) => BLOCK_OPERAND_HEADS,
+    None => OBJECT_FIELD_HEADS,
+  };
+  recover::report_unexpected(inp, heads)?;
+  expect(inp, Kind::Separator)
 }
 
 /// A token nobody asked for, inside a `const { … }` block: the one recovery a production makes
