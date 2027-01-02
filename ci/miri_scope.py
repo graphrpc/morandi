@@ -233,6 +233,8 @@ WORKFLOW = REPO_ROOT / ".github" / "workflows" / "miri.yml"
 #                                            a price at a ceiling
 #   morandi-compiler/src/schema/repr/name/tests.rs
 #                                            the hash's four output properties
+#   morandi-compiler/src/graphqlx/coerce/classify/tests.rs
+#                                            two source-text censuses over coercion sources
 MIRI_DECLARED_IGNORES = {
     "morandi-proto/src/response/tests.rs": 2,
     "morandi-proto/src/execute/tests.rs": 21,
@@ -241,6 +243,7 @@ MIRI_DECLARED_IGNORES = {
     "morandi-proto/tests/response_order.rs": 2,
     "morandi-compiler/src/schema/builder/tests.rs": 1,
     "morandi-compiler/src/schema/repr/name/tests.rs": 4,
+    "morandi-compiler/src/graphqlx/coerce/classify/tests.rs": 2,
 }
 
 # The same decision as one number, because `.github/workflows/miri.yml` states a total and every
