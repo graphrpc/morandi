@@ -34,7 +34,7 @@ use morandi::{
     syntactic::{self, type_system_document},
   },
   validator::schema::{
-    DefaultKind, Deprecation, FieldDef, FieldMeta, InputValueDef, InputValueMeta,
+    BuiltInScalar, DefaultKind, Deprecation, FieldDef, FieldMeta, InputValueDef, InputValueMeta,
     MAX_CONST_VALUE_DEPTH, Range32, RootOperation, Schema, SchemaBuilder, SchemaErrorKind,
     SchemaErrors, Sym, TypeId, TypeKind, builtin,
   },
@@ -2223,6 +2223,212 @@ fn built_ins_can_be_extended() {
   let _ = int;
 }
 
+/// Defining any of the five built-in scalar names as a non-scalar kind is refused once at the
+/// definition's name with [`SchemaErrorKind::RedefinedBuiltInType`], before its body is read and
+/// without displacing the built-in scalar.
+#[test]
+fn non_scalar_definitions_of_built_in_scalars_are_refused() {
+  const QUERY: &str = "type Query { i: Int f: Float s: String b: Boolean id: ID }\n";
+
+  for name in builtin::BUILT_IN_SCALARS {
+    let definitions = [
+      format!("type {name} {{ x: String }}"),
+      format!("interface {name} {{ x: Int }}"),
+      format!("union {name} = Query"),
+      format!("enum {name} {{ YES NO }}"),
+      format!("input {name} {{ x: Int }}"),
+      // Empty and malformed bodies must still produce only the single redefinition error.
+      format!("type {name}"),
+      format!("type {name} @nope {{ bad: Missing }}"),
+      format!("interface {name} implements Nope {{ bad: Missing }}"),
+      format!("union {name} = Missing"),
+      format!("enum {name}"),
+      format!("input {name} @oneOf {{ bad: Missing = 123 }}"),
+    ];
+
+    for definition in definitions {
+      let sdl = format!("{QUERY}{definition}");
+      let errors = refused(&sdl);
+      assert_eq!(
+        errors.kinds(),
+        vec![SchemaErrorKind::RedefinedBuiltInType],
+        "expected a single RedefinedBuiltInType for `{definition}`:\n{errors}"
+      );
+      assert_eq!(errors.len(), 1, "{errors}\n---\n{sdl}");
+      let error = &errors.errors()[0];
+      assert_eq!(error.subject(), name, "---\n{sdl}");
+      assert_eq!(
+        error.primary(),
+        occurrence(&[sdl.as_str()], 0, name, 1),
+        "---\n{sdl}"
+      );
+      assert_eq!(error.labels(), 0, "---\n{sdl}");
+      assert_eq!(error.related(), None, "---\n{sdl}");
+    }
+  }
+
+  // Across multiple documents, the error points into the document that wrote the redefinition.
+  let documents = [QUERY, "type Int { x: String }"];
+  let errors = refused_documents(&documents);
+  assert_eq!(errors.kinds(), vec![SchemaErrorKind::RedefinedBuiltInType]);
+  assert_eq!(errors.len(), 1, "{errors}");
+  let error = &errors.errors()[0];
+  assert_eq!(error.subject(), "Int");
+  assert_eq!(error.document(), 1);
+  assert_eq!(error.primary(), occurrence(&documents, 1, "Int", 0));
+  assert_eq!(error.labels(), 0);
+}
+
+/// Extending any of the five built-in scalar names with a non-scalar extension keyword follows the
+/// same rule as non-scalar definitions: a single [`SchemaErrorKind::RedefinedBuiltInType`] at the
+/// target name, with no cascading errors from its body.
+#[test]
+fn non_scalar_extensions_of_built_in_scalars_are_refused() {
+  const QUERY: &str = "type Query { i: Int f: Float s: String b: Boolean id: ID }\n";
+
+  for name in builtin::BUILT_IN_SCALARS {
+    let extensions = [
+      format!("extend type {name} {{ x: String }}"),
+      format!("extend interface {name} {{ x: Int }}"),
+      format!("extend union {name} = Query"),
+      format!("extend enum {name} {{ YES }}"),
+      format!("extend input {name} {{ x: Int }}"),
+      format!("extend type {name} @nope {{ bad: Missing }}"),
+      format!("extend interface {name} implements Nope {{ bad: Missing }}"),
+      format!("extend union {name} = Missing"),
+      format!("extend enum {name} @nope {{ YES }}"),
+      format!("extend input {name} @oneOf {{ bad: Missing = 123 }}"),
+    ];
+
+    for extension in extensions {
+      // Against the injected built-in scalar.
+      let sdl = format!("{QUERY}{extension}");
+      let errors = refused(&sdl);
+      assert_eq!(
+        errors.kinds(),
+        vec![SchemaErrorKind::RedefinedBuiltInType],
+        "expected a single RedefinedBuiltInType for `{extension}`:\n{errors}"
+      );
+      assert_eq!(errors.len(), 1, "{errors}\n---\n{sdl}");
+      let error = &errors.errors()[0];
+      assert_eq!(error.subject(), name, "---\n{sdl}");
+      assert_eq!(
+        error.primary(),
+        occurrence(&[sdl.as_str()], 0, name, 1),
+        "---\n{sdl}"
+      );
+      assert_eq!(error.labels(), 0, "---\n{sdl}");
+      assert_eq!(error.related(), None, "---\n{sdl}");
+
+      // Against an explicit `scalar <Name>` definition.
+      let with_scalar = format!("{QUERY}scalar {name}\n{extension}");
+      let errors = refused(&with_scalar);
+      assert_eq!(
+        errors.kinds(),
+        vec![SchemaErrorKind::RedefinedBuiltInType],
+        "expected a single RedefinedBuiltInType with explicit scalar for `{extension}`:\n{errors}"
+      );
+      assert_eq!(errors.len(), 1, "{errors}\n---\n{with_scalar}");
+      let error = &errors.errors()[0];
+      assert_eq!(error.subject(), name, "---\n{with_scalar}");
+      assert_eq!(
+        error.primary(),
+        occurrence(&[with_scalar.as_str()], 0, name, 2),
+        "---\n{with_scalar}"
+      );
+      assert_eq!(error.labels(), 0, "---\n{with_scalar}");
+      assert_eq!(error.related(), None, "---\n{with_scalar}");
+    }
+  }
+
+  // A non-scalar definition paired with a non-scalar extension reports each at its own name.
+  let sdl = format!("{QUERY}type Int {{ x: String }}\nextend type Int {{ y: String }}");
+  let errors = refused(&sdl);
+  assert_eq!(errors.len(), 2, "{errors}");
+  assert_eq!(
+    errors
+      .errors()
+      .iter()
+      .map(|error| error.kind())
+      .collect::<Vec<_>>(),
+    vec![
+      SchemaErrorKind::RedefinedBuiltInType,
+      SchemaErrorKind::RedefinedBuiltInType,
+    ]
+  );
+  assert_eq!(
+    errors.errors()[0].primary(),
+    occurrence(&[&sdl], 0, "Int", 1)
+  );
+  assert_eq!(
+    errors.errors()[1].primary(),
+    occurrence(&[&sdl], 0, "Int", 2)
+  );
+}
+
+/// Scalar definitions and scalar extensions of the five built-in scalar names remain accepted, and
+/// pairing a valid `scalar <Name>` with a non-scalar definition reports only the non-scalar.
+#[test]
+fn built_in_scalar_definitions_and_extensions_stay_valid() {
+  let schema = built(
+    "type Query { i: Int f: Float s: String b: Boolean id: ID }
+     directive @tag on SCALAR
+     scalar Int
+     scalar Float
+     scalar String
+     scalar Boolean
+     scalar ID
+     extend scalar Int @tag
+     extend scalar Float @tag
+     extend scalar String @tag
+     extend scalar Boolean @tag
+     extend scalar ID @tag",
+  );
+  for name in builtin::BUILT_IN_SCALARS {
+    let (_, def) = schema
+      .type_by_name(name.as_bytes())
+      .unwrap_or_else(|| panic!("{name} is present"));
+    assert_eq!(def.kind(), TypeKind::Scalar);
+    assert!(!def.is_built_in());
+    assert_eq!(def.scalar(), BuiltInScalar::from_name(name.as_bytes()));
+  }
+
+  // `extend scalar <Name>` without an explicit `scalar <Name>` keeps extending the injected one.
+  let schema = built(
+    "type Query { i: Int f: Float s: String b: Boolean id: ID }
+     directive @tag on SCALAR
+     extend scalar Int @tag
+     extend scalar Float @tag
+     extend scalar String @tag
+     extend scalar Boolean @tag
+     extend scalar ID @tag",
+  );
+  for name in builtin::BUILT_IN_SCALARS {
+    let (_, def) = schema
+      .type_by_name(name.as_bytes())
+      .unwrap_or_else(|| panic!("{name} is present"));
+    assert_eq!(def.kind(), TypeKind::Scalar);
+    assert!(def.is_built_in());
+    assert_eq!(def.scalar(), BuiltInScalar::from_name(name.as_bytes()));
+  }
+
+  // A valid `scalar Int` paired with `type Int` in either order reports only `RedefinedBuiltInType`
+  // at `type Int`.
+  for sdl in [
+    "type Query { ok: Int } scalar Int type Int { x: String }",
+    "type Query { ok: Int } type Int { x: String } scalar Int",
+  ] {
+    let errors = refused(sdl);
+    assert_eq!(errors.kinds(), vec![SchemaErrorKind::RedefinedBuiltInType]);
+    assert_eq!(errors.len(), 1, "{errors}\n---\n{sdl}");
+    assert_eq!(errors.errors()[0].subject(), "Int");
+  }
+
+  // Two `scalar Int` definitions remain a duplicate type name.
+  let errors = refused("type Query { ok: Int } scalar Int scalar Int");
+  assert_eq!(errors.kinds(), vec![SchemaErrorKind::DuplicateTypeName]);
+}
+
 /// Draft §3.13.4: `@specifiedBy` "must not appear on built-in scalar types". "Built-in scalar types
 /// must not provide a scalar specification URL as they are specified by this document" (§3.5).
 #[test]
@@ -2501,14 +2707,14 @@ fn an_extension_in_another_document_points_back_at_what_it_repeats() {
 /// documents. The refusal keeps its primary position, in the caller's document, and has no label.
 #[test]
 fn no_related_label_points_into_a_built_in() {
-  // An object extension of the injected `Int` scalar.
-  let sdl = "type Query { ok: Int } extend type Int { f: Int }";
+  // An enum extension of the injected `__Type` object.
+  let sdl = "type Query { ok: Int } extend enum __Type { EXTRA }";
   let errors = refused(sdl);
   assert_eq!(errors.kinds(), vec![SchemaErrorKind::ExtensionKindMismatch]);
   assert_eq!(errors.len(), 1, "{errors}");
   let error = &errors.errors()[0];
-  assert_eq!(error.subject(), "Int");
-  assert_eq!(error.primary(), occurrence(&[sdl], 0, "Int", 1));
+  assert_eq!(error.subject(), "__Type");
+  assert_eq!(error.primary(), occurrence(&[sdl], 0, "__Type", 0));
   assert_eq!(error.labels(), 0);
   assert_eq!(error.label(0), None);
   assert_eq!(error.related(), None);
