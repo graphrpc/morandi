@@ -1,10 +1,15 @@
 //! What serde's derives are told: the schema's names, an input's defaults, a generic item's bounds
 //! and a union's tag.
 
-use std::{collections::BTreeSet, fmt::Display};
+use std::{
+  collections::{BTreeMap, BTreeSet},
+  fmt::Display,
+  rc::Rc,
+};
 
 use morandi_compiler::graphqlx::{
-  Def, DefKind, Diagnostic, MemberId, TyKind, TypeExpr, union_member_key,
+  Collection, Cx, Def, DefKind, Diagnostic, MemberId, Model, Primitive, Root, RootOperation, TyId,
+  TyKind, TypeExpr, is_text_integer, union_member_key,
 };
 use syn::{Attribute, ExprPath, Ident, ext::IdentExt, parse_quote};
 use tokora::diagnostic::Location;
@@ -12,10 +17,13 @@ use vitrina_codegen::{FieldIdent, StructModel};
 
 use crate::{
   CodegenOptions, DiagnosticKind, GenCx, SerdeOptions,
+  cx::Reports,
+  driver::Tables,
   kinds::ctor::Start,
   names::spelled,
-  outline::Whose,
-  rust_type::{Leaf, Lower},
+  outline::{Whose, package_of},
+  rust_type::{Leaf, Lower, RustType, Shape},
+  types::{Reader, Seen, render::Render},
   values::holds_literal_at_param,
   walk::{Disposition, Kind},
 };
@@ -25,6 +33,79 @@ pub(crate) fn switched(options: &CodegenOptions) -> Option<&SerdeOptions> {
   options
     .serde()
     .filter(|serde| serde.serialize() || serde.deserialize())
+}
+
+/// Reports each serde trait that `options.derives()` derives by hand while `SerdeOptions` has the
+/// lowered form on and that trait's own switch off: the generated attributes would cover only the
+/// other half, leaving the manual derive on the ordinary JSON form.
+pub(crate) fn check_options(cx: &mut Cx<'_>, options: &CodegenOptions) {
+  let Some(serde) = options.serde().filter(|serde| serde.lowered_form()) else {
+    return;
+  };
+  let base: Vec<String> = serde
+    .path()
+    .segments
+    .iter()
+    .map(|segment| segment.ident.unraw().to_string())
+    .collect();
+  let derives = options.derives();
+  let lists = [
+    derives.structs(),
+    derives.unit_enums(),
+    derives.value_enums(),
+  ];
+  let at = crate::tree::package_source(cx.model(), cx.model().root_package());
+  let kind = DiagnosticKind::ModelError;
+  for (on, name, getter, setter) in [
+    (
+      serde.serialize(),
+      "Serialize",
+      "serialize",
+      "with_serialize(true)",
+    ),
+    (
+      serde.deserialize(),
+      "Deserialize",
+      "deserialize",
+      "with_deserialize(true)",
+    ),
+  ] {
+    if on {
+      continue;
+    }
+    let manual = lists.iter().flatten().any(|derive| {
+      crate::kinds::is_serde_derive(derive, name) || matches_custom_serde(derive, &base, name)
+    });
+    if manual {
+      cx.report(
+        Diagnostic::builder(kind.code(), at)
+          .severity(kind.severity())
+          .message(format!(
+            "`Derives` adds `{name}` while `SerdeOptions::with_lowered_form(true)` is on and \
+             `SerdeOptions::{getter}` is off"
+          ))
+          .help(format!(
+            "turn it on with `SerdeOptions::{setter}`, or remove `{name}` from `Derives`"
+          ))
+          .build(),
+      );
+    }
+  }
+}
+
+/// Whether `derive` has the same unraw segments as `base` followed by `name`.
+fn matches_custom_serde(derive: &syn::Path, base: &[String], name: &str) -> bool {
+  derive.segments.len() == base.len() + 1
+    && derive
+      .segments
+      .iter()
+      .take(base.len())
+      .zip(base)
+      .all(|(segment, expected)| segment.ident.unraw() == expected)
+    && derive
+      .segments
+      .last()
+      .is_some_and(|last| last.ident.unraw() == name)
 }
 
 /// serde's path, when it is not `::serde`: all that an item with no type parameter of its own is told.
@@ -67,8 +148,13 @@ fn bounds(cx: &GenCx<'_, '_>, def: Def<'_>, serde: &SerdeOptions, path: &str) ->
     if generics.is_bounded(def.id(), param.index()) {
       of.push(format!("{name}::NonNull"));
     }
+    let serialize_keys = if serde.lowered_form() {
+      keys.as_str()
+    } else {
+      ""
+    };
     for of in of {
-      serialize.push(format!("{of}: {path}::Serialize"));
+      serialize.push(format!("{of}: {path}::Serialize{serialize_keys}"));
       deserialize.push(format!("{of}: {path}::Deserialize<'de>{keys}"));
     }
   }
@@ -341,15 +427,307 @@ pub(crate) fn fields(
     if let Some(FieldIdent::Named(name)) = model.fields().get(index).map(|field| field.ident()) {
       attrs.extend(rename(member.name(), name));
     }
-    if input {
-      attrs.extend(missing(cx, whose, model, index, id, &serde));
+    let missing = if input {
+      missing(cx, whose, model, index, id)
+    } else {
+      None
+    };
+    let ty = cx.field_type(id).cloned();
+    let form = ty
+      .as_ref()
+      .and_then(|ty| lowered_form(cx, ty, member.location()));
+    match missing {
+      Some(Missing::Reads(function)) => {
+        attrs.push(parse_quote!(#[serde(default = #function)]));
+      }
+      // The function of a form does that too, and serde takes one for a field.
+      Some(Missing::IsAnError) if form.is_none() => {
+        let with = format!("{}::Deserialize::deserialize", tight(&serde.path()));
+        attrs.push(parse_quote!(#[serde(deserialize_with = #with)]));
+      }
+      Some(Missing::IsAnError) => {}
+      // serde reads a missing `Option` as none only where it reads the field itself.
+      None => {
+        let option = ty.is_some_and(|ty| matches!(ty.shape(), Shape::Option { .. }));
+        if form.is_some() && serde.deserialize() && option {
+          attrs.push(parse_quote!(#[serde(default)]));
+        }
+      }
     }
+    attrs.extend(form);
     if let Some(field) = model.fields_mut().get_mut(index) {
       for attr in attrs {
         field.push_attr(attr);
       }
     }
   }
+}
+
+/// The attribute that gives a field or a variant whose type is `ty`, defined at `at`, its form in the
+/// JSON of the lowered schema: `None` where serde writes that form itself, with the switch off, and
+/// after a report.
+pub(crate) fn lowered_form(
+  cx: &mut GenCx<'_, '_>,
+  ty: &RustType,
+  at: Location,
+) -> Option<Attribute> {
+  let serde = switched(cx.options()).filter(|serde| serde.lowered_form())?;
+  let (serialize, deserialize) = (serde.serialize(), serde.deserialize());
+  let wire = format!("{}::wire", tight(&cx.options().client()));
+  let form = match spelled_form(&cx.render(), &wire, ty.lower()) {
+    Ok(form) => format!("{wire}::As::<{}>", form?),
+    Err(Hidden) => {
+      refuse_hidden(cx, at);
+      return None;
+    }
+  };
+  Some(match (serialize, deserialize) {
+    (true, true) => parse_quote!(#[serde(with = #form)]),
+    (true, false) => {
+      let with = format!("{form}::serialize");
+      parse_quote!(#[serde(serialize_with = #with)])
+    }
+    _ => {
+      let with = format!("{form}::deserialize");
+      parse_quote!(#[serde(deserialize_with = #with)])
+    }
+  })
+}
+
+/// Reports a generic instantiation whose type argument has a lowered JSON form that the generic
+/// item's own derives cannot see.
+fn refuse_hidden(cx: &mut GenCx<'_, '_>, at: Location) {
+  refuse(
+    cx,
+    at,
+    String::from(
+      "a type argument has another form in the lowered schema than serde writes, and the generic \
+       type that takes it cannot know",
+    ),
+    "write a type of its own for this argument, or leave the lowered form off with \
+     `SerdeOptions::with_lowered_form(false)`",
+  );
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum TyForm {
+  Plain,
+  Form,
+  Hides,
+}
+
+/// Checks operation roots, alias bodies, and type-parameter defaults for lowered-form arguments
+/// hidden inside a generic type.
+pub(crate) fn check_instantiations(
+  cx: &mut Cx<'_>,
+  tables: &Tables,
+  options: &CodegenOptions,
+  reports: &Reports,
+) {
+  if switched(options).is_none_or(|serde| !serde.lowered_form()) {
+    return;
+  }
+  let routes = tables.routes().seen_by(Reader::Run);
+  let mut memo = BTreeMap::new();
+  let mut refused = Vec::new();
+  let model = cx.model();
+  let mut check = |expr_id, params: &[TyForm], any_form: bool| -> TyForm {
+    let expr = model.type_expr(expr_id);
+    let form = schema_form(model, routes, &mut memo, params, expr.ty());
+    if form == TyForm::Hides || (any_form && form == TyForm::Form) {
+      refused.push(expr.location());
+    }
+    form
+  };
+  for operation in [
+    RootOperation::Query,
+    RootOperation::Mutation,
+    RootOperation::Subscription,
+  ] {
+    let Some(Root::Written(expr_id)) = model.schema().root(operation) else {
+      continue;
+    };
+    check(expr_id, &[], false);
+  }
+  for id in model.defs() {
+    let def = model.def(id);
+    if tables.outline().is_elsewhere(package_of(model, def)) {
+      continue;
+    }
+    let disposition = tables.disposition(id);
+    if !matches!(
+      disposition,
+      Disposition::Emit(Kind::Object | Kind::InputObject { .. } | Kind::Union | Kind::Alias)
+    ) {
+      continue;
+    }
+    if disposition == Disposition::Emit(Kind::Alias) {
+      // An alias is expanded at every use, so a parameter default with a form hides nothing on
+      // its own; refuse the default only if it hides a form itself, and judge the body with each
+      // parameter read as the form of its default.
+      let mut defaults = Vec::new();
+      for param in def.type_params() {
+        let form = match param.default() {
+          Some(expr_id) => match check(expr_id, &defaults, false) {
+            TyForm::Hides => TyForm::Plain,
+            form => form,
+          },
+          None => TyForm::Plain,
+        };
+        defaults.push(form);
+      }
+      if let Some(expr_id) = def.aliased() {
+        check(expr_id, &defaults, false);
+      }
+      continue;
+    }
+    for param in def.type_params() {
+      let Some(expr_id) = param.default() else {
+        continue;
+      };
+      check(expr_id, &[], true);
+    }
+  }
+  let mut gen_cx = GenCx::new(cx, tables, options, None, reports);
+  for at in refused {
+    refuse_hidden(&mut gen_cx, at);
+  }
+}
+
+/// Classifies `id` in the schema graph, memoizing each [`TyId`] once so shared generic defaults
+/// are not re-expanded. Type parameters resolve to their entry in `params`, which is empty
+/// outside alias checks where each parameter is read as the form of its default.
+fn schema_form(
+  model: &Model,
+  routes: Seen<'_>,
+  memo: &mut BTreeMap<TyId, TyForm>,
+  params: &[TyForm],
+  id: TyId,
+) -> TyForm {
+  use TyForm::{Form, Hides, Plain};
+  if let Some(&form) = memo.get(&id) {
+    return form;
+  }
+  #[cfg(test)]
+  crate::steps::tick();
+  let form = match model.ty(id).kind() {
+    TyKind::Param(param) => params.get(param.index() as usize).copied().unwrap_or(Plain),
+    TyKind::List(elem) => schema_form(model, routes, memo, params, elem),
+    TyKind::Named(named) => {
+      let (def_id, args) = (named.def(), named.args());
+      let (def, routed) = (model.def(def_id), routes.is_routed(def_id));
+      if routed && !routes.is_generic_routed(def_id) {
+        Plain
+      } else {
+        let mut inner = Plain;
+        for &arg in args {
+          inner = inner.max(schema_form(model, routes, memo, params, arg));
+        }
+        let text_int = |d| matches!(model.def(d).intrinsic(), Some(Primitive::Int(i)) if is_text_integer(i.is_signed(), i.width()));
+        let builtins = model.builtins();
+        if routed || routes.is_builtin_collection(def_id) {
+          match def.collection() {
+            Some(Collection::Map) => inner.max(Form),
+            Some(Collection::Set) => inner,
+            None if routed && def.kind() != DefKind::Scalar && inner != Plain => Hides,
+            _ => Plain,
+          }
+        } else if text_int(def_id)
+          || def_id == builtins.bytes()
+          || (def_id == builtins.non_zero()
+            && matches!(args.first().map(|&a| model.ty(a).kind()), Some(TyKind::Named(i)) if text_int(i.def())))
+        {
+          Form
+        } else if inner == Plain {
+          Plain
+        } else {
+          match def.kind() {
+            DefKind::Object | DefKind::InputObject | DefKind::Enum | DefKind::Union => Hides,
+            DefKind::Interface if !def.is_marker() && inner == Hides => Hides,
+            _ => Plain,
+          }
+        }
+      }
+    }
+    _ => Plain,
+  };
+  memo.insert(id, form);
+  form
+}
+
+/// A form in an argument of a generic item, whose own impls cannot see it.
+struct Hidden;
+
+/// How the client crate's module `wire` spells the form of `lower`: in the shape of the type, with
+/// `Text` for an integer that a double does not hold, `Base64` for a byte string, `Entries` for a
+/// map, `Members` for a set whose elements carry a form, and `Same` for what serde writes itself;
+/// `None` where all of it is that.
+fn spelled_form(render: &Render<'_>, wire: &str, lower: &Lower) -> Result<Option<String>, Hidden> {
+  #[cfg(test)]
+  crate::steps::tick();
+  let part = |lower: &Lower| spelled_form(render, wire, lower);
+  let same = || format!("{wire}::Same");
+  let entries = |key: &Lower, value: &Lower| -> Result<Option<String>, Hidden> {
+    let (key, value) = (part(key)?, part(value)?);
+    let (key, value) = (key.unwrap_or_else(same), value.unwrap_or_else(same));
+    Ok(Some(format!("{wire}::Entries<{key},{value}>")))
+  };
+  let members = |member: &Lower| -> Result<Option<String>, Hidden> {
+    Ok(part(member)?.map(|form| format!("{wire}::Members<{form}>")))
+  };
+  // Nothing, where none of `args` has a form of its own.
+  let hidden = |args: &[Rc<Lower>]| -> Result<Option<String>, Hidden> {
+    for arg in args {
+      if part(arg)?.is_some() {
+        return Err(Hidden);
+      }
+    }
+    Ok(None)
+  };
+  match lower {
+    // The wrapper's own path: `Option`, `Vec`, `Box` or vitrina's `Presence`.
+    Lower::Option(inner) | Lower::Presence(inner) | Lower::Box(inner) | Lower::Vec(inner) => {
+      let form = part(inner)?;
+      Ok(form.and_then(|form| Some(format!("{}<{form}>", tight(&render.applied(lower)?.0)))))
+    }
+    Lower::Leaf(leaf) => match leaf {
+      Leaf::Int { signed, width } | Leaf::NonZero { signed, width } => {
+        Ok(is_text_integer(*signed, *width).then(|| format!("{wire}::Text")))
+      }
+      Leaf::Bytes => Ok(Some(format!("{wire}::Base64"))),
+      Leaf::Map { key, value, .. } => entries(key, value),
+      Leaf::Set { member, .. } => members(member),
+      Leaf::ExternGeneric {
+        def,
+        collection,
+        args,
+        ..
+      } => match (collection, &args[..]) {
+        (Some(Collection::Map), [key, value]) => entries(key, value),
+        (Some(Collection::Set), [member]) => members(member),
+        (None, _) if render.model.def(*def).kind() == DefKind::Scalar => Ok(None),
+        _ => hidden(args),
+      },
+      Leaf::Generated { args, .. } => hidden(args),
+      // The value enum is of one instantiation, and its objects have no type parameter.
+      Leaf::Interface { .. }
+      | Leaf::Bool
+      | Leaf::Char
+      | Leaf::Float(_)
+      | Leaf::String
+      | Leaf::Id
+      | Leaf::Param { .. }
+      | Leaf::Routed(_) => Ok(None),
+    },
+  }
+}
+
+/// What serde does with a field of an input that is missing, where its type does not say it.
+enum Missing {
+  /// It reads what this function answers.
+  Reads(String),
+  /// It is an error, though the field is an `Option`.
+  IsAnError,
 }
 
 /// What the input field or the argument `id`, at `index` of `model`, reads when it is missing: the default of the
@@ -361,22 +739,18 @@ fn missing(
   model: &StructModel,
   index: usize,
   id: MemberId,
-  serde: &SerdeOptions,
-) -> Option<Attribute> {
+) -> Option<Missing> {
   let member = cx.model().member(id);
   let schema_default = member.default();
-  // serde makes a missing field an error only with a `deserialize_with` and no `default`.
-  let required = || -> Attribute {
-    let with = format!("{}::Deserialize::deserialize", tight(&serde.path()));
-    parse_quote!(#[serde(deserialize_with = #with)])
-  };
   let ctors = cx.tables().ctors();
   match ctors.start(id)? {
-    Start::Param if cx.tables().members().is_bare_param(id) => schema_default.map(|_| required()),
+    Start::Param if cx.tables().members().is_bare_param(id) => {
+      schema_default.map(|_| Missing::IsAnError)
+    }
     Start::Rust
       if schema_default.is_some_and(|value| holds_literal_at_param(cx.model(), value)) =>
     {
-      Some(required())
+      Some(Missing::IsAnError)
     }
     start @ (Start::Rust | Start::Schema(_)) => {
       // A default that was refused writes no file, and was reported.
@@ -402,7 +776,7 @@ fn missing(
         );
         return None;
       };
-      Some(parse_quote!(#[serde(default = #function)]))
+      Some(Missing::Reads(function))
     }
     _ => None,
   }

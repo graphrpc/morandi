@@ -309,13 +309,15 @@ mod tests {
 
   #[test]
   fn very_long_body_no_quotes_then_close() {
-    let body = "x".repeat(10_000) + "\"\"\"";
+    let n = if cfg!(miri) { 256 } else { 10_000 };
+    let body = "x".repeat(n) + "\"\"\"";
     parity(&body, "very_long_no_quotes");
   }
 
   #[test]
   fn very_long_body_with_quote_at_end() {
-    let body = "x".repeat(10_000) + "y\"z\"\"\"";
+    let n = if cfg!(miri) { 256 } else { 10_000 };
+    let body = "x".repeat(n) + "y\"z\"\"\"";
     parity(&body, "very_long_one_quote");
   }
 

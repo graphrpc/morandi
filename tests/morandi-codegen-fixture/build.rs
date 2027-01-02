@@ -1,9 +1,9 @@
 use std::panic::{self, AssertUnwindSafe};
 
 use morandi_codegen::{
-  Accessor, Base, BaseForm, CodegenOptions, Derives, Downstream, ExternPackage, GenCx, Generator,
-  HeldType, Item, ItemBody, Items, MemberState, PerDefinition, Plan, Plugin, PluginCx, Position,
-  Run, RustType, Scalar, SerdeOptions, TypeInfo, Written,
+  Accessor, ArgumentOptions, Base, BaseForm, CodegenOptions, Derives, Downstream, ExternPackage,
+  GenCx, Generator, HeldType, Item, ItemBody, Items, MemberState, PerDefinition, Plan, Plugin,
+  PluginCx, Position, Run, RustType, Scalar, SerdeOptions, TypeInfo, Written,
   build::{self, Directory, Runs, Schema},
   graphqlx::{Def, DefId, Layout, Limits, MemberId, Namespace, Options, Tier, schema},
   quote::{format_ident, quote},
@@ -819,6 +819,111 @@ fn main() {
       &Limits::new(),
       &Options::new(),
       "arguments.rs",
+    )
+    .map(drop)
+  });
+
+  // The `lowered` tree: serde's traits in the JSON of a lowered schema, with field arguments.
+  let lowered_dir = Directory::read("app", "schemas/lowered", Layout::Flat, Tier::Std)
+    .expect("schemas/lowered is readable");
+  lowered_dir
+    .rerun_if_changed()
+    .expect("cargo reads rerun-if-changed lines");
+  let lowered_gen = Base::new(
+    CodegenOptions::new()
+      .with_serde(Some(SerdeOptions::new().with_lowered_form(true)))
+      .with_arguments(Some(ArgumentOptions::new())),
+  );
+  let lowered_pkg = lowered_dir.package();
+  let lowered_schema = Schema::new(&lowered_gen, &lowered_pkg, &[]);
+  tree(&mut failed, "lowered", || {
+    build::write(
+      &lowered_schema,
+      &Limits::new(),
+      &Options::new(),
+      "lowered.rs",
+    )
+    .map(drop)
+  });
+
+  // The same schema with `lowered_form` off: `@repr` stays byte-for-byte native.
+  let lowered_native_gen = Base::new(
+    CodegenOptions::new()
+      .with_serde(Some(SerdeOptions::new()))
+      .with_arguments(Some(ArgumentOptions::new())),
+  );
+  let lowered_native_schema = Schema::new(&lowered_native_gen, &lowered_pkg, &[]);
+  tree(&mut failed, "lowered_native", || {
+    build::write(
+      &lowered_native_schema,
+      &Limits::new(),
+      &Options::new(),
+      "lowered_native.rs",
+    )
+    .map(drop)
+  });
+
+  // The `lowered_serialize` and `lowered_deserialize` trees: single-direction lowered-form derives
+  // on generic map types.
+  let lowered_halves_dir =
+    Directory::read("app", "schemas/lowered_halves", Layout::Flat, Tier::Std)
+      .expect("schemas/lowered_halves is readable");
+  lowered_halves_dir
+    .rerun_if_changed()
+    .expect("cargo reads rerun-if-changed lines");
+  let lowered_halves_pkg = lowered_halves_dir.package();
+  let lowered_ser_gen = Base::new(
+    CodegenOptions::new().with_serde(Some(
+      SerdeOptions::new()
+        .with_deserialize(false)
+        .with_lowered_form(true),
+    )),
+  );
+  let lowered_ser_schema = Schema::new(&lowered_ser_gen, &lowered_halves_pkg, &[]);
+  tree(&mut failed, "lowered_serialize", || {
+    build::write(
+      &lowered_ser_schema,
+      &Limits::new(),
+      &Options::new(),
+      "lowered_serialize.rs",
+    )
+    .map(drop)
+  });
+  let lowered_de_gen = Base::new(
+    CodegenOptions::new().with_serde(Some(
+      SerdeOptions::new()
+        .with_serialize(false)
+        .with_lowered_form(true),
+    )),
+  );
+  let lowered_de_schema = Schema::new(&lowered_de_gen, &lowered_halves_pkg, &[]);
+  tree(&mut failed, "lowered_deserialize", || {
+    build::write(
+      &lowered_de_schema,
+      &Limits::new(),
+      &Options::new(),
+      "lowered_deserialize.rs",
+    )
+    .map(drop)
+  });
+
+  // The `lowered_root` tree: a generic operation root whose type argument has no lowered form,
+  // beside a generic interface implemented with a wide integer.
+  let lowered_root_dir = Directory::read("app", "schemas/lowered_root", Layout::Flat, Tier::Std)
+    .expect("schemas/lowered_root is readable");
+  lowered_root_dir
+    .rerun_if_changed()
+    .expect("cargo reads rerun-if-changed lines");
+  let lowered_root_pkg = lowered_root_dir.package();
+  let lowered_root_gen =
+    Base::new(CodegenOptions::new().with_serde(Some(SerdeOptions::new().with_lowered_form(true))));
+  let lowered_root_schema = Schema::new(&lowered_root_gen, &lowered_root_pkg, &[]);
+  tree(&mut failed, "lowered_root", || {
+    build::write(
+      &lowered_root_schema,
+      &Limits::new(),
+      &Options::new(),
+      "lowered_root.rs",
     )
     .map(drop)
   });

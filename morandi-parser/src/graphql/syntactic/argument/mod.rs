@@ -14,7 +14,7 @@ use super::{
   value::{take_const_value, take_value},
 };
 use crate::{
-  combinator::{Enclosed, enclosed, list},
+  combinator::{Enclosed, enclosed_short, list},
   graphql::{
     ast::{Argument, ArgumentList, Arguments, ConstArgument, ConstArguments},
     error::Expectation,
@@ -58,7 +58,7 @@ pub fn const_argument<'inp, C: GraphqlContext<'inp>>(
 pub(super) fn committed_arguments<'inp, C: GraphqlContext<'inp>>(
   inp: &mut GraphqlInput<'inp, C>,
 ) -> PResult<'inp, Arguments<C::Slice, C::Alloc>, C> {
-  let Enclosed { span, elements, .. } = enclosed::<C, Paren, _>(inp, |inp, _, arguments| {
+  let Enclosed { span, elements, .. } = enclosed_short::<C, Paren, _>(inp, |inp, _, arguments| {
     arguments.push(argument(inp)?);
     Ok(true)
   })?;
@@ -69,7 +69,7 @@ pub(super) fn committed_arguments<'inp, C: GraphqlContext<'inp>>(
 pub(super) fn committed_const_arguments<'inp, C: GraphqlContext<'inp>>(
   inp: &mut GraphqlInput<'inp, C>,
 ) -> PResult<'inp, ConstArguments<C::Slice, C::Alloc>, C> {
-  let Enclosed { span, elements, .. } = enclosed::<C, Paren, _>(inp, |inp, _, arguments| {
+  let Enclosed { span, elements, .. } = enclosed_short::<C, Paren, _>(inp, |inp, _, arguments| {
     arguments.push(const_argument(inp)?);
     Ok(true)
   })?;

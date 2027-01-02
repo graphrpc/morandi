@@ -70,6 +70,8 @@ use crate::{
 /// - Where the root's own schema maps a definition with `@repr(for:)`, the item holds the mapped type,
 ///   and a consumer, which reads the package's text alone, cannot see it. Ship no such directive.
 /// - A crate that names its own items by its own name needs `extern crate self as ops;`.
+/// - Its items must have been written with the same
+///   [`SerdeOptions::with_lowered_form`](crate::SerdeOptions::with_lowered_form) setting.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExternPackage {
   package: String,

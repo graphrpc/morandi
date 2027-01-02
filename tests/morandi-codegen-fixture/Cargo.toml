@@ -16,8 +16,11 @@ packvec = { version = "0.3", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 # Holds the items of the package `ops`, which the `borrowed` tree names.
 morandi-codegen-ops = { path = "../morandi-codegen-ops" }
+# The lowered-form JSON helpers used by the `lowered` tree.
+morandi-client = { path = "../../morandi-client" }
 
 [dev-dependencies]
+morandi-compiler = { workspace = true, features = ["std", "graphql", "graphqlx"] }
 serde_json = "1"
 
 [build-dependencies]

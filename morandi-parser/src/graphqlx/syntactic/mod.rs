@@ -32,7 +32,10 @@ use tokora::{
 
 use super::GraphQLx;
 use crate::{
-  combinator::{enclosed_to_source_end as enclosed, list_of, make_room},
+  combinator::{
+    enclosed_short_to_source_end as enclosed_short, enclosed_to_source_end as enclosed, list_of,
+    make_room,
+  },
   graphqlx::{
     ast,
     error::{Expectation, GraphqlxError as Error, GraphqlxErrors, expectation_from_token_kind},

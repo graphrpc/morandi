@@ -267,12 +267,18 @@ fn every_first_record(src: &str) -> [(&'static str, Record); 4] {
 /// where no cap reaches it.
 #[test]
 fn a_literal_keeps_sixteen_errors_and_counts_the_rest() {
+  const TOTAL: usize = if cfg!(miri) { 40 } else { 1000 };
+  const OMITTED: usize = TOTAL - 16;
   let sixteen = [SyntaxErrorKind::UnknownEscape; 16];
   for (src, omitted, unterminated) in [
-    (format!("\"{}\"", "\\q".repeat(1000)), 984, false),
-    (format!("\"{}\"", "\\q".repeat(1001)), 985, false),
-    (format!("\"{}", "\\q".repeat(1000)), 984, true),
-    (format!("\"{}\nx", "\\q".repeat(1000)), 984, true),
+    (format!("\"{}\"", "\\q".repeat(TOTAL)), OMITTED, false),
+    (
+      format!("\"{}\"", "\\q".repeat(TOTAL + 1)),
+      OMITTED + 1,
+      false,
+    ),
+    (format!("\"{}", "\\q".repeat(TOTAL)), OMITTED, true),
+    (format!("\"{}\nx", "\\q".repeat(TOTAL)), OMITTED, true),
   ] {
     for (lexer, (kinds, count)) in every_first_record(&src) {
       assert_eq!(kinds[..16], sixteen[..], "{lexer}: {omitted}");
@@ -299,8 +305,9 @@ fn a_literal_keeps_sixteen_errors_and_counts_the_rest() {
 /// keeps sixteen of them and counts the other 984, through both byte lexers.
 #[test]
 fn a_block_literal_keeps_sixteen_errors_and_counts_the_rest() {
+  const TOTAL: usize = if cfg!(miri) { 40 } else { 1000 };
   let mut src = b"\"\"\"".to_vec();
-  src.resize(3 + 1000, 0xFF);
+  src.resize(3 + TOTAL, 0xFF);
   src.extend_from_slice(b"\"\"\"");
   for (lexer, (kinds, count)) in [
     (
@@ -319,6 +326,6 @@ fn a_block_literal_keeps_sixteen_errors_and_counts_the_rest() {
         .all(|kind| *kind == SyntaxErrorKind::InvalidUtf8),
       "{lexer}: {kinds:?}"
     );
-    assert_eq!(count, Some(984), "{lexer}");
+    assert_eq!(count, Some(TOTAL - 16), "{lexer}");
   }
 }

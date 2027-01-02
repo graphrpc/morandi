@@ -15,7 +15,7 @@ use super::{
   graphql_api, take, take_name,
 };
 use crate::{
-  combinator::{list, make_room},
+  combinator::{list, list_of, make_room},
   graphql::{
     ast::{ConstDirective, ConstDirectives, Directive, Directives},
     error::Expectation,
@@ -81,12 +81,11 @@ pub(super) fn directives_after_at<'inp, C: GraphqlContext<'inp>>(
   inp: &mut GraphqlInput<'inp, C>,
   at: SimpleSpan,
 ) -> PResult<'inp, Directives<C::Slice, C::Alloc>, C> {
-  let mut directives = list(inp);
-  let mut next = Some(at);
-  while let Some(at) = next {
+  let first = directive_after_at(inp, at)?;
+  let mut directives = list_of(inp, first)?;
+  while let Some(at) = inp.eat(Kind::At)? {
     make_room(inp, &mut directives)?;
     directives.push(directive_after_at(inp, at)?);
-    next = inp.eat(Kind::At)?;
   }
   let span = SimpleSpan::new(at.start(), inp.offset());
   Ok(Directives::new(span, directives))
@@ -98,12 +97,11 @@ fn const_directives_after_at<'inp, C: GraphqlContext<'inp>>(
   inp: &mut GraphqlInput<'inp, C>,
   at: SimpleSpan,
 ) -> PResult<'inp, ConstDirectives<C::Slice, C::Alloc>, C> {
-  let mut directives = list(inp);
-  let mut next = Some(at);
-  while let Some(at) = next {
+  let first = const_directive_after_at(inp, at)?;
+  let mut directives = list_of(inp, first)?;
+  while let Some(at) = inp.eat(Kind::At)? {
     make_room(inp, &mut directives)?;
     directives.push(const_directive_after_at(inp, at)?);
-    next = inp.eat(Kind::At)?;
   }
   let span = SimpleSpan::new(at.start(), inp.offset());
   Ok(ConstDirectives::new(span, directives))

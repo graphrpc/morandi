@@ -62,6 +62,6 @@ invalid_top_level_junk.graphql as a query: lossless 5 first morandi::syntax::une
 invalid_unterminated_brace.graphql as a schema: lossless 1 first morandi::syntax::unclosed-delimiter at 7..8; syntactic 1 first morandi::syntax::unclosed-delimiter at 7..8; code same, span same, message same
 invalid_unterminated_brace.graphql as a query: lossless 3 first morandi::syntax::unexpected-token at 0..4; syntactic 1 first morandi::syntax::unexpected-token at 0..4; code same, span same, message differs
 invalid_unterminated_bracket.graphql as a schema: lossless 9 first morandi::syntax::unexpected-token at 0..1; syntactic 1 first morandi::syntax::unexpected-token at 0..1; code same, span same, message differs
-invalid_unterminated_bracket.graphql as a query: lossless 2 first morandi::syntax::unexpected-token at 15..16; syntactic 1 first morandi::syntax::unexpected-token at 15..16; code same, span same, message differs
+invalid_unterminated_bracket.graphql as a query: lossless 1 first morandi::syntax::unexpected-token at 15..16; syntactic 1 first morandi::syntax::unexpected-token at 15..16; code same, span same, message differs
 invalid_unterminated_string.graphql as a schema: lossless 7 first morandi::syntax::unexpected-token at 0..1; syntactic 1 first morandi::syntax::unexpected-token at 0..1; code same, span same, message differs
-invalid_unterminated_string.graphql as a query: lossless 3 first morandi::syntax::unterminated-string at 9..23; syntactic 1 first morandi::syntax::unterminated-string at 9..23; code same, span same, message differs
+invalid_unterminated_string.graphql as a query: lossless 2 first morandi::syntax::unterminated-string at 9..23; syntactic 1 first morandi::syntax::unterminated-string at 9..23; code same, span same, message differs

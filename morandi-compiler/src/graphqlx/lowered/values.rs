@@ -1127,7 +1127,7 @@ impl<'a> Writer<'_, 'a> {
       ValueKind::Bytes(bytes) => self.base64(bytes)?,
       ValueKind::Int(int) => {
         let as_text = match self.taken_by(value.ty()) {
-          Takes::Int(int) => is_text_integer(int),
+          Takes::Int(int) => is_text_integer(int.is_signed(), int.width()),
           Takes::Id => false,
           _ => return Err(Stop::Untold(Why::Form)),
         };
@@ -1471,7 +1471,11 @@ impl<'a> Writer<'_, 'a> {
         self.push(if *is { "true" } else { "false" })?;
       }
       (NodeKind::Int(int), Takes::Int(kind)) => {
-        let quote = if is_text_integer(kind) { "\"" } else { "" };
+        let quote = if is_text_integer(kind.is_signed(), kind.width()) {
+          "\""
+        } else {
+          ""
+        };
         self.push(quote)?;
         self.cached_decimal(int)?;
         self.push(quote)?;

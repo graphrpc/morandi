@@ -699,7 +699,8 @@ fn the_depth_bound_holds_at_its_limit_and_refuses_past_it() {
 
   // JSONTestSuite's `n_structure_100000_opening_arrays`: refused at the 65th bracket, having read
   // nothing past it, and with no native stack spent on the depth.
-  assert_eq!(refused(&"[".repeat(100_000)), (ReadErrorKind::TooDeep, 64));
+  let brackets = if cfg!(miri) { 256 } else { 100_000 };
+  assert_eq!(refused(&"[".repeat(brackets)), (ReadErrorKind::TooDeep, 64));
 }
 
 /// The entry bound — never more entries than input bytes — at its densest, which is equality.
@@ -713,9 +714,10 @@ fn the_entry_bound_holds_at_its_densest() {
   let tape = accepted("digit", "7");
   assert_eq!((tape.entries.len(), "7".len()), (1, 1));
 
-  let digits = format!("[{}0]", "0,".repeat(1000));
+  let count = if cfg!(miri) { 64 } else { 1000 };
+  let digits = format!("[{}0]", "0,".repeat(count));
   let tape = accepted("digits", &digits);
-  assert_eq!(tape.entries.len(), 1002);
+  assert_eq!(tape.entries.len(), count + 2);
   assert_bounded("digits", &digits, &tape);
 
   let mut names = String::from("{");

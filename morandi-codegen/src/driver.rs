@@ -1077,6 +1077,7 @@ impl<G: Generator + ?Sized> Visitor for Driver<'_, G> {
       self.tables = None;
       return;
     }
+    serde::check_options(cx, self.options);
     // 1. `@rust` and `@default`: the base's definitions, by identity, checked to mean what the base
     // wrote, then every application of them.
     let lookups = Lookups::find(model, self.injected, self.options);
@@ -1397,6 +1398,7 @@ impl<G: Generator + ?Sized> Visitor for Driver<'_, G> {
       }
     }
     tables.constants = constants;
+    serde::check_instantiations(cx, &tables, self.options, &self.reports);
     if let Some((at, what)) = missing(model, &tables) {
       self.reports.lose(at, what);
     }
@@ -1546,10 +1548,17 @@ impl<G: Generator + ?Sized> Visitor for Driver<'_, G> {
       .as_ref()
       .filter(|_| plugged)
       .map(|layouts| self.run_plugins(cx, tables, layouts));
-    let record = layouts
-      .as_ref()
-      .filter(|_| self.recorded)
-      .map(|layouts| Record::read(model, tables, self.plan, self.plugins, layouts, &filed));
+    let record = layouts.as_ref().filter(|_| self.recorded).map(|layouts| {
+      Record::read(
+        model,
+        tables,
+        options,
+        self.plan,
+        self.plugins,
+        layouts,
+        &filed,
+      )
+    });
     drop(layouts);
 
     let root_at = tree::package_source(model, model.root_package());

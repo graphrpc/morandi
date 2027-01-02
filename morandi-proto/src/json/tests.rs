@@ -169,14 +169,19 @@ fn assert_written_by_the_map(value: &str) {
 
 #[test]
 fn an_escape_is_found_wherever_it_stands() {
-  let lengths = if cfg!(miri) { 7..10 } else { 0..26 };
+  let lengths = if cfg!(miri) { 7..9 } else { 0..26 };
+  let fillers: &[&str] = if cfg!(miri) {
+    &["\u{7f}", "a"]
+  } else {
+    &["\u{7f}", " ", "a"]
+  };
   for len in lengths {
     for at in 0..len {
       for ch in [
         '"', '\\', '\0', '\u{8}', '\u{1f}', ' ', '!', '#', '[', ']', '\u{7f}',
       ] {
         // Between bytes of the highest values that a text has, and of the lowest that are plain.
-        for filler in ["\u{7f}", " ", "a"] {
+        for &filler in fillers {
           let mut value = filler.repeat(at);
           value.push(ch);
           value.push_str(&filler.repeat(len - at - 1));
@@ -649,7 +654,19 @@ fn the_index_agrees_with_the_prefix_walk_it_replaced() {
     let mut locations = Locations::new(document);
     // One `Locations` for the whole document, walked forwards and then backwards, because the
     // index is reused across a response's errors and nothing orders their offsets.
-    let offsets = (0..=document.len() + 2).chain((0..=document.len() + 2).rev());
+    let end = document.len() + 2;
+    let keep = |offset: usize| {
+      !cfg!(miri)
+        || document.len() <= 32
+        || offset <= 4
+        || offset + 4 >= end
+        || offset % 32 == 0
+        || (254..=258).contains(&offset)
+        || (510..=514).contains(&offset)
+    };
+    let offsets = (0..=end)
+      .filter(|&offset| keep(offset))
+      .chain((0..=end).rev().filter(|&offset| keep(offset)));
     for offset in offsets {
       let LineColumn { line, column } = locations.resolve(offset).expect("the corpus is small");
       assert_eq!(

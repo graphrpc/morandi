@@ -333,3 +333,51 @@ fn directives_matches_frozen_verdicts() {
     );
   }
 }
+
+#[test]
+fn single_directive_reserves_exact_capacity() {
+  let empty = drive_str(Directives::<_>::graphql, "").unwrap();
+  assert_eq!(empty.into_directives().capacity(), 0);
+
+  let one = drive_str(Directives::<_>::graphql, "@a(x: 1)")
+    .unwrap()
+    .into_directives();
+  assert_eq!(one.len(), 1);
+  assert_eq!(one.capacity(), 1);
+  let first = one.into_iter().next().unwrap();
+  assert_eq!(
+    first.into_arguments().unwrap().into_arguments().capacity(),
+    1
+  );
+
+  let two = drive_str(Directives::<_>::graphql, "@a @b")
+    .unwrap()
+    .into_directives();
+  assert_eq!(two.len(), 2);
+
+  let empty_const = drive_str(ConstDirectives::<_>::graphql, "").unwrap();
+  assert_eq!(empty_const.into_directives().capacity(), 0);
+
+  let one_const = drive_str(
+    ConstDirectives::<_>::graphql,
+    "@deprecated(reason: \"old\")",
+  )
+  .unwrap()
+  .into_directives();
+  assert_eq!(one_const.len(), 1);
+  assert_eq!(one_const.capacity(), 1);
+  let first_const = one_const.into_iter().next().unwrap();
+  assert_eq!(
+    first_const
+      .into_arguments()
+      .unwrap()
+      .into_arguments()
+      .capacity(),
+    1
+  );
+
+  let two_const = drive_str(ConstDirectives::<_>::graphql, "@a @b")
+    .unwrap()
+    .into_directives();
+  assert_eq!(two_const.len(), 2);
+}

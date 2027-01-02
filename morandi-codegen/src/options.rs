@@ -41,6 +41,8 @@ pub struct CodegenOptions {
   scope: String,
   /// A path, printed.
   vitrina: String,
+  /// A path, printed.
+  client: String,
   /// The same.
   packvec: String,
   /// The path of a trait, printed.
@@ -73,6 +75,7 @@ impl CodegenOptions {
       base_names: BaseNames::new(),
       scope: String::from("Scope"),
       vitrina: String::from("::vitrina"),
+      client: String::from("::morandi_client"),
       packvec: String::from("::packvec"),
       text_params: None,
       tier: None,
@@ -172,6 +175,23 @@ impl CodegenOptions {
   #[must_use]
   pub fn with_vitrina(mut self, path: Path) -> Self {
     self.vitrina = printed(&path, "vitrina's path");
+    self
+  }
+
+  /// The path through which the output reaches the crate that a client's code stands on,
+  /// `::morandi_client`.
+  pub fn client(&self) -> Path {
+    reparse(&self.client)
+  }
+
+  /// The same options, with that crate reached through `path`.
+  ///
+  /// # Panics
+  ///
+  /// As [`with_vitrina`](Self::with_vitrina) does.
+  #[must_use]
+  pub fn with_client(mut self, path: Path) -> Self {
+    self.client = printed(&path, "the client crate's path");
     self
   }
 
@@ -498,14 +518,18 @@ pub(crate) enum DeriveKind {
 /// tag, and the map it stands in, are then the hook's to keep right.
 ///
 /// A map keyed by an integer or a `bool`, inside a union or an interface, does not read back from
-/// JSON.
+/// JSON unless [`with_lowered_form`](Self::with_lowered_form) is on, under which a map is a list of
+/// entries.
 ///
-/// The including crate turns on serde's feature `derive`, packvec's `serde`, and vitrina's `serde_1`
-/// for a `Presence` field.
+/// The including crate turns on serde's feature `derive`, packvec's `serde`, vitrina's `serde_1`
+/// for a `Presence` field, and the crate at [`CodegenOptions::client`] when
+/// [`with_lowered_form`](Self::with_lowered_form) is on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SerdeOptions {
   serialize: bool,
   deserialize: bool,
+  /// Whether an integer that a double does not hold and a map have the form of the lowered schema.
+  lowered_form: bool,
   /// A path, printed.
   path: String,
 }
@@ -516,6 +540,7 @@ impl SerdeOptions {
     Self {
       serialize: true,
       deserialize: true,
+      lowered_form: false,
       path: String::from("::serde"),
     }
   }
@@ -543,6 +568,36 @@ impl SerdeOptions {
   #[must_use]
   pub const fn with_deserialize(mut self, on: bool) -> Self {
     self.deserialize = on;
+    self
+  }
+
+  /// Whether the items have the JSON of the lowered schema: see
+  /// [`with_lowered_form`](Self::with_lowered_form).
+  #[inline]
+  pub const fn lowered_form(&self) -> bool {
+    self.lowered_form
+  }
+
+  /// The same options, with the JSON that a server of the lowered schema reads and writes, or not. It is
+  /// off by default.
+  ///
+  /// GraphQL has neither an integer that a double does not hold, nor a byte string, nor a map. The
+  /// lowering writes the first as a string, the second in standard padded Base64, and the third as a
+  /// list of entries, `{"key": .., "value": ..}`; and so does each field of such a type, by `wire`
+  /// of the crate at [`CodegenOptions::client`].
+  ///
+  /// serde knows a generic item by its parameters alone, so one whose argument has such a form,
+  /// `Page<u64>`, is refused at a field, an operation root, an alias, or a type parameter's
+  /// default. A type that you name in `@repr` or `@extern` is written by its own serde, also where
+  /// it names what would have been written anyway: leave the `@repr` out there to have the lowered
+  /// form. A map whose route takes its arguments keeps the form of a map and always needs
+  /// `Mapping` and `Default` of the accessor crate; a set whose route takes its arguments keeps
+  /// the form of a set and needs `Set` and `Default` only where its members have a form (otherwise
+  /// its own serde writes it). For `IndexMap` and `IndexSet`, turn on the accessor crate's feature
+  /// `indexmap_2`; a type of another crate that implements none needs a newtype.
+  #[must_use]
+  pub const fn with_lowered_form(mut self, on: bool) -> Self {
+    self.lowered_form = on;
     self
   }
 

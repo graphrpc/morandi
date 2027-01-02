@@ -11,7 +11,7 @@ use tokora::{
   utils::Expected,
 };
 
-use super::memory::{list, make_room};
+use super::memory::{list, make_room, make_room_short};
 
 type Token<'inp, C> = <<C as Context<'inp>>::Lexer as Lexer<'inp>>::Token;
 type Kind<'inp, C> = KindOf<'inp, <C as Context<'inp>>::Lexer>;
@@ -64,7 +64,27 @@ where
     From<UnexpectedTokenOf<'inp, C>> + From<UnexpectedEndOf<'inp, C>> + From<UnclosedOf<'inp, C>>,
   D: Pair<'inp, Token<'inp, C>>,
 {
-  enclosed_with::<C, D, T, false>(inp, element)
+  enclosed_with::<C, D, T, false, false>(inp, element)
+}
+
+/// As [`enclosed`], reserving room for one element alone on the first allocation.
+#[cfg(feature = "graphql")]
+#[inline(always)]
+pub(crate) fn enclosed_short<'inp, C, D, T>(
+  inp: &mut Input<'inp, C>,
+  element: impl FnMut(
+    &mut Input<'inp, C>,
+    Kind<'inp, C>,
+    &mut Vec<T, C::Alloc>,
+  ) -> PResult<'inp, bool, C>,
+) -> PResult<'inp, Enclosed<T, C::Alloc>, C>
+where
+  C: Context<'inp, Lexer: Lexer<'inp, Offset = usize, Span = SimpleSpan>>,
+  C::Error:
+    From<UnexpectedTokenOf<'inp, C>> + From<UnexpectedEndOf<'inp, C>> + From<UnclosedOf<'inp, C>>,
+  D: Pair<'inp, Token<'inp, C>>,
+{
+  enclosed_with::<C, D, T, false, true>(inp, element)
 }
 
 /// As [`enclosed`], placing a missing opening mark at end of input at the end of the source text
@@ -85,11 +105,31 @@ where
     From<UnexpectedTokenOf<'inp, C>> + From<UnexpectedEndOf<'inp, C>> + From<UnclosedOf<'inp, C>>,
   D: Pair<'inp, Token<'inp, C>>,
 {
-  enclosed_with::<C, D, T, true>(inp, element)
+  enclosed_with::<C, D, T, true, false>(inp, element)
+}
+
+/// As [`enclosed_to_source_end`], reserving room for one element alone on the first allocation.
+#[cfg(feature = "graphqlx")]
+#[inline(always)]
+pub(crate) fn enclosed_short_to_source_end<'inp, C, D, T>(
+  inp: &mut Input<'inp, C>,
+  element: impl FnMut(
+    &mut Input<'inp, C>,
+    Kind<'inp, C>,
+    &mut Vec<T, C::Alloc>,
+  ) -> PResult<'inp, bool, C>,
+) -> PResult<'inp, Enclosed<T, C::Alloc>, C>
+where
+  C: Context<'inp, Lexer: Lexer<'inp, Offset = usize, Span = SimpleSpan>>,
+  C::Error:
+    From<UnexpectedTokenOf<'inp, C>> + From<UnexpectedEndOf<'inp, C>> + From<UnclosedOf<'inp, C>>,
+  D: Pair<'inp, Token<'inp, C>>,
+{
+  enclosed_with::<C, D, T, true, true>(inp, element)
 }
 
 #[inline(always)]
-fn enclosed_with<'inp, C, D, T, const END_OF_SOURCE: bool>(
+fn enclosed_with<'inp, C, D, T, const END_OF_SOURCE: bool, const SHORT: bool>(
   inp: &mut Input<'inp, C>,
   mut element: impl FnMut(
     &mut Input<'inp, C>,
@@ -120,7 +160,11 @@ where
         closer: (opener.end() > start).then_some(close),
       });
     }
-    make_room(inp, &mut elements)?;
+    if SHORT {
+      make_room_short(inp, &mut elements)?;
+    } else {
+      make_room(inp, &mut elements)?;
+    }
     if !element(inp, kind, &mut elements)? {
       break;
     }

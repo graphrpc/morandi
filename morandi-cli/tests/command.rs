@@ -9,9 +9,11 @@ use std::{
 
 use morandi_cli::{Command, MANIFEST, run};
 use morandi_codegen::{
-  Base, BaseForm, BaseNames, CodegenOptions,
+  Base, BaseForm, BaseNames, CodegenOptions, SerdeOptions,
   build::{self, Directory, Schema},
+  fragment,
   graphqlx::{Layout, Limits, Lowering, Options, Tier, schema},
+  syn::Path as RustPath,
 };
 
 /// A directory of one test's own, empty.
@@ -924,4 +926,68 @@ file = \"out/b.graphql\"
     assert!(!scratch.path("out/a.rs").exists());
     assert!(!scratch.path("out/b.graphql").exists());
   }
+}
+
+#[test]
+fn serde_lowered_form_and_client_path_are_honored() {
+  let scratch = one_output("serde-lowered-form");
+  scratch.write("app/schema.graphqlx", "type Query { id: u64! }\n");
+
+  let cases = [
+    (
+      "[output.serde]\n",
+      CodegenOptions::new()
+        .with_defined_at(false)
+        .with_serde(Some(SerdeOptions::new())),
+      None,
+    ),
+    (
+      "[output.serde]\nlowered-form = true\n",
+      CodegenOptions::new()
+        .with_defined_at(false)
+        .with_serde(Some(SerdeOptions::new().with_lowered_form(true))),
+      Some("::morandi_client::wire::As::<::morandi_client::wire::Text>"),
+    ),
+    (
+      "client = \"::my_client\"\n[output.serde]\nlowered-form = true\n",
+      CodegenOptions::new()
+        .with_defined_at(false)
+        .with_client(fragment::parse::<RustPath>("::my_client").expect("a valid path"))
+        .with_serde(Some(SerdeOptions::new().with_lowered_form(true))),
+      Some("::my_client::wire::As::<::my_client::wire::Text>"),
+    ),
+  ];
+
+  let directory =
+    Directory::read("app", scratch.path("app"), Layout::Flat, Tier::Std).expect("a directory");
+  let package = directory.package();
+  for (extra, expected_options, expected_marker) in cases {
+    scratch.write(MANIFEST, &format!("{PACKAGE}{OUTPUT}{extra}"));
+    let (code, _, err) = scratch.run(Command::Generate);
+    assert_eq!(code, 0, "{extra}: {err}");
+    let written = scratch.read("out/app.rs");
+    let generator = Base::new(expected_options);
+    let schema = Schema::new(&generator, &package, &[]);
+    let prepared = build::prepare(
+      &schema,
+      &Limits::new(),
+      &Options::new(),
+      Path::new("out/app.rs"),
+    )
+    .unwrap_or_else(|failed| panic!("{failed}"));
+    assert_eq!(written, prepared.file(), "{extra}");
+    if let Some(marker) = expected_marker {
+      assert!(written.contains(marker), "{extra}: {written}");
+    } else {
+      assert!(!written.contains("::wire::As"), "{extra}: {written}");
+    }
+  }
+
+  fs::remove_file(scratch.path("out/app.rs")).expect("removed");
+  scratch.write(MANIFEST, &format!("{PACKAGE}{OUTPUT}client = \"fn\"\n"));
+  let (code, out, err) = scratch.run(Command::Generate);
+  assert_eq!(code, 2, "{err}");
+  assert_eq!(out, "");
+  assert!(err.contains(":10: `client` is not one: `fn`"), "{err}");
+  assert!(!scratch.path("out/app.rs").exists());
 }
