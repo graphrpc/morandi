@@ -321,12 +321,15 @@
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
+#![cfg_attr(docsrs, feature(doc_cfg))]
+#![cfg_attr(docsrs, allow(unused_attributes))]
 // Tests read the schema itself.
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 pub mod build;
 pub mod fragment;
 #[cfg(feature = "resolver")]
+#[cfg_attr(docsrs, doc(cfg(feature = "resolver")))]
 pub mod resolver;
 
 pub use accessors::Accessor;
