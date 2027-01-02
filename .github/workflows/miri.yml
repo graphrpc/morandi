@@ -274,6 +274,12 @@ name: Miri
 # in `ci/miri_scope.py` carries that and the one thing it leaves different: two DEPENDENCIES'
 # features, not any member's own. `rowan` is off in every cell.
 #
+# On `i686-unknown-linux-gnu`, `morandi-compiler` and `morandi-proto` exhaust Miri's simulated
+# 4 GiB 32-bit address space when every lib unit test runs in one process
+# (`MIRI_I686_SHARDED_PACKAGES` in `ci/miri_scope.py`). Both scripts list those libraries' tests
+# once (`-- --list`), interpret one `cargo miri test --lib` process per module shard, and verify
+# via `ci/miri_scope.py --lib-list` that every listed test executed exactly once across the shards.
+#
 # `--verify-exclusions` runs in ONE cell: `miri-sb-x86_64-unknown-linux-gnu-morandi-compiler`. It
 # mechanically checks every `MIRI_NOT_SELECTED` entry (`rustc -F unsafe-code` metadata checks for
 # `no-unsafe` crates and workflow verification for `own-workflow`), so it answers the same on every

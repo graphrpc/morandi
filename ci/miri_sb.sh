@@ -167,9 +167,15 @@ if [ "$TARGET" = "i686-unknown-linux-gnu" ]; then
   MIRIFLAGS="$MIRIFLAGS -Zmiri-address-reuse-rate=1.0"
   TEST_ARGS=""
   TESTS_SELECTED=0
+  IS_I686_SHARDED="$(python3 ci/miri_scope.py --print-i686-sharded --package "$PACKAGE")"
+  if [ "$IS_I686_SHARDED" != "0" ] && [ "$IS_I686_SHARDED" != "1" ]; then
+    echo "FAIL: ci/miri_scope.py --print-i686-sharded printed unexpected value: $IS_I686_SHARDED" >&2
+    exit 1
+  fi
 else
   TEST_ARGS="--tests"
   TESTS_SELECTED=1
+  IS_I686_SHARDED=0
 fi
 
 export MIRIFLAGS
@@ -270,17 +276,60 @@ if [ "${#MIRI_SELECTION[@]}" -eq 0 ]; then
 fi
 echo "selection: ${MIRI_SELECTION[*]}"
 
-cargo miri test "${MIRI_SELECTION[@]}" $TEST_ARGS --target "$TARGET" --lib 2>&1 | tee "$LOG"
-STATUS=${PIPESTATUS[0]}
+cargo_miri_lib_sharded() {
+  # On 32-bit `i686-unknown-linux-gnu`, running every lib unit test of `morandi-compiler` or
+  # `morandi-proto` in one Miri process exhausts the simulated 4 GiB address space even with
+  # `-Zmiri-address-reuse-rate=1.0`. List the binary's tests once, partition them by module prefix
+  # via `ci/miri_scope.py --plan-i686-shards`, and interpret each shard in its own process so each
+  # module group starts with a fresh 4 GiB address space. `ci/miri_scope.py --lib-list` then checks
+  # that every listed test executed exactly once across the shards.
+  cargo miri test "${MIRI_SELECTION[@]}" --target "$TARGET" --lib -- --list 2>&1 | tee "$LIST_LOG"
+  STATUS=${PIPESTATUS[0]}
+  if [ "$STATUS" -ne 0 ]; then
+    return
+  fi
+  python3 ci/miri_scope.py --plan-i686-shards --package "$PACKAGE" --lib-list "$LIST_LOG" > "$SHARDS_FILE"
+  STATUS=$?
+  if [ "$STATUS" -ne 0 ]; then
+    return
+  fi
+  while IFS= read -r shard_line; do
+    [ -z "$shard_line" ] && continue
+    read -r -a SHARD_ARGS <<< "$shard_line"
+    echo "=== i686 lib shard: ${SHARD_ARGS[*]} ===" | tee -a "$LOG"
+    cargo miri test "${MIRI_SELECTION[@]}" --target "$TARGET" --lib -- "${SHARD_ARGS[@]}" 2>&1 | tee -a "$LOG"
+    SHARD_STATUS=${PIPESTATUS[0]}
+    if [ "$SHARD_STATUS" -ne 0 ]; then
+      STATUS=$SHARD_STATUS
+      break
+    fi
+  done < "$SHARDS_FILE"
+}
+
+LIST_LOG=""
+SHARDS_FILE=""
+if [ "$IS_I686_SHARDED" = "1" ]; then
+  LIST_LOG="$(mktemp)"
+  SHARDS_FILE="$(mktemp)"
+  cargo_miri_lib_sharded
+else
+  cargo miri test "${MIRI_SELECTION[@]}" $TEST_ARGS --target "$TARGET" --lib 2>&1 | tee "$LOG"
+  STATUS=${PIPESTATUS[0]}
+fi
 set -e
 
 # Always run the scope guard, including after a failed run: the excluded set it prints is the
 # statement of what this cell does not cover, and that is worth reading either way. Its own
 # verdict is folded in below rather than allowed to mask Miri's.
 SCOPE=0
-python3 ci/miri_scope.py --log "$LOG" --package "$PACKAGE" --tests-selected "$TESTS_SELECTED" \
-  --miri-status "$STATUS" || SCOPE=$?
-rm -f "$LOG"
+if [ -n "$LIST_LOG" ]; then
+  python3 ci/miri_scope.py --log "$LOG" --package "$PACKAGE" --tests-selected "$TESTS_SELECTED" \
+    --miri-status "$STATUS" --lib-list "$LIST_LOG" || SCOPE=$?
+else
+  python3 ci/miri_scope.py --log "$LOG" --package "$PACKAGE" --tests-selected "$TESTS_SELECTED" \
+    --miri-status "$STATUS" || SCOPE=$?
+fi
+rm -f "$LOG" "$LIST_LOG" "$SHARDS_FILE"
 
 if [ "$STATUS" -ne 0 ]; then
   exit "$STATUS"

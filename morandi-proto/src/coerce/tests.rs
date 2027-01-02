@@ -1365,49 +1365,89 @@ fn depth_composition_variable_name_bytes_and_null_field_depth_are_exact() {
 
   let mut build = TestBuild::new();
 
-  // Every container (object or list, including empty `{}`) counts 1 nesting level:
-  // 42 `next` links (3 levels each = 126) + 1 `tail` link (1) + terminal `{}` (1) = exact 128;
-  // adding one more `tail` link reaches 129 for both `{}` and `{"tail":null}` and is refused.
+  // Every container (object or list, including empty `{}`) counts 1 nesting level.
+  // Under `depth_budget()` (`8` under Miri, `128` natively):
+  //   `n_links` `next` links (3 levels each) + 1 `tail` link (1) + terminal `{}` (1) = exact limit;
+  //   adding one more `tail` link reaches `limit + 1` for both `{}` and `{"tail":null}`.
+  let n_links = if cfg!(miri) { 2usize } else { 42usize };
+  let n3_over = if cfg!(miri) { 2usize } else { 32usize };
+  let n3_ok = if cfg!(miri) { 1usize } else { 31usize };
+  let n_wrap_ok = if cfg!(miri) { 1usize } else { 41usize };
+
   let doc_var = parse_doc("query ($v: N) { f(x: $v) }");
   let op_var = get_operation(&doc_var, None).unwrap();
 
-  let json_128 = std::format!(r#"{{"v":{}}}"#, make_chain(42, 1, "{}"));
+  let json_128 = std::format!(r#"{{"v":{}}}"#, make_chain(n_links, 1, "{}"));
   let tape_128 = read_json(&json_128, DEFAULT_MAX_DEPTH).unwrap();
-  let vars_128 = coerce_variable_values(&schema, op_var, &tape_128.root(), &mut build).unwrap();
+  let vars_128 = coerce_variable_values_with_budget(
+    &schema,
+    op_var,
+    &tape_128.root(),
+    &mut build,
+    depth_budget(),
+  )
+  .unwrap();
 
-  let json_128_null = std::format!(r#"{{"v":{}}}"#, make_chain(42, 1, r#"{"tail":null}"#));
+  let json_128_null = std::format!(r#"{{"v":{}}}"#, make_chain(n_links, 1, r#"{"tail":null}"#));
   let tape_128_null = read_json(&json_128_null, DEFAULT_MAX_DEPTH).unwrap();
-  assert!(coerce_variable_values(&schema, op_var, &tape_128_null.root(), &mut build).is_ok());
+  assert!(
+    coerce_variable_values_with_budget(
+      &schema,
+      op_var,
+      &tape_128_null.root(),
+      &mut build,
+      depth_budget()
+    )
+    .is_ok()
+  );
 
-  let json_129_empty = std::format!(r#"{{"v":{}}}"#, make_chain(42, 2, "{}"));
+  let json_129_empty = std::format!(r#"{{"v":{}}}"#, make_chain(n_links, 2, "{}"));
   let tape_129_empty = read_json(&json_129_empty, DEFAULT_MAX_DEPTH).unwrap();
-  let err_empty = coerce_variable_values(&schema, op_var, &tape_129_empty.root(), &mut build)
-    .expect_err("terminal empty object at depth 129 must be refused");
+  let err_empty = coerce_variable_values_with_budget(
+    &schema,
+    op_var,
+    &tape_129_empty.root(),
+    &mut build,
+    depth_budget(),
+  )
+  .expect_err("terminal empty object past depth limit must be refused");
   assert!(
     err_empty.errors()[0].message().contains("depth"),
     "unexpected error: {}",
     err_empty.errors()[0]
   );
 
-  let json_129_null = std::format!(r#"{{"v":{}}}"#, make_chain(42, 2, r#"{"tail":null}"#));
+  let json_129_null = std::format!(r#"{{"v":{}}}"#, make_chain(n_links, 2, r#"{"tail":null}"#));
   let tape_129_null = read_json(&json_129_null, DEFAULT_MAX_DEPTH).unwrap();
-  let err_null = coerce_variable_values(&schema, op_var, &tape_129_null.root(), &mut build)
-    .expect_err("explicit null field at depth 129 must be refused");
+  let err_null = coerce_variable_values_with_budget(
+    &schema,
+    op_var,
+    &tape_129_null.root(),
+    &mut build,
+    depth_budget(),
+  )
+  .expect_err("explicit null field past depth limit must be refused");
   assert!(
     err_null.errors()[0].message().contains("depth"),
     "unexpected error: {}",
     err_null.errors()[0]
   );
 
-  // `input N3 { next: [[[N3]]] }`: 32 `next` links around `{}` = 33 objects + 96 implicit lists
-  // = 129 levels (refused); `$n: [[[N3]]]` with 31 links = 32 objects + 96 implicit lists = exact
-  // 128 levels (passes at depth 0, refused inside `{ next: $n }` at depth 1).
+  // `input N3 { next: [[[N3]]] }`: `n3_over` `next` links around `{}` reaches `limit + 1`
+  // (refused); `$n: [[[N3]]]` with `n3_ok` links reaches exact `limit` (passes at depth 0,
+  // refused inside `{ next: $n }` at depth 1).
   let doc_n3 = parse_doc("query ($n: N3) { f(x3: $n) }");
   let op_n3 = get_operation(&doc_n3, None).unwrap();
-  let json_n3_129 = std::format!(r#"{{"n":{}}}"#, make_chain(32, 0, "{}"));
+  let json_n3_129 = std::format!(r#"{{"n":{}}}"#, make_chain(n3_over, 0, "{}"));
   let tape_n3_129 = read_json(&json_n3_129, DEFAULT_MAX_DEPTH).unwrap();
-  let err_n3_129 = coerce_variable_values(&schema, op_n3, &tape_n3_129.root(), &mut build)
-    .expect_err("32 `next: [[[N3]]]` links around `{}` must hit depth 129");
+  let err_n3_129 = coerce_variable_values_with_budget(
+    &schema,
+    op_n3,
+    &tape_n3_129.root(),
+    &mut build,
+    depth_budget(),
+  )
+  .expect_err("`next: [[[N3]]]` chain past depth limit must be refused");
   assert!(
     err_n3_129.errors()[0].message().contains("depth"),
     "unexpected error: {}",
@@ -1416,21 +1456,28 @@ fn depth_composition_variable_name_bytes_and_null_field_depth_are_exact() {
 
   let doc_xs3 = parse_doc("query ($n: [[[N3]]]) { f(xs3: $n) }");
   let op_xs3 = get_operation(&doc_xs3, None).unwrap();
-  let json_xs3_128 = std::format!(r#"{{"n":{}}}"#, make_chain(31, 0, "{}"));
+  let json_xs3_128 = std::format!(r#"{{"n":{}}}"#, make_chain(n3_ok, 0, "{}"));
   let tape_xs3_128 = read_json(&json_xs3_128, DEFAULT_MAX_DEPTH).unwrap();
-  let vars_xs3_128 =
-    coerce_variable_values(&schema, op_xs3, &tape_xs3_128.root(), &mut build).unwrap();
+  let vars_xs3_128 = coerce_variable_values_with_budget(
+    &schema,
+    op_xs3,
+    &tape_xs3_128.root(),
+    &mut build,
+    depth_budget(),
+  )
+  .unwrap();
 
   let Selection::Field(f_xs3) = &op_xs3.unwrap_named_ref().selection_set().selections()[0] else {
     unreachable!();
   };
   assert!(
-    coerce_literal(
+    coerce_literal_with_budget(
       &schema,
       xs3_arg.ty(),
       f_xs3.arguments().unwrap().arguments()[0].value(),
       &vars_xs3_128,
-      &mut build
+      &mut build,
+      depth_budget(),
     )
     .is_ok()
   );
@@ -1441,33 +1488,35 @@ fn depth_composition_variable_name_bytes_and_null_field_depth_are_exact() {
   else {
     unreachable!();
   };
-  let err_sub_n3 = coerce_literal(
+  let err_sub_n3 = coerce_literal_with_budget(
     &schema,
     x3_arg.ty(),
     f_sub_n3.arguments().unwrap().arguments()[0].value(),
     &vars_xs3_128,
     &mut build,
+    depth_budget(),
   )
-  .expect_err("depth-128 `[[[N3]]]` variable inside `{ next: $n }` must hit depth 129");
+  .expect_err("limit-depth `[[[N3]]]` variable inside `{ next: $n }` must exceed depth limit");
   assert!(
     err_sub_n3.message().contains("depth"),
     "unexpected error: {err_sub_n3}"
   );
 
-  // Substituting a depth-128 variable at depth 0 succeeds, while at depth 1 (`{ tail: $v }`)
-  // exceeds depth 128 and is refused.
+  // Substituting a limit-depth variable at depth 0 succeeds, while at depth 1 (`{ tail: $v }`)
+  // exceeds the depth limit and is refused.
   let doc_sub_0 = parse_doc("query ($v: N) { f(x: $v) }");
   let op_sub_0 = get_operation(&doc_sub_0, None).unwrap();
   let Selection::Field(f0) = &op_sub_0.unwrap_named_ref().selection_set().selections()[0] else {
     unreachable!();
   };
   assert!(
-    coerce_literal(
+    coerce_literal_with_budget(
       &schema,
       x_arg.ty(),
       f0.arguments().unwrap().arguments()[0].value(),
       &vars_128,
-      &mut build
+      &mut build,
+      depth_budget(),
     )
     .is_ok()
   );
@@ -1477,29 +1526,44 @@ fn depth_composition_variable_name_bytes_and_null_field_depth_are_exact() {
   let Selection::Field(f1) = &op_sub_1.unwrap_named_ref().selection_set().selections()[0] else {
     unreachable!();
   };
-  let err_sub_1 = coerce_literal(
+  let err_sub_1 = coerce_literal_with_budget(
     &schema,
     x_arg.ty(),
     f1.arguments().unwrap().arguments()[0].value(),
     &vars_128,
     &mut build,
+    depth_budget(),
   )
-  .expect_err("depth-128 variable at depth 1 must exceed depth limit");
+  .expect_err("limit-depth variable at depth 1 must exceed depth limit");
   assert!(
     err_sub_1.message().contains("depth"),
     "unexpected error: {err_sub_1}"
   );
 
-  // Depth-127 variable (42 `next` links + terminal `{}`) substituted into `{ next: [[$v]] }`
-  // (depth 3) reaches combined depth 130 and is refused; 41 `next` links (depth 124) reaches 127
-  // and succeeds.
-  let json_127 = std::format!(r#"{{"v":{}}}"#, make_chain(42, 0, "{}"));
+  // `(limit - 1)`-depth variable (`n_links` `next` links + terminal `{}`) substituted into
+  // `{ next: [[$v]] }` (depth 3) reaches combined depth `limit + 2` and is refused; `n_wrap_ok`
+  // `next` links reaches `limit - 1` and succeeds.
+  let json_127 = std::format!(r#"{{"v":{}}}"#, make_chain(n_links, 0, "{}"));
   let tape_127 = read_json(&json_127, DEFAULT_MAX_DEPTH).unwrap();
-  let vars_127 = coerce_variable_values(&schema, op_var, &tape_127.root(), &mut build).unwrap();
+  let vars_127 = coerce_variable_values_with_budget(
+    &schema,
+    op_var,
+    &tape_127.root(),
+    &mut build,
+    depth_budget(),
+  )
+  .unwrap();
 
-  let json_124 = std::format!(r#"{{"v":{}}}"#, make_chain(41, 0, "{}"));
+  let json_124 = std::format!(r#"{{"v":{}}}"#, make_chain(n_wrap_ok, 0, "{}"));
   let tape_124 = read_json(&json_124, DEFAULT_MAX_DEPTH).unwrap();
-  let vars_124 = coerce_variable_values(&schema, op_var, &tape_124.root(), &mut build).unwrap();
+  let vars_124 = coerce_variable_values_with_budget(
+    &schema,
+    op_var,
+    &tape_124.root(),
+    &mut build,
+    depth_budget(),
+  )
+  .unwrap();
 
   let doc_wrap = parse_doc("query ($v: N) { f(x: { next: [[$v]] }) }");
   let op_wrap = get_operation(&doc_wrap, None).unwrap();
@@ -1507,9 +1571,26 @@ fn depth_composition_variable_name_bytes_and_null_field_depth_are_exact() {
     unreachable!();
   };
   let lit_wrap = fw.arguments().unwrap().arguments()[0].value();
-  assert!(coerce_literal(&schema, x_arg.ty(), lit_wrap, &vars_124, &mut build).is_ok());
-  let err_wrap = coerce_literal(&schema, x_arg.ty(), lit_wrap, &vars_127, &mut build)
-    .expect_err("depth-127 variable inside `{ next: [[$v]] }` must exceed depth 128");
+  assert!(
+    coerce_literal_with_budget(
+      &schema,
+      x_arg.ty(),
+      lit_wrap,
+      &vars_124,
+      &mut build,
+      depth_budget()
+    )
+    .is_ok()
+  );
+  let err_wrap = coerce_literal_with_budget(
+    &schema,
+    x_arg.ty(),
+    lit_wrap,
+    &vars_127,
+    &mut build,
+    depth_budget(),
+  )
+  .expect_err("(limit - 1)-depth variable inside `{ next: [[$v]] }` must exceed depth limit");
   assert!(
     err_wrap.message().contains("depth"),
     "unexpected error: {err_wrap}"
@@ -1946,11 +2027,11 @@ fn escaped_and_block_string_literals_charge_budget_before_decoding() {
 
 #[test]
 fn sparse_wide_optional_input_objects_do_not_exhaust_work_budget() {
-  let fields = if cfg!(miri) { 64usize } else { 1_024usize };
-  let count = if cfg!(miri) { 65usize } else { 1_025usize };
+  let fields = if cfg!(miri) { 32usize } else { 1_024usize };
+  let count = if cfg!(miri) { 33usize } else { 1_025usize };
   let sparse_budget = || {
     if cfg!(miri) {
-      CoercionBudget::with_work_limit(4_096)
+      CoercionBudget::with_work_limit(1_024)
     } else {
       CoercionBudget::new()
     }
@@ -3085,27 +3166,38 @@ fn custom_scalar_literal_variables_are_budgeted() {
   assert!(work_err.message().contains("work budget"), "{work_err}");
   assert_eq!(work_build.custom_literal_calls, 0);
 
-  // Combined depth: a depth-100 variable referenced inside 28 vs 29 nested lists of a custom
-  // scalar literal succeeds at combined depth 128 and fails at 129.
+  // Combined depth: a nested variable referenced inside outer lists of a custom scalar literal
+  // succeeds at combined depth `TEST_DEPTH_LIMIT` and fails at `TEST_DEPTH_LIMIT + 1`.
+  let (var_depth, ok_outer, over_outer) = if cfg!(miri) {
+    (5usize, 3usize, 4usize)
+  } else {
+    (100, 28, 29)
+  };
   let mut deep_json = String::from(r#"{"d":"#);
-  for _ in 1..100 {
+  for _ in 1..var_depth {
     deep_json.push_str(r#"{"next":"#);
   }
   deep_json.push_str(r#"{"leaf":1}"#);
-  for _ in 1..100 {
+  for _ in 1..var_depth {
     deep_json.push('}');
   }
   deep_json.push('}');
   let deep_tape = read_json(&deep_json, 256).unwrap();
 
-  for (outer_lists, expect_ok) in [(28usize, true), (29usize, false)] {
+  for (outer_lists, expect_ok) in [(ok_outer, true), (over_outer, false)] {
     let open = "[".repeat(outer_lists);
     let close = "]".repeat(outer_lists);
     let deep_src = std::format!("query ($d: Deep) {{ one(j: {open}$d{close}) }}");
     let deep_doc = parse_doc_with_depth(&deep_src, 64);
     let deep_op = get_operation(&deep_doc, None).unwrap();
-    let deep_vars =
-      coerce_variable_values(&schema, deep_op, &deep_tape.root(), &mut plain).unwrap();
+    let deep_vars = coerce_variable_values_with_budget(
+      &schema,
+      deep_op,
+      &deep_tape.root(),
+      &mut plain,
+      depth_budget(),
+    )
+    .unwrap();
     let Selection::Field(deep_f) = &deep_op.unwrap_named_ref().selection_set().selections()[0]
     else {
       unreachable!();
@@ -3115,22 +3207,23 @@ fn custom_scalar_literal_variables_are_budgeted() {
       custom_literal_calls: 0,
       resolved_refs: 0,
     };
-    let res = coerce_literal(
+    let res = coerce_literal_with_budget(
       &schema,
       one_arg.ty(),
       deep_f.arguments().unwrap().arguments()[0].value(),
       &deep_vars,
       &mut deep_build,
+      depth_budget(),
     );
     if expect_ok {
       assert!(
         res.is_ok(),
-        "combined depth 128 must succeed inside custom scalar literal: {res:?}"
+        "combined depth at limit must succeed inside custom scalar literal: {res:?}"
       );
       assert_eq!(deep_build.custom_literal_calls, 1);
       assert_eq!(deep_build.resolved_refs, 1);
     } else {
-      let err = res.expect_err("combined depth 129 inside custom scalar literal must fail");
+      let err = res.expect_err("combined depth past limit inside custom scalar literal must fail");
       assert!(err.message().contains("depth"), "{err}");
       assert_eq!(deep_build.custom_literal_calls, 0);
     }

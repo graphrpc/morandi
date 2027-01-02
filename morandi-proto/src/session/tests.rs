@@ -4977,7 +4977,7 @@ impl Drop for SaysSeed {
 #[test]
 fn every_round_is_whole_and_ends() {
   let schema = build_schema(WALK_SDL);
-  let seeds = if cfg!(miri) { 24 } else { 2_000 };
+  let seeds = if cfg!(miri) { 12 } else { 2_000 };
   let mut met = [(0, 0); 2];
   for seed in 0..seeds {
     let _seed = SaysSeed(seed);

@@ -218,10 +218,10 @@ fn possible_types_aliases_stop_scanning_after_rollback_exhaustion() {
 
   use crate::{Executor, Kind, Leaf, Limits, Resource, Values};
 
-  const MAX_SLOTS: u32 = 100;
-  const ALIASES: usize = 10;
-  const IMPLEMENTORS: usize = 90;
-  const PADDING_WORDS: usize = 10;
+  const MAX_SLOTS: u32 = if cfg!(miri) { 24 } else { 100 };
+  const ALIASES: usize = if cfg!(miri) { 6 } else { 10 };
+  const IMPLEMENTORS: usize = if cfg!(miri) { 18 } else { 90 };
+  const PADDING_WORDS: usize = if cfg!(miri) { 2 } else { 10 };
 
   struct EmptySpace;
 
@@ -299,11 +299,13 @@ fn possible_types_aliases_stop_scanning_after_rollback_exhaustion() {
   let (base_given_back, base_visits, base_errors) = run(0);
   let (padded_given_back, padded_visits, padded_errors) = run(PADDING_WORDS);
 
-  // Root (1) + `__type` (1) + 10 aliases (10) = 12 slots, leaving 88 free.
-  // `p0` builds and rolls back 88 (`given_back = 88 <= 100`), `p1` builds and rolls back 88
-  // (`given_back = 176 > 100`), and `p2..p9` are refused on entry before scanning bitset words.
-  assert_eq!(base_given_back, 176);
-  assert_eq!(padded_given_back, 176);
+  // Root (1) + `__type` (1) + `ALIASES` slots = `2 + ALIASES` live slots before `p0`, leaving
+  // `free = MAX_SLOTS - (2 + ALIASES)`. `p0` and `p1` each build and roll back `free` slots
+  // (`given_back = 2 * free > MAX_SLOTS`), and later aliases refuse on entry before scanning
+  // bitset words.
+  let expected_given_back = u64::from(2 * (MAX_SLOTS - 2 - u32::try_from(ALIASES).unwrap()));
+  assert_eq!(base_given_back, expected_given_back);
+  assert_eq!(padded_given_back, expected_given_back);
   assert_eq!(base_errors, ALIASES);
   assert_eq!(padded_errors, ALIASES);
   assert_eq!(
@@ -323,10 +325,10 @@ fn generic_introspection_list_aliases_stop_scanning_after_rollback_exhaustion() 
 
   use crate::{Executor, Kind, Leaf, Limits, Resource, Values};
 
-  const MAX_SLOTS: u32 = 100;
-  const ALIASES: usize = 10;
-  const LIVE_FIELDS: usize = 90;
-  const DEPRECATED_PREFIX: usize = 20;
+  const MAX_SLOTS: u32 = if cfg!(miri) { 24 } else { 100 };
+  const ALIASES: usize = if cfg!(miri) { 6 } else { 10 };
+  const LIVE_FIELDS: usize = if cfg!(miri) { 18 } else { 90 };
+  const DEPRECATED_PREFIX: usize = if cfg!(miri) { 6 } else { 20 };
 
   struct EmptySpace;
 
@@ -405,8 +407,9 @@ fn generic_introspection_list_aliases_stop_scanning_after_rollback_exhaustion() 
   let (base_given_back, base_visits, base_errors) = run(0);
   let (dep_given_back, dep_visits, dep_errors) = run(DEPRECATED_PREFIX);
 
-  assert_eq!(base_given_back, 176);
-  assert_eq!(dep_given_back, 176);
+  let expected_given_back = u64::from(2 * (MAX_SLOTS - 2 - u32::try_from(ALIASES).unwrap()));
+  assert_eq!(base_given_back, expected_given_back);
+  assert_eq!(dep_given_back, expected_given_back);
   assert_eq!(base_errors, ALIASES);
   assert_eq!(dep_errors, ALIASES);
   assert_eq!(
@@ -602,26 +605,35 @@ fn known_length_introspection_lists_refuse_early_and_filtered_lists_fit() {
     }
   }
 
-  let run =
-    |sdl: &str, query: &str, max_slots: u32| -> (u64, Vec<(Kind, Option<Resource>, String)>) {
-      let schema_doc = syntactic::parse(type_system_document, sdl).expect("fixture SDL parses");
-      let schema = Schema::build(&schema_doc).expect("fixture SDL builds");
-      let document = syntactic::parse(executable_document, query).expect("fixture query parses");
-      let limits = Limits::new().with_max_response_slots(NonZeroU32::new(max_slots).unwrap());
-      let mut space = EmptySpace;
-      let mut executor = Executor::with_limits(&schema, &document, limits);
-      executor
-        .start(&mut space, None, ())
-        .expect("operation starts cleanly");
-      assert!(executor.poll_resolve(&mut space).is_none());
-      let given_back = executor.split_ref().1.given_back;
-      let response = executor.poll_response().expect("response is ready");
-      let errors = response
-        .errors()
-        .map(|e| (e.kind(), e.resource(), e.path().to_string()))
-        .collect();
-      (given_back, errors)
-    };
+  let build = |sdl: &str| -> Schema {
+    let schema_doc = syntactic::parse(type_system_document, sdl).expect("fixture SDL parses");
+    Schema::build(&schema_doc).expect("fixture SDL builds")
+  };
+  let run_on = |schema: &Schema,
+                query: &str,
+                max_slots: u32|
+   -> (u64, Vec<(Kind, Option<Resource>, String)>) {
+    let document = syntactic::parse(executable_document, query).expect("fixture query parses");
+    let limits = Limits::new().with_max_response_slots(NonZeroU32::new(max_slots).unwrap());
+    let mut space = EmptySpace;
+    let mut executor = Executor::with_limits(schema, &document, limits);
+    executor
+      .start(&mut space, None, ())
+      .expect("operation starts cleanly");
+    assert!(executor.poll_resolve(&mut space).is_none());
+    let given_back = executor.split_ref().1.given_back;
+    let response = executor.poll_response().expect("response is ready");
+    let errors = response
+      .errors()
+      .map(|e| (e.kind(), e.resource(), e.path().to_string()))
+      .collect();
+    (given_back, errors)
+  };
+  let run = |sdl: &str, query: &str, max_slots: u32| {
+    let schema = build(sdl);
+    run_on(&schema, query, max_slots)
+  };
+  let minimal_schema = build("type Query { a: Int }");
 
   // 1. `interfaces`: 3 interfaces with 2 slots remaining -> immediate refusal, `given_back == 0`.
   let (given_back, errors) = run(
@@ -666,8 +678,8 @@ fn known_length_introspection_lists_refuse_early_and_filtered_lists_fit() {
 
   // 3. `directives(includeDeprecated: true)`: 5 built-in directives, 3 slots live, `max_slots = 7`
   // leaves 4 < 5 -> immediate refusal, `given_back == 0`.
-  let (given_back, errors) = run(
-    "type Query { x: Int }",
+  let (given_back, errors) = run_on(
+    &minimal_schema,
     "{ __schema { directives(includeDeprecated: true) { name } } }",
     7,
   );
@@ -683,16 +695,17 @@ fn known_length_introspection_lists_refuse_early_and_filtered_lists_fit() {
 
   // 4. `enumValues`: `includeDeprecated: true` (4 > 3 remaining) refuses with `given_back == 0`;
   // `includeDeprecated: false` (1 active + `name` = 2 <= 2 remaining) succeeds.
-  let enum_sdl = "enum E { A B @deprecated C @deprecated D @deprecated } type Query { e: E }";
-  let (given_back, errors) = run(
-    enum_sdl,
+  let enum_schema =
+    build("enum E { A B @deprecated C @deprecated D @deprecated } type Query { e: E }");
+  let (given_back, errors) = run_on(
+    &enum_schema,
     r#"{ __type(name: "E") { a: enumValues(includeDeprecated: true) { name } b: enumValues(includeDeprecated: true) { name } } }"#,
     7,
   );
   assert_eq!(given_back, 0);
   assert_eq!(errors.len(), 2);
-  let (given_back, errors) = run(
-    enum_sdl,
+  let (given_back, errors) = run_on(
+    &enum_schema,
     r#"{ __type(name: "E") { enumValues { name } } }"#,
     5,
   );
@@ -704,16 +717,18 @@ fn known_length_introspection_lists_refuse_early_and_filtered_lists_fit() {
 
   // 5. `inputFields`: `includeDeprecated: true` (4 > 3 remaining) refuses with `given_back == 0`;
   // `includeDeprecated: false` (1 active + `name` = 2 <= 2 remaining) succeeds.
-  let input_sdl = "input In { a: Int b: Int @deprecated c: Int @deprecated d: Int @deprecated } type Query { q(i: In): Int }";
-  let (given_back, errors) = run(
-    input_sdl,
+  let input_schema = build(
+    "input In { a: Int b: Int @deprecated c: Int @deprecated d: Int @deprecated } type Query { q(i: In): Int }",
+  );
+  let (given_back, errors) = run_on(
+    &input_schema,
     r#"{ __type(name: "In") { a: inputFields(includeDeprecated: true) { name } b: inputFields(includeDeprecated: true) { name } } }"#,
     7,
   );
   assert_eq!(given_back, 0);
   assert_eq!(errors.len(), 2);
-  let (given_back, errors) = run(
-    input_sdl,
+  let (given_back, errors) = run_on(
+    &input_schema,
     r#"{ __type(name: "In") { inputFields { name } } }"#,
     5,
   );
@@ -727,10 +742,11 @@ fn known_length_introspection_lists_refuse_early_and_filtered_lists_fit() {
   // refuses with `given_back == 0`; `includeDeprecated: false` (1 active + `name` = 2 <= 2
   // remaining) succeeds. `__Field.args` is non-null (`[__InputValue!]!`), so failing `a` discards
   // `fields[0]` before sibling `b` runs.
-  let args_sdl =
-    "type Query { f(a: Int, b: Int @deprecated, c: Int @deprecated, d: Int @deprecated): Int }";
-  let (given_back, errors) = run(
-    args_sdl,
+  let args_schema = build(
+    "type Query { f(a: Int, b: Int @deprecated, c: Int @deprecated, d: Int @deprecated): Int }",
+  );
+  let (given_back, errors) = run_on(
+    &args_schema,
     r#"{ __type(name: "Query") { fields { a: args(includeDeprecated: true) { name } b: args(includeDeprecated: true) { name } } } }"#,
     9,
   );
@@ -743,8 +759,8 @@ fn known_length_introspection_lists_refuse_early_and_filtered_lists_fit() {
       "__type.fields.0.a".to_owned(),
     )]
   );
-  let (given_back, errors) = run(
-    args_sdl,
+  let (given_back, errors) = run_on(
+    &args_schema,
     r#"{ __type(name: "Query") { fields { args { name } } } }"#,
     7,
   );
@@ -770,8 +786,8 @@ fn known_length_introspection_lists_refuse_early_and_filtered_lists_fit() {
 
   // 7. `fields(includeDeprecated: true)` passes `None` so reserved meta-fields (`__typename`,
   // `__schema`, `__type`) do not cause a false refusal when the single user field fits.
-  let (given_back, errors) = run(
-    "type Query { a: Int }",
+  let (given_back, errors) = run_on(
+    &minimal_schema,
     r#"{ __type(name: "Query") { fields(includeDeprecated: true) { name } } }"#,
     5,
   );
@@ -780,20 +796,17 @@ fn known_length_introspection_lists_refuse_early_and_filtered_lists_fit() {
 
   // 8. `__Schema.types` passes `None` so unreferenced built-in scalars (`Float`, `ID`) do not
   // cause a false refusal when the introspected types fit exactly.
-  let types_sdl = "type Query { a: Int }";
-  let schema_doc = syntactic::parse(type_system_document, types_sdl).expect("fixture SDL parses");
-  let schema = Schema::build(&schema_doc).expect("fixture SDL builds");
-  let introspected = schema
+  let introspected = minimal_schema
     .types()
     .iter()
     .filter(|def| def.is_introspected())
     .count();
   assert!(
-    introspected < schema.types().len(),
+    introspected < minimal_schema.types().len(),
     "fixture should have unreferenced built-in scalars"
   );
-  let (given_back, errors) = run(
-    types_sdl,
+  let (given_back, errors) = run_on(
+    &minimal_schema,
     "{ __schema { types { name @skip(if: true) } } }",
     u32::try_from(3 + introspected).unwrap(),
   );

@@ -96,10 +96,41 @@ fn measure_prepared(
 ) -> Result<Shape, CostRefusal> {
   let doc = parse_doc(query);
   let op = get_operation(&doc, None).expect("fixture has one operation");
+  if vars_json == "{}"
+    && (matches!(
+      op,
+      morandi_parser::graphql::ast::OperationDefinition::Shorthand(_)
+    ) || op.unwrap_named_ref().variable_definitions().is_none())
+  {
+    let empty = crate::coerce::Coerced::<()>::new();
+    return measure(s, prepared, &doc, op, &empty);
+  }
   let tape = read_json(vars_json, DEFAULT_MAX_DEPTH).expect("fixture JSON parses");
   let vars =
     coerce_variable_values(s, op, &tape.root(), &mut DummyBuild).expect("fixture variables coerce");
   measure(s, prepared, &doc, op, &vars)
+}
+
+fn measure_standard_introspection(
+  s: &Schema,
+  prepared: &PreparedCost,
+) -> Result<Shape, CostRefusal> {
+  static DOC: OnceLock<ExecutableDocument<&'static str>> = OnceLock::new();
+  let doc = DOC.get_or_init(|| parse_doc(STANDARD_INTROSPECTION_QUERY));
+  let op = get_operation(doc, None).expect("fixture has one operation");
+  let empty = crate::coerce::Coerced::<()>::new();
+  measure(s, prepared, doc, op, &empty)
+}
+
+fn measure_introspection_depth_7(
+  s: &Schema,
+  prepared: &PreparedCost,
+) -> Result<Shape, CostRefusal> {
+  static DOC: OnceLock<ExecutableDocument<&'static str>> = OnceLock::new();
+  let doc = DOC.get_or_init(|| parse_doc(INTROSPECTION_QUERY_DEPTH_7));
+  let op = get_operation(doc, None).expect("fixture has one operation");
+  let empty = crate::coerce::Coerced::<()>::new();
+  measure(s, prepared, doc, op, &empty)
 }
 
 fn complexity(query: &str, vars_json: &str) -> u64 {
@@ -1466,7 +1497,8 @@ fn mixed_interface_three_term_ceiling_covers_every_runtime_type_and_matches_inli
   }
 
   // Multi-wrapper list `[[Int]]` scales both `(D - A)` and `max(k, A)` by `extra = A`.
-  for k in [1u64, 10, 50] {
+  let matrix_ks: &[u64] = if cfg!(miri) { &[1, 50] } else { &[1, 10, 50] };
+  for &k in matrix_ks {
     let expected = 1 + (15 + k.max(10)) * 10;
     let inline = measure_prepared(
       &s,
@@ -1659,9 +1691,9 @@ fn selection_order_and_fragment_splitting_do_not_change_estimate() {
 
 #[test]
 fn changing_multiplier_fragment_cycle_terminates_cleanly() {
-  let field_count: u64 = if cfg!(miri) { 16 } else { 257 };
-  let chain_len: usize = if cfg!(miri) { 8 } else { 127 };
-  let cycle_branches: usize = if cfg!(miri) { 8 } else { 128 };
+  let field_count: u64 = if cfg!(miri) { 8 } else { 257 };
+  let chain_len: usize = if cfg!(miri) { 4 } else { 127 };
+  let cycle_branches: usize = if cfg!(miri) { 4 } else { 128 };
 
   let mut iface_fields = String::from("  next(first: Int): I\n");
   let mut a_fields = String::from("  next(first: Int): I\n");
@@ -1732,7 +1764,7 @@ fn fragment_chain_1024_and_diamond_dag_are_linear_and_saturate() {
   let chain_s = schema_from(chain_sdl);
   let chain_policy = CostPolicy::new().with_max_complexity(NonZeroU64::new(u64::MAX).unwrap());
 
-  const N: usize = if cfg!(miri) { 8 } else { 1_024 };
+  const N: usize = if cfg!(miri) { 4 } else { 1_024 };
   let mut defs = String::from("fragment P on I { edges }\nfragment Q on I { edges }\n");
   for i in 1..N {
     let next = i + 1;
@@ -1804,7 +1836,7 @@ fn fragment_chain_1024_and_diamond_dag_are_linear_and_saturate() {
   let mut wrappers = String::new();
   let mut expected_dag = 0u64;
   let dag_ks: Vec<u64> = if cfg!(miri) {
-    std::vec![1, 10, 45]
+    std::vec![1, 45]
   } else {
     (1..=45u64).collect()
   };
@@ -1831,7 +1863,7 @@ fn fragment_chain_1024_and_diamond_dag_are_linear_and_saturate() {
   // Exponentially-multiplying DAG saturates cleanly to u64::MAX and is refused even when
   // `max_complexity` is `u64::MAX`.
   let (sat_levels, sat_fanout) = if cfg!(miri) {
-    (22usize, 8usize)
+    (38usize, 3usize)
   } else {
     (65, 2)
   };
@@ -1932,8 +1964,8 @@ fn missing_slicing_value_on_implementor_and_concrete_field_enforces_assumed_floo
 fn wide_interface_reuses_implementor_scan_and_skips_non_list_leaves() {
   use core::num::NonZeroU64;
 
-  let field_pairs: u64 = if cfg!(miri) { 8 } else { 128 };
-  let unrelated_types: usize = if cfg!(miri) { 16 } else { 512 };
+  let field_pairs: u64 = if cfg!(miri) { 4 } else { 128 };
+  let unrelated_types: usize = if cfg!(miri) { 6 } else { 512 };
   let mut iface_fields = String::new();
   let mut impl_fields = String::new();
   let mut query_sels = String::new();
@@ -1966,10 +1998,10 @@ fn wide_interface_reuses_implementor_scan_and_skips_non_list_leaves() {
 fn overlapping_interfaces_share_and_bucket_concrete_field_summaries() {
   use core::num::NonZeroU64;
 
-  let iface_count: u64 = if cfg!(miri) { 4 } else { 16 };
-  let field_count: u64 = if cfg!(miri) { 4 } else { 16 };
-  let p_count: u64 = if cfg!(miri) { 4 } else { 8 };
-  let obj_count: u64 = if cfg!(miri) { 6 } else { 32 };
+  let iface_count: u64 = if cfg!(miri) { 2 } else { 16 };
+  let field_count: u64 = if cfg!(miri) { 2 } else { 16 };
+  let p_count: u64 = if cfg!(miri) { 3 } else { 8 };
+  let obj_count: u64 = if cfg!(miri) { 4 } else { 32 };
 
   // Part A: `iface_count` interfaces sharing `field_count` list fields across identical implementors.
   // Part B: `p_count` interfaces with distinct overlapping implementor sets sharing `g`, where O0
@@ -2187,8 +2219,9 @@ fn prepared_cost_is_send_sync_and_serves_many_requests() {
 
 #[test]
 fn concrete_field_default_order_and_many_non_slicing_args() {
+  let non_slicing_count = if cfg!(miri) { 6 } else { 32 };
   let mut non_slicing = String::new();
-  for i in 0..32 {
+  for i in 0..non_slicing_count {
     non_slicing.push_str(&format!("p{i}: String, "));
   }
   let sdl = format!(
@@ -2434,7 +2467,7 @@ fn six_defaulted_slicing_arguments_are_exact_for_all_64_written_masks() {
   // every concrete implementor under k < A, k == A, and k > A. Because I6 declares slicing
   // arguments, neither concrete implementor nor the interface inherits `k`.
   let masks: Vec<u32> = if cfg!(miri) {
-    std::vec![0, 1, 0b000111, 0b111000, 0b001001, 0b110010, 62, 63]
+    std::vec![0, 0b000111, 0b111000, 63]
   } else {
     (0u32..64).collect()
   };
@@ -2528,9 +2561,10 @@ fn six_defaulted_slicing_arguments_are_exact_for_all_64_written_masks() {
 fn wide_concrete_field_shared_across_distinct_single_slot_interfaces() {
   use core::num::NonZeroU64;
 
+  let non_slicing_count = if cfg!(miri) { 6 } else { 58 };
   let slicing_names: Vec<std::boxed::Box<str>> =
     (0..6).map(|i| format!("s{i}").into_boxed_str()).collect();
-  let non_slicing = (0..58)
+  let non_slicing = (0..non_slicing_count)
     .map(|i| format!("p{i}: String"))
     .collect::<Vec<_>>()
     .join(", ");
@@ -2921,8 +2955,8 @@ fn fragment_radix_index_handles_long_names_shared_prefixes_duplicates_and_cycles
 fn wide_interface_and_shared_prefix_object_groups_prepare_and_measure_linearly() {
   use core::num::NonZeroU64;
 
-  let wide_fields: u64 = if cfg!(miri) { 16 } else { 128 };
-  let prefix_count: u64 = if cfg!(miri) { 4 } else { 8 };
+  let wide_fields: u64 = if cfg!(miri) { 6 } else { 128 };
+  let prefix_count: u64 = if cfg!(miri) { 3 } else { 8 };
 
   // 1. One wide interface with sliced fields and a single implementor.
   let mut iface_body = String::new();
@@ -3182,7 +3216,7 @@ fn prepared_cost_handles_chunked_implemented_and_unimplemented_interface_fields(
 
   // Spanning `CHUNK_LEN` across both an unimplemented interface (folded without builders) and an
   // implemented interface (folded through `ChunkedVec` builders/runs/accs).
-  let per_iface = if cfg!(miri) { 8usize } else { CHUNK_LEN + 10 };
+  let per_iface = if cfg!(miri) { 4usize } else { CHUNK_LEN + 10 };
   let mut sdl = String::from("type Item { id: ID }\ninterface Unimpl {\n");
   for i in 0..per_iface {
     sdl.push_str(&std::format!(
@@ -3421,11 +3455,11 @@ fn standard_introspection_passes_default_policy_on_minimal_eight_type_and_perf_s
   let minimal = schema_from("type Query { a: String }");
   let prepared_min = PreparedCost::new(&minimal, CostPolicy::new());
   assert_eq!(prepared_min.max_introspection_complexity().get(), 22_118);
-  let shape_min = measure_prepared(&minimal, &prepared_min, STANDARD_INTROSPECTION_QUERY, "{}")
+  let shape_min = measure_standard_introspection(&minimal, &prepared_min)
     .expect("standard introspection query must pass on single-field schema");
   assert_eq!(shape_min.complexity(), 11_059);
   assert_eq!(shape_min.introspection_complexity(), 11_059);
-  let shape_min_7 = measure_prepared(&minimal, &prepared_min, INTROSPECTION_QUERY_DEPTH_7, "{}")
+  let shape_min_7 = measure_introspection_depth_7(&minimal, &prepared_min)
     .expect("7-level introspection query must pass on single-field schema");
   assert_eq!(shape_min_7.complexity(), 9_064);
   assert_eq!(shape_min_7.introspection_complexity(), 9_064);
@@ -3434,17 +3468,17 @@ fn standard_introspection_passes_default_policy_on_minimal_eight_type_and_perf_s
   let eight = schema_from(EIGHT_TYPE_SDL);
   let prepared_eight = PreparedCost::new(&eight, CostPolicy::new());
   assert_eq!(prepared_eight.max_introspection_complexity().get(), 76_292);
-  let shape_eight = measure_prepared(&eight, &prepared_eight, STANDARD_INTROSPECTION_QUERY, "{}")
+  let shape_eight = measure_standard_introspection(&eight, &prepared_eight)
     .expect("standard introspection query must pass on eight-type schema");
   assert_eq!(shape_eight.complexity(), 38_146);
   assert_eq!(shape_eight.introspection_complexity(), 38_146);
-  let shape_eight_7 = measure_prepared(&eight, &prepared_eight, INTROSPECTION_QUERY_DEPTH_7, "{}")
+  let shape_eight_7 = measure_introspection_depth_7(&eight, &prepared_eight)
     .expect("7-level introspection query must pass on eight-type schema");
   assert_eq!(shape_eight_7.complexity(), 30_527);
   assert_eq!(shape_eight_7.introspection_complexity(), 30_527);
 
   // 3. Large schemas matching the perf lane's `execute_introspection` and `schema_valid` shapes.
-  let n_intro = if cfg!(miri) { 4usize } else { 128 };
+  let n_intro = if cfg!(miri) { 2usize } else { 128 };
   let mut intro_sdl = String::from(
     "type Query { root: T0 }\nenum Mode { A B C }\ninput Filter { mode: Mode limit: Int = 10 }\n",
   );
@@ -3456,13 +3490,8 @@ fn standard_introspection_passes_default_policy_on_minimal_eight_type_and_perf_s
   }
   let large_intro = schema_from(&intro_sdl);
   let prepared_large_intro = PreparedCost::new(&large_intro, CostPolicy::new());
-  let shape_large_intro = measure_prepared(
-    &large_intro,
-    &prepared_large_intro,
-    STANDARD_INTROSPECTION_QUERY,
-    "{}",
-  )
-  .expect("standard introspection query must pass on perf-lane introspection schema");
+  let shape_large_intro = measure_standard_introspection(&large_intro, &prepared_large_intro)
+    .expect("standard introspection query must pass on perf-lane introspection schema");
   assert_eq!(
     shape_large_intro.complexity(),
     shape_large_intro.introspection_complexity()
@@ -3476,7 +3505,7 @@ fn standard_introspection_passes_default_policy_on_minimal_eight_type_and_perf_s
     "schema must exceed the ordinary 10_000 ceiling"
   );
 
-  let n_valid = if cfg!(miri) { 4usize } else { 512 };
+  let n_valid = if cfg!(miri) { 2usize } else { 512 };
   let mut valid_sdl = String::from("type Query { root: T0 }\n");
   for i in 0..n_valid {
     let next = (i + 1) % n_valid;
@@ -3486,13 +3515,8 @@ fn standard_introspection_passes_default_policy_on_minimal_eight_type_and_perf_s
   }
   let large_valid = schema_from(&valid_sdl);
   let prepared_large_valid = PreparedCost::new(&large_valid, CostPolicy::new());
-  let shape_large_valid = measure_prepared(
-    &large_valid,
-    &prepared_large_valid,
-    STANDARD_INTROSPECTION_QUERY,
-    "{}",
-  )
-  .expect("standard introspection query must pass on perf-lane valid schema");
+  let shape_large_valid = measure_standard_introspection(&large_valid, &prepared_large_valid)
+    .expect("standard introspection query must pass on perf-lane valid schema");
   assert_eq!(
     shape_large_valid.complexity(),
     shape_large_valid.introspection_complexity()
@@ -3565,7 +3589,7 @@ fn ordinary_and_introspection_ceilings_are_enforced_independently() {
 
   let s = schema();
   let prepared = PreparedCost::new(s, CostPolicy::new());
-  let standard = measure_prepared(s, &prepared, STANDARD_INTROSPECTION_QUERY, "{}")
+  let standard = measure_standard_introspection(s, &prepared)
     .expect("standard query passes on COST_SDL")
     .introspection_complexity();
   assert_eq!(standard, 25_248);
@@ -3724,7 +3748,7 @@ fn introspection_ceiling_override_getter_and_disabled_interaction() {
   let low_prepared = PreparedCost::new(&minimal, low_policy);
   assert_eq!(low_prepared.max_introspection_complexity(), low_cap);
   assert_eq!(
-    measure_prepared(&minimal, &low_prepared, STANDARD_INTROSPECTION_QUERY, "{}"),
+    measure_standard_introspection(&minimal, &low_prepared),
     Err(CostRefusal::IntrospectionComplexity {
       estimated: 11_059,
       max: 500,
@@ -3762,13 +3786,9 @@ fn introspection_ceiling_override_getter_and_disabled_interaction() {
   let disabled_with_override = CostPolicy::new()
     .with_introspection(false)
     .with_max_introspection_complexity(NonZeroU64::MAX);
+  let disabled_prepared = PreparedCost::new(&minimal, disabled_with_override);
   assert_eq!(
-    measure_on(
-      &minimal,
-      disabled_with_override,
-      STANDARD_INTROSPECTION_QUERY,
-      "{}"
-    ),
+    measure_standard_introspection(&minimal, &disabled_prepared),
     Err(CostRefusal::IntrospectionDisabled)
   );
 }
@@ -3787,7 +3807,7 @@ fn saturated_prices_are_refused_under_both_ceilings() {
 
   // 1. Ordinary complexity saturation is refused even when `max_complexity == u64::MAX`.
   let (sat_levels, sat_fanout) = if cfg!(miri) {
-    (22usize, 8usize)
+    (39usize, 3usize)
   } else {
     (65, 2)
   };
@@ -3797,7 +3817,13 @@ fn saturated_prices_are_refused_under_both_ceilings() {
     let spreads = std::vec![format!("...O{next}"); sat_fanout].join(" ");
     ord_frags.push_str(&format!("fragment O{i} on Query {{ a {spreads} }}\n"));
   }
-  ord_frags.push_str(&format!("fragment O{sat_levels} on Query {{ a }}\n"));
+  if cfg!(miri) {
+    ord_frags.push_str(&format!(
+      "fragment O{sat_levels} on Query {{ a0: a a1: a a2: a a3: a a4: a a5: a a6: a a7: a }}\n"
+    ));
+  } else {
+    ord_frags.push_str(&format!("fragment O{sat_levels} on Query {{ a }}\n"));
+  }
   let ord_sat = format!("{{ ...O0 }}\n{ord_frags}");
   let ord_err = measure_prepared(&minimal, &max_prepared, &ord_sat, "{}")
     .expect_err("saturated ordinary complexity must be refused at u64::MAX ceiling");
@@ -3824,9 +3850,17 @@ fn saturated_prices_are_refused_under_both_ceilings() {
       "fragment S{i} on __Schema {{ queryType {{ name }} {spreads} }}\n"
     ));
   }
-  intro_frags.push_str(&format!(
-    "fragment S{sat_levels} on __Schema {{ queryType {{ name }} }}\n"
-  ));
+  if cfg!(miri) {
+    intro_frags.push_str(&format!(
+      "fragment S{sat_levels} on __Schema {{ q0: queryType {{ name }} q1: queryType {{ name }} \
+       q2: queryType {{ name }} q3: queryType {{ name }} q4: queryType {{ name }} \
+       q5: queryType {{ name }} q6: queryType {{ name }} q7: queryType {{ name }} }}\n"
+    ));
+  } else {
+    intro_frags.push_str(&format!(
+      "fragment S{sat_levels} on __Schema {{ queryType {{ name }} }}\n"
+    ));
+  }
   let intro_sat = format!("{{ __schema {{ ...S0 }} }}\n{intro_frags}");
   let intro_err = measure_prepared(&minimal, &max_prepared, &intro_sat, "{}")
     .expect_err("saturated introspection complexity must be refused at u64::MAX ceiling");
@@ -4034,9 +4068,14 @@ fn saturated_aggregate_complexity_is_refused() {
   //
   // Ordinary: 9 aliases of `items(first: 1000) { items(first: 1000) { ... 6 levels } }`:
   // 1000^6 = 10^18; 10 aliases of 10^18 + inner = ~1.001e19 (> 9.22e18 = u64::MAX / 2, < 1.84e19).
-  let ordinary_branch = "{ items(first: 1000) { items(first: 1000) { items(first: 1000) { \
-                         items(first: 1000) { items(first: 1000) { items(first: 1000) { __typename } } } } } } }";
-  let regular_only = measure_prepared(&s, &prepared, ordinary_branch, "{}")
+  let ordinary_field = if cfg!(miri) {
+    "items(first: 2147483647) { items(first: 2147483647) { a: __typename b: __typename } }"
+  } else {
+    "items(first: 1000) { items(first: 1000) { items(first: 1000) { \
+     items(first: 1000) { items(first: 1000) { items(first: 1000) { __typename } } } } } }"
+  };
+  let ordinary_branch = std::format!("{{ {ordinary_field} }}");
+  let regular_only = measure_prepared(&s, &prepared, &ordinary_branch, "{}")
     .expect("single branch fits under u64::MAX - 1")
     .complexity();
   assert!(regular_only > 1_000_000_000_000_000_000);
@@ -4049,24 +4088,26 @@ fn saturated_aggregate_complexity_is_refused() {
   // `__schema { types { ...I{k} } }` cost lands strictly between `u64::MAX / 2` and `u64::MAX`.
   // `cost::measure` adds fragment spreads linearly in the DAG (`I{k}` spreads `I{k-1}` twice ->
   // cost doubles per level -> ~60 shallow fragments reach ~10^18 at depth 3).
-  let mut intro_frags = std::string::String::from("fragment I0 on __Type { name } ");
+  let mut intro_frags = if cfg!(miri) {
+    std::string::String::from(
+      "fragment I0 on __Type { a0: name a1: name a2: name a3: name a4: name a5: name a6: name a7: name \
+       a8: name a9: name a10: name a11: name a12: name a13: name a14: name a15: name } ",
+    )
+  } else {
+    std::string::String::from("fragment I0 on __Type { name } ")
+  };
   let mut chosen_level = 0usize;
   let mut intro_cost = 0u64;
   if cfg!(miri) {
-    // 18 levels of 8-way fanout (`2^54`) followed by single doublings (`2^55..=2^62`) reach
-    // `(u64::MAX / 2, u64::MAX)` in a few probes instead of sixty.
-    for k in 1..=18usize {
-      let prev = k - 1;
-      let spreads = std::vec![std::format!("...I{prev}"); 8].join(" ");
-      intro_frags.push_str(&std::format!("fragment I{k} on __Type {{ {spreads} }} "));
-    }
-    for k in 19..=26usize {
+    // 35 levels of 3-way fanout over 16 leaves (`12 * 16 * 3^35 ~= 9.6e18`) land strictly in
+    // `(u64::MAX / 2, u64::MAX)` with 105 spreads and a single probe.
+    for k in 1..=36usize {
       let prev = k - 1;
       intro_frags.push_str(&std::format!(
-        "fragment I{k} on __Type {{ ...I{prev} ...I{prev} }} "
+        "fragment I{k} on __Type {{ ...I{prev} ...I{prev} ...I{prev} }} "
       ));
     }
-    for k in [24usize, 23, 25, 22, 26, 21, 20, 19] {
+    for k in [35usize, 36, 34] {
       let probe = std::format!("{{ __schema {{ types {{ ...I{k} }} }} }} {intro_frags}");
       let Ok(shape) = measure_prepared(&s, &prepared, &probe, "{}") else {
         continue;
@@ -4102,10 +4143,7 @@ fn saturated_aggregate_complexity_is_refused() {
 
   let mut combined = std::string::String::from("{ ");
   for i in 0..ordinary_reps {
-    combined.push_str(&std::format!(
-      "r{i}: items(first: 1000) {{ items(first: 1000) {{ items(first: 1000) {{ \
-       items(first: 1000) {{ items(first: 1000) {{ items(first: 1000) {{ __typename }} }} }} }} }} }} "
-    ));
+    combined.push_str(&std::format!("r{i}: {ordinary_field} "));
   }
   combined.push_str(&std::format!(
     "__schema {{ types {{ ...I{chosen_level} }} }} }} {intro_frags}"

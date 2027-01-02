@@ -5274,8 +5274,10 @@ fn a_fragment_names_hashing_pass_is_charged_for_its_bytes() {
     std::format!("{{ ...{name} }}\nfragment {name} on Query {{ a }}\n")
   }
 
+  const LONG_LEN: usize = if cfg!(miri) { 256 } else { 4_000 };
+
   let short = "F";
-  let long = "F".repeat(4_000);
+  let long = "F".repeat(LONG_LEN);
   let long = long.as_str();
 
   // Every count in front of `fill`, to the unit: draft §6.1's lookup reads both definitions
@@ -5358,7 +5360,9 @@ fn a_fragment_names_hashing_pass_is_charged_for_its_bytes() {
 /// the second boundary falls below the first by the fragment names' own bytes.
 #[test]
 fn a_warm_fragment_table_charges_what_a_cold_one_charges() {
-  let name = "F".repeat(2_000);
+  const NAME_LEN: usize = if cfg!(miri) { 256 } else { 2_000 };
+
+  let name = "F".repeat(NAME_LEN);
   let source = std::format!("{{ ...{name} }}\nfragment {name} on Query {{ a }}\n");
   let (schema, document) = compile_against(ONE_FIELD, &source);
 
@@ -8123,8 +8127,8 @@ fn list_rollback_stops_repeated_collections_once_given_back_exceeds_slot_ceiling
 /// ceiling, and the widened counter remains effective at `u32::MAX`.
 #[test]
 fn object_list_rollbacks_are_bounded_by_max_response_slots() {
-  const MAX_SLOTS: u32 = 100;
-  const FIELDS: usize = 98;
+  const MAX_SLOTS: u32 = if cfg!(miri) { 16 } else { 100 };
+  const FIELDS: usize = if cfg!(miri) { 14 } else { 98 };
 
   #[derive(Clone, Copy, Debug)]
   enum ObjListVal {
@@ -8208,17 +8212,18 @@ fn object_list_rollbacks_are_bounded_by_max_response_slots() {
   while let Some(req) = executor.poll_resolve(&mut space) {
     let id = req.id();
     assert_eq!(req.name(), "xs");
-    executor.handle_resolved(&mut space, id, ObjListVal::List(98));
+    executor.handle_resolved(&mut space, id, ObjListVal::List(FIELDS));
   }
 
+  let expected_given_back = u64::from(2 * (MAX_SLOTS - 3) - 1);
   assert_eq!(space.items_fetched, 2);
-  assert_eq!(executor.split_ref().1.given_back, 193);
+  assert_eq!(executor.split_ref().1.given_back, expected_given_back);
   assert_eq!(executor.split_ref().1.slots.len(), 2);
   assert_eq!(executor.split_ref().1.detached_slots.len(), 2);
   let total_built = executor.split_ref().1.slots.len() as u64
     + executor.split_ref().1.detached_slots.len() as u64
     + executor.split_ref().1.given_back;
-  assert_eq!(total_built, 197);
+  assert_eq!(total_built, expected_given_back + 4);
   assert!(total_built < u64::from(MAX_SLOTS) * 3);
 
   let response = executor.poll_response().expect("response is ready");
@@ -8269,10 +8274,11 @@ fn object_list_rollbacks_are_bounded_by_max_response_slots() {
 /// built stay strictly under three times `max_response_slots`.
 #[test]
 fn nested_lists_rollbacks_stay_under_three_times_slot_ceiling() {
-  const MAX_SLOTS: u32 = 100;
-  // Each level has length 50 (passing the upfront remaining-slot check down to depth 2), with
-  // indices 0 and 1 descending to the next list level so inner levels hit mid-loop rollbacks.
-  const LIST_LEN: usize = 50;
+  const MAX_SLOTS: u32 = if cfg!(miri) { 20 } else { 100 };
+  // Each level has length `MAX_SLOTS / 2` (passing the upfront remaining-slot check down to
+  // depth 2), with indices 0 and 1 descending to the next list level so inner levels hit
+  // mid-loop rollbacks.
+  const LIST_LEN: usize = if cfg!(miri) { 10 } else { 50 };
 
   #[derive(Clone, Copy, Debug)]
   enum DeepVal {
