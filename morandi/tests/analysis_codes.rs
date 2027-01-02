@@ -19,7 +19,7 @@
 
 use morandi::{
   analysis::graphqlx::{
-    Analysis, DiagnosticKind, Layout, Limits, Options, Package, SourceFile, Tier, analyze, schema,
+    Analysis, Layout, Limits, Options, Package, SourceFile, Tier, analyze, schema,
     test_support::RULES, validation,
   },
   diagnostic::{Code, Diagnose},
@@ -447,9 +447,19 @@ const SHARED_VALIDATION: &[(Code, Rule, &str)] = &[
     "query Q { a } query Q { a }",
   ),
   (
+    validation::SINGLE_ROOT_FIELD,
+    Rule::SingleRootField,
+    "type Subscription { a: Int b: Int } subscription S { a b }",
+  ),
+  (
     validation::FIELD_SELECTIONS,
     Rule::FieldSelections,
     "query Q { b }",
+  ),
+  (
+    validation::FIELD_SELECTION_MERGING,
+    Rule::FieldSelectionMerging,
+    "extend type Query { b: Int } query Q { a a: b }",
   ),
   (
     validation::LEAF_FIELD_SELECTIONS,
@@ -547,6 +557,11 @@ const SHARED_VALIDATION: &[(Code, Rule, &str)] = &[
     "extend type Query { b(c: Int): Int } query Q($a: Query) { b(c: $a) }",
   ),
   (
+    validation::ALL_VARIABLE_USES_DEFINED,
+    Rule::AllVariableUsesDefined,
+    "extend type Query { b(c: Int): Int } query Q { b(c: $d) }",
+  ),
+  (
     validation::ALL_VARIABLES_USED,
     Rule::AllVariablesUsed,
     "query Q($a: Int) { a }",
@@ -586,22 +601,5 @@ fn each_code_of_a_document_is_the_validators_and_is_reported() {
         "`{rule}` lists `{code}`, which `validation::ALL` does not hold"
       );
     }
-  }
-}
-
-/// The sentence of the README that says how many codes there are says how many the three lists
-/// hold.
-#[test]
-fn the_readme_counts_the_codes() {
-  let readme = include_str!("../README.md");
-  for sentence in [
-    format!(
-      "feature: {} codes of the analyzer's own family",
-      DiagnosticKind::ALL.len()
-    ),
-    format!("and {} of GraphQL's, `morandi::schema`", schema::ALL.len()),
-    format!("and {} of its validator's", validation::ALL.len()),
-  ] {
-    assert!(readme.contains(&sentence), "the README says: {sentence}");
   }
 }

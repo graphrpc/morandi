@@ -4,14 +4,13 @@
 
 use std::vec::Vec;
 
-#[cfg(feature = "test-support")]
-use crate::graphqlx::id::dense;
 use crate::graphqlx::id::{
-  CaseId, DefId, IdRange, MemberId, PlaceId, SiteId, SpreadId, Sym, TyId, TypeExprId,
+  CaseId, DefId, IdRange, MemberId, PlaceId, SelectionId, SiteId, SpreadId, Sym, TyId, TypeExprId,
+  dense,
 };
 
 use super::{
-  plan::{Below, VariableIs},
+  plan::{Below, Narrowed, VariableIs},
   table::Run,
 };
 
@@ -48,6 +47,10 @@ pub(super) struct SiteRow {
   /// In [`Plan::ways`]: none where it is always there.
   pub(super) when: Run,
   pub(super) below: Below,
+  /// In [`Plan::written`].
+  pub(super) written: Run,
+  /// In [`Plan::narrowed`].
+  pub(super) narrowed: Run,
 }
 
 /// A fragment that a case holds.
@@ -80,9 +83,15 @@ pub struct Plan {
   pub(super) ways: Vec<Run>,
   /// What each way asks of the variables.
   pub(super) asked: Vec<VariableIs>,
+  /// Every site's written fields.
+  pub(super) written: Vec<SelectionId>,
+  /// Every site's types whose own field is of another type.
+  pub(super) narrowed: Vec<Narrowed>,
+  /// The types that read each fragment as its own type does, by the fragment: a run of `reading`.
+  pub(super) readers: Vec<(DefId, Run)>,
+  pub(super) reading: Vec<TyId>,
 }
 
-#[cfg(feature = "test-support")]
 impl Plan {
   /// Appends the place where the braces of the definition `of` begin, or, below the site `under`, the
   /// place of its value: the values there are of `ty`, an object, an interface or a union.
@@ -154,8 +163,33 @@ impl Plan {
       ty,
       when,
       below: Below::Nothing,
+      written: Run::default(),
+      narrowed: Run::default(),
     });
     site
+  }
+
+  /// Says that `site` is all of the written fields `written`, merged.
+  pub fn set_written(&mut self, site: SiteId, written: &[SelectionId]) {
+    let written = pooled(&mut self.written, written);
+    self.sites[site.get() as usize].written = written;
+  }
+
+  /// Says that `narrowed` are the types of the case of `site` whose own field is of another type.
+  pub fn set_narrowed(&mut self, site: SiteId, narrowed: &[Narrowed]) {
+    let narrowed = pooled(&mut self.narrowed, narrowed);
+    self.sites[site.get() as usize].narrowed = narrowed;
+  }
+
+  /// Says that the types `types` read the fragment `of` as its own type does. The fragments are
+  /// told in id order.
+  pub fn set_readers(&mut self, of: DefId, types: &[TyId]) {
+    debug_assert!(
+      self.readers.last().is_none_or(|&(last, _)| last < of),
+      "the readers of a fragment are told once, in id order"
+    );
+    let types = pooled(&mut self.reading, types);
+    self.readers.push((of, types));
   }
 
   /// Appends a spread of `case`: the fragment `fragment`, which comes by the spread `through` where
@@ -180,6 +214,79 @@ impl Plan {
     spread
   }
 
+  /// Where the braces of `def` begin, when it is planned.
+  pub(crate) fn root(&self, def: DefId) -> Option<PlaceId> {
+    let at = self
+      .roots
+      .binary_search_by_key(&def, |&(of, _): &(DefId, PlaceId)| of)
+      .ok()?;
+    self.roots.get(at).map(|&(_, place)| place)
+  }
+
+  /// Every place of `def`, when it is planned: a place before what lies below it.
+  pub(crate) fn places_of(&self, def: DefId) -> Option<IdRange<PlaceId>> {
+    let first = self.root(def)?.get();
+    let end = self.places.partition_point(|row: &PlaceRow| row.of <= def);
+    Some(IdRange::new(first, dense(end)))
+  }
+
+  /// Takes the plan of each definition of which `is_lost` says so: nothing leads to what was written
+  /// of it then.
+  pub(super) fn lose(&mut self, is_lost: impl Fn(DefId) -> bool) {
+    self.roots.retain(|&(def, _)| !is_lost(def));
+    self.readers.retain(|&(def, _)| !is_lost(def));
+  }
+
+  /// The type of the values at `place`, and its cases.
+  pub(crate) fn place(&self, place: PlaceId) -> Option<(TyId, IdRange<CaseId>)> {
+    let row = self.places.get(place.get() as usize)?;
+    Some((row.ty, row.cases))
+  }
+
+  /// The spread of `fragment` that the first case of `place` holds.
+  pub(crate) fn spread_of(&self, place: PlaceId, fragment: DefId) -> Option<SpreadId> {
+    let (_, cases) = self.place(place)?;
+    let case = self.cases.get(cases.start() as usize)?;
+    case.spreads.into_iter().find(|spread: &SpreadId| {
+      self
+        .spreads
+        .get(spread.get() as usize)
+        .is_some_and(|row: &SpreadRow| row.fragment == fragment)
+    })
+  }
+
+  /// The fragment that `place` reads as.
+  pub(crate) fn item_of(&self, place: PlaceId) -> Option<DefId> {
+    let spread = self.places.get(place.get() as usize)?.item?;
+    let row = self.spreads.get(spread.get() as usize)?;
+    Some(row.fragment)
+  }
+
+  /// The conditions of `case`, the object types known to be of it, and its sites.
+  pub(crate) fn case(&self, case: CaseId) -> Option<(&[TypeExprId], &[TyId], IdRange<SiteId>)> {
+    let row = self.cases.get(case.get() as usize)?;
+    Some((
+      row.conditions.of(&self.conditions),
+      row.types.of(&self.types),
+      row.sites,
+    ))
+  }
+
+  /// The site `site`, and the types that have its field otherwise.
+  pub(crate) fn site(&self, site: SiteId) -> Option<(PlannedSite, &[Narrowed])> {
+    let row = self.sites.get(site.get() as usize)?;
+    Some((
+      PlannedSite {
+        key: row.key,
+        field: row.field,
+        ty: row.ty,
+        always: row.when.len == 0,
+        below: row.below,
+      },
+      row.narrowed.of(&self.narrowed),
+    ))
+  }
+
   /// Says that `place` is all of the fragment of `spread`, and is read as that is.
   pub fn set_item(&mut self, place: PlaceId, spread: SpreadId) {
     self.places[place.get() as usize].item = Some(spread);
@@ -195,8 +302,22 @@ impl Plan {
   }
 }
 
+/// A site, as the phase that writes the plan reads it.
+#[derive(Clone, Copy)]
+pub(crate) struct PlannedSite {
+  /// Its key.
+  pub(crate) key: Sym,
+  /// The field: none for `__typename`.
+  pub(crate) field: Option<MemberId>,
+  /// The type of its value.
+  pub(crate) ty: TyId,
+  /// Whether it is there whatever the variables are.
+  pub(crate) always: bool,
+  /// What is chosen from its value.
+  pub(crate) below: Below,
+}
+
 /// `range`, one row longer: that of the row at `index`, which is the last of its table.
-#[cfg(feature = "test-support")]
 fn grown<Id>(range: IdRange<Id>, index: u32) -> IdRange<Id> {
   if range.is_empty() {
     return IdRange::new(index, index.saturating_add(1));
@@ -206,7 +327,6 @@ fn grown<Id>(range: IdRange<Id>, index: u32) -> IdRange<Id> {
 }
 
 /// Appends `items` to `pool`: where they lie.
-#[cfg(feature = "test-support")]
 fn pooled<T: Copy>(pool: &mut Vec<T>, items: &[T]) -> Run {
   let start = dense(pool.len());
   pool.extend_from_slice(items);

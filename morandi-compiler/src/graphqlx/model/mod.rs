@@ -29,7 +29,7 @@ use derive_more::IsVariant;
 pub use application::{Application, ApplicationArgument, Resolution};
 pub use build::ModelBuilder;
 pub(crate) use build::{
-  Applied, Bytes, Executable, Occurrence, Segments, Selected, Shape, Stored, Text, Written,
+  Applied, Bytes, Executable, Occurrence, Places, Segments, Selected, Shape, Stored, Text, Written,
   WrittenParam,
 };
 pub(crate) use def::Rank;

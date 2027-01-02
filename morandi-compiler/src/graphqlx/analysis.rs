@@ -19,11 +19,12 @@ use super::{
   implement, instantiate,
   limits::Limits,
   lower,
-  model::{Model, ModelBuilder, PackageKind},
+  model::{Model, ModelBuilder, PackageKind, Places, Plan},
   options::Options,
   package::Package,
   parse::{self, Documents},
   positions::Positions,
+  raw::RawValues,
   reach::Reach,
   resolve,
   rules::{Meanings, Rules},
@@ -419,17 +420,14 @@ impl Analysis {
 ///   implement, a generic one's instantiations each read under its arguments, also those that the
 ///   program does not write; and a union's are its flattened members'. Where an entry or a member
 ///   that the answer turns on names nothing, nothing is said. Two types that the `!` of a type
-///   argument tells apart, such as `Page<P>` and `Page<P!>`, are two here, also where the schema
-///   that they lower to has one type for both: the error says that, and how to write it. An
-///   instantiation that a document alone writes is a type here like any other, and the schema that
-///   they lower to has none of it. It is not said yet that two fields under one key ask for
-///   different things, that a subscription asks for more than one field of its root or for
-///   `__typename`, that a field is `@deprecated`, or that an operation uses a variable, itself or
-///   by a fragment that it spreads, which it does not declare: GraphQL's
-///   `all-variable-uses-defined`. **Two things differ from the rules that GraphQL's validator holds
-///   a document to unless it is told otherwise:** `__schema` and `__type`
-///   are refused, since a document becomes types of the program and theirs are not in it; and a
-///   fragment that nobody spreads is not, since it is a type of its own, which a library can offer.
+///   argument alone tells apart, such as `Page<P>` and `Page<P!>`, are one where the schema that they
+///   lower to has one type for both, since `Page` reads its parameter as `T!` alone. Where it has two
+///   they are two: the error says that, and how to write it. An instantiation that a document alone
+///   writes is a type here like any other, and the schema that they lower to has none of it. It is
+///   not said yet that a field is `@deprecated`. **Two things differ from the rules that GraphQL's
+///   validator holds a document to unless it is told otherwise:** `__schema` and `__type` are
+///   refused, since a document becomes types of the program and theirs are not in it; and a fragment
+///   that nobody spreads is not, since it is a type of its own, which a library can offer.
 ///   What GraphQL has a rule for in a schema and in a document, a directive and its arguments, a
 ///   default and an object literal's fields, is reported in an operation and in a fragment under
 ///   the code of the rule for documents, [`validation`](super::validation)'s.
@@ -468,8 +466,8 @@ impl Analysis {
 ///   collection of its shape is expected, is `collection-literal`, except that under
 ///   [`Options::extern_collections_as_written`] an extern collection, one its own package binds
 ///   with `@extern`, keeps any literal that is no collection literal and not `null` as written; an
-///   element or a key written twice is `collection-literal` too, told by its coerced value, at the
-///   later occurrence. `TypeRef` takes a path,
+///   element or a key written twice is `collection-literal` too, told by its coerced value, or as
+///   the same variable, at the later occurrence. `TypeRef` takes a path,
 ///   resolved as a type where it is written, that names a definition of any kind. A union takes a
 ///   value of one of its flattened members: the member the type written before it says; else the
 ///   one it fits exactly, a literal by its own type, a list, a set or a map element by element, an
@@ -570,11 +568,12 @@ impl Analysis {
 ///   argument that is non-null and has no default leaves it out: that is `required-arguments`, at
 ///   the argument's name. A literal that a custom scalar keeps as it is written holds the variables
 ///   in it, [`Literal::variables`](super::Literal::variables), of which no type is wanted. Any other
-///   variable
-///   stands where its type is the one wanted, or that one but for a `!` more at any depth, and
-///   also, where no `null` may stand, as in a OneOf input object, one that may be `null` when it
-///   has a default that is none, or when the argument or the field that it is given to has a
-///   default. Anywhere else it is `all-variable-usages-are-allowed`, labelled where it is declared.
+///   variable stands where its type is the one wanted, in whichever spelling: two that differ in a
+///   `!` of a type argument that says nothing are one type, as they are in GraphQL. Its lists, and
+///   what they hold, may have a `!` more; and where no `null` may stand, as in a OneOf input object,
+///   one that may be `null` stands when it has a default that is none, or when the argument or the
+///   field that it is given to has a default. Anywhere else it is
+///   `all-variable-usages-are-allowed`, labelled where it is declared.
 ///   One that the fragment that writes it does not declare is kept and not judged: only what
 ///   spreads the fragment says of which type it is.
 /// - Binds each scalar a supplied package defines to its host types: each application of `core`'s
@@ -641,6 +640,26 @@ impl Analysis {
 ///   that do not grow, by the same verdicts and on the same budget: each occurrence of a written
 ///   instantiation, or application, whose own verdict holds reports the first that fails, labelled
 ///   at the type or the application that derives it as well.
+/// - Plans each operation and each fragment in which nothing was refused, a fragment before what
+///   spreads it: what each value of an answer gets, which [`Def::place`](super::Def::place)
+///   answers. What a whole document has to hold is asked first, of all that is known, so that one
+///   mistake hides no other. Fields under one key have types of one shape, and those that one value
+///   could get are one field with one set of arguments, or one of them is
+///   `field-selection-merging`, labelled at the other, once for each key in a place, whatever its
+///   `@skip` and `@include` say. Two arguments are one when they are written alike, and when they
+///   are one value, however it is written. A subscription asks one field of its root, no
+///   `__typename`, and nothing under a `@skip` or an `@include`, or it is `single-root-field`. A
+///   variable that an operation uses, or a fragment that it reaches, is one that it declares, or it
+///   is `all-variable-uses-defined` where it is used, and so is one that a dependency's fragment
+///   uses, which no operation there declares; and one that a fragment uses stands where the type
+///   that the operation gives it fits, or it is `all-variable-usages-are-allowed`. What is refused
+///   in a fragment is said there, once, and what spreads it has no plan; and what a rule refuses,
+///   once every phase is through, loses its plan again, with what spreads it. None has one where an
+///   error stands outside of the operations and the fragments, whoever says it and a syntax error
+///   wherever it stands, but for the two of
+///   [`schema::OF_A_LIBRARY`](super::schema::OF_A_LIBRARY), which only say that a library has no
+///   schema of its own. All of it is within what is left of [`Limits::max_selection_steps`]: past it
+///   the definition is `resource-limit`, at its name, and nothing is planned.
 /// - Gives every definition and every type the tier it requires, last, once every type is
 ///   interned: a built-in keeps its package's tag; a scalar a supplied package defines requires
 ///   its externs' greatest tier, `core` with none; an enum and a directive `core`; an object or an
@@ -863,7 +882,8 @@ impl Analysis {
 /// document unmarked: its `has_errors()` does not speak of the syntax error, which is in the
 /// diagnostics. While morandi's rules walk, a rule sees the phases' marks and no rule's: the rules'
 /// marks are applied once the walk has ended, so no rule sees another's, and the order the rules
-/// are composed in changes nothing.
+/// are composed in changes nothing. What a rule refuses in a document loses its plan then too, and
+/// every document does where a rule refuses the schema.
 ///
 /// # What it keeps
 ///
@@ -1101,7 +1121,7 @@ fn finish_with<'a>(
   types::grow(&mut builder, &sources, meanings, &raw);
   types::relate(&mut builder, &sources);
   let mut held_back = HeldBack::default();
-  let unused = select::select(
+  let (documents, unused) = select::select(
     &declarations,
     &scopes,
     &sources,
@@ -1112,6 +1132,8 @@ fn finish_with<'a>(
     &mut held_back,
   );
   let heads_from = raw.heads_from;
+  // Where the errors stand that were reported before the documents were planned, or as they were.
+  let mut before: Vec<Location> = Vec::new();
   coerce::coerce(
     raw,
     &declarations,
@@ -1123,7 +1145,11 @@ fn finish_with<'a>(
     &mut held_back,
     // The implementation check builds types of its own, and each type of the model is asked whether
     // it has a default.
-    |types: &mut Types, builder: &mut ModelBuilder, reporter: &mut Reporter| {
+    |types: &mut Types,
+     builder: &mut ModelBuilder,
+     reporter: &mut Reporter,
+     held_back: &mut HeldBack,
+     values: &RawValues<'_>| {
       if builder.arenas_overflowed() {
         report_arena_limit(
           false,
@@ -1133,6 +1159,18 @@ fn finish_with<'a>(
       }
       bind::bind(&declarations, &sources, builder);
       implement::implement(&declarations, &sources, types, builder, reporter);
+      select::plan(
+        documents,
+        &declarations,
+        &scopes,
+        &sources,
+        values,
+        types,
+        builder,
+        reporter,
+        held_back,
+      );
+      before = reporter.take_marks();
     },
   );
   // After the last phase that reads or names an occurrence of a type a value writes by its place,
@@ -1140,9 +1178,11 @@ fn finish_with<'a>(
   builder.settle_heads(heads_from);
   tiers::tiers(&declarations, &mut builder);
 
+  let mut model = builder.finish();
+  model.mark(&before);
   metered(
     conclude(
-      builder.finish(),
+      model,
       sources,
       reporter,
       held_back,
@@ -1416,10 +1456,12 @@ impl<T> ExactSizeIterator for TreesIntoIter<T> {}
 impl<T> FusedIterator for TreesIntoIter<T> {}
 
 /// What every analysis ends with, once its phases have written `model` and reported into
-/// `reporter`, made with the diagnostic ceiling of `limits`: the phases' marks applied, `rules`
-/// walked over every supplied package and reporting into the same list, and the marks of the rules'
-/// errors applied once the walk has ended. What is `held_back` is then reported where nobody has
-/// refused it. The analysis records `limits` and `options`.
+/// `reporter`, made with the diagnostic ceiling of `limits`: the marks of the phases behind the plan
+/// applied, those before it being in `model`, `rules` walked over every supplied package and
+/// reporting into the same list, and the marks of the rules' errors applied once the walk has ended.
+/// What is `held_back` is then reported where nobody has refused it. Last, what was refused since the
+/// documents were planned loses its plan, or every one of them where the schema is refused. The
+/// analysis records `limits` and `options`.
 fn conclude<V: Visitor + ?Sized>(
   mut model: Model,
   sources: SourceMap,
@@ -1430,13 +1472,25 @@ fn conclude<V: Visitor + ?Sized>(
   rules: &mut V,
 ) -> Analysis {
   // The rules read the phases' marks.
-  model.mark(&reporter.take_marks());
+  let mut behind = reporter.take_marks();
+  model.mark(&behind);
   // Theirs are kept aside until every rule has walked, so no rule sees another's.
   let mut reporter = drive(&model, &sources, Packages::Supplied, reporter, rules);
-  model.mark(&reporter.take_marks());
-  held_back.tell(&model, &mut reporter);
-  let (diagnostics, marks) = reporter.finish();
+  let mut marks = reporter.take_marks();
   model.mark(&marks);
+  behind.append(&mut marks);
+  held_back.tell(&model, &mut reporter);
+  let schema_refused = reporter.is_schema_refused();
+  let (diagnostics, mut marks) = reporter.finish();
+  model.mark(&marks);
+  behind.append(&mut marks);
+  if schema_refused {
+    model.set_plan(Plan::default());
+  } else {
+    // By these alone: what was refused before had no plan, and what the plan itself refuses can be
+    // said in a fragment that is right.
+    model.withdraw_plans(model.planned_at(&Places::new(&behind)));
+  }
   model.forget_refusals();
   Analysis {
     model,

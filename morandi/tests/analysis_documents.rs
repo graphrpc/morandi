@@ -137,7 +137,7 @@ fn an_operation_and_a_fragment_are_definitions_of_their_module() {
       products(first: $first, by: $by) { next }\n\
     }\n\
     mutation Rate { __typename }\n\
-    subscription Rated { __typename }\n\
+    subscription Rated { rated }\n\
     \"What a list shows.\"\n\
     fragment Listed on Page<Product> { __typename }\n";
   let analysis = analyze_files(

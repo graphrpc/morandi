@@ -38,7 +38,12 @@ const HELD: &[(Rule, Code)] = &[
     Rule::OperationNameUniqueness,
     validation::OPERATION_NAME_UNIQUENESS,
   ),
+  (Rule::SingleRootField, validation::SINGLE_ROOT_FIELD),
   (Rule::FieldSelections, validation::FIELD_SELECTIONS),
+  (
+    Rule::FieldSelectionMerging,
+    validation::FIELD_SELECTION_MERGING,
+  ),
   (Rule::LeafFieldSelections, validation::LEAF_FIELD_SELECTIONS),
   (Rule::ArgumentNames, validation::ARGUMENT_NAMES),
   (Rule::ArgumentUniqueness, validation::ARGUMENT_UNIQUENESS),
@@ -100,6 +105,10 @@ const HELD: &[(Rule, Code)] = &[
     Rule::VariablesAreInputTypes,
     validation::VARIABLES_ARE_INPUT_TYPES,
   ),
+  (
+    Rule::AllVariableUsesDefined,
+    validation::ALL_VARIABLE_USES_DEFINED,
+  ),
   (Rule::AllVariablesUsed, validation::ALL_VARIABLES_USED),
   (
     Rule::AllVariableUsagesAreAllowed,
@@ -124,13 +133,6 @@ const FALLS_AWAY: &[(Rule, &str)] = &[
     Rule::ValidationWorkBudget,
     "the analysis has limits of its own",
   ),
-];
-
-/// Each rule that the analysis does not hold a document to yet.
-const TO_COME: &[Rule] = &[
-  Rule::SingleRootField,
-  Rule::FieldSelectionMerging,
-  Rule::AllVariableUsesDefined,
 ];
 
 /// `document`, whose first operation has a name.
@@ -160,12 +162,11 @@ fn codes(analysis: &Analysis) -> BTreeSet<&'static str> {
     .collect()
 }
 
-/// Every rule of the validator is held, falls away, or is still to come, and is one of the three.
+/// Every rule of the validator is held or falls away, and is one of the two.
 #[test]
 fn each_rule_is_accounted_for() {
   let mut listed: Vec<Rule> = HELD.iter().map(|row| row.0).collect();
   listed.extend(FALLS_AWAY.iter().map(|row| row.0));
-  listed.extend(TO_COME);
   for rule in Rule::ALL {
     let times = listed.iter().filter(|one| *one == rule).count();
     assert_eq!(times, 1, "{rule:?}");

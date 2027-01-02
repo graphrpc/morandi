@@ -20,6 +20,7 @@ const ARGUMENT: &str = validation::ARGUMENT_NAMES.as_str();
 const TWICE: &str = validation::ARGUMENT_UNIQUENESS.as_str();
 const REQUIRED: &str = validation::REQUIRED_ARGUMENTS.as_str();
 const COMPOSITE: &str = validation::FRAGMENTS_ON_COMPOSITE_TYPES.as_str();
+const CIRCLE: &str = validation::FRAGMENT_SPREADS_MUST_NOT_FORM_CYCLES.as_str();
 const INTROSPECTION: &str = validation::NO_SCHEMA_INTROSPECTION.as_str();
 const UNDEFINED: &str = schema::UNDEFINED_TYPE.as_str();
 const CONDITION: &str = validation::FRAGMENT_SPREAD_TYPE_EXISTENCE.as_str();
@@ -1042,8 +1043,9 @@ fn the_limits_on_selections() {
     let analysis = within(document, &Limits::new().with_max_selection_steps(max));
     reported(&analysis, document)
   };
+  let fields = |max: u32| steps(max).iter().filter(|(code, _)| *code == FIELD).count();
   let whole = (0..64)
-    .find(|&max: &u32| steps(max) == [(FIELD, "nope"), (FIELD, "nope")])
+    .find(|&max: &u32| fields(max) == 2)
     .expect("the steps are few");
   assert_eq!(steps(whole - 1), [(FIELD, "nope"), (LIMIT, "F")]);
   assert_eq!(steps(0), [(LIMIT, "Q")]);
@@ -1060,13 +1062,21 @@ fn the_limits_on_selections() {
   );
 }
 
-/// The steps that the selections of `text` need: the fewest within which none runs out.
+/// `text`, with a fragment that spreads itself.
+fn looped(text: &str) -> String {
+  format!("{text} fragment Loop on Nope {{ ...Loop }}")
+}
+
+/// The steps that the selections of `text` need to be held against types: the fewest within which a
+/// fragment that spreads itself is told, which is asked for once they all are, and takes none. What
+/// is asked behind that takes steps of its own.
 fn steps(text: &str) -> u32 {
+  let text = &looped(text);
   let runs_out = |max: u32| {
-    alone(text, &Limits::new().with_max_selection_steps(max))
+    !alone(text, &Limits::new().with_max_selection_steps(max))
       .diagnostics()
       .iter()
-      .any(|report: &Diagnostic| report.code().as_str() == LIMIT)
+      .any(|report: &Diagnostic| report.code().as_str() == CIRCLE)
   };
   let (mut short, mut enough) = (0, 4096);
   assert!(runs_out(short) && !runs_out(enough), "{text}");
@@ -1158,7 +1168,7 @@ fn a_step_is_paid_for_each_thing_that_is_looked_at() {
   // what each object is made of and writes; each help after it at those objects alone.
   let types = "interface I { a: i32 } type A implements I { a: i32 b: i32 } type Query { i: I } ";
   let once = format!("{types}query Q {{ i {{ b }} }}");
-  let analysis = alone(&once, &Limits::new());
+  let analysis = alone(&looped(&once), &Limits::new());
   let model = analysis.model();
   let everything: usize = model
     .defs()

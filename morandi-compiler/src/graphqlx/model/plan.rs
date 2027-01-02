@@ -6,8 +6,10 @@
 //! - a [`Place`] is where a value stands that something is chosen from: where the braces of an
 //!   operation or of a fragment begin, and each field below whose value has braces of its own;
 //! - a [`Case`] is what the values of some types get at a place, since braces can ask one type for
-//!   more than another: a place of an object has one case, and one of an interface or of a union has
-//!   one for each different answer;
+//!   more than another: a place of an object has one case, and one of an interface or of a union
+//!   has one for each different answer. A fragment that no object type of the program is of is in
+//!   none: it may stand, since another program with the same document may have one, and chooses
+//!   nothing;
 //! - a [`Site`] is one field of an answer: all that is written under one key, merged;
 //! - a [`Spread`] is a fragment that a case holds.
 //!
@@ -17,6 +19,11 @@
 //!
 //! A `@skip` and an `@include` of a variable are not worked out, since only a request knows what the
 //! variable is: they are kept as [`When`] a site or a spread is there.
+//!
+//! A type has one spelling here, without the `!` of a type argument that says nothing. With
+//! `type Page<T> { items: [T!]! }` GraphQL has one `PageUser` for `Page<User>` and `Page<User!>`, and
+//! a plan says `Page<User>` of both. So two objects, interfaces or unions of a plan are one in
+//! GraphQL exactly when their ids are equal.
 //!
 //! ```
 //! use morandi_compiler::graphqlx::{Def, Model, plan::Below};
@@ -42,16 +49,26 @@
 //! # let _ = keys;
 //! ```
 
-use core::fmt;
+use core::{convert::Infallible, fmt};
+use std::{
+  collections::{BTreeMap, BTreeSet},
+  vec::Vec,
+};
 
 use derive_more::{IsVariant, TryUnwrap, Unwrap};
+use morandi_lexer::{Tokens, graphqlx::syntactic::SyntacticLexer};
 
-use crate::graphqlx::id::{
-  CaseId, DefId, IdRange, MemberId, PlaceId, SiteId, SpreadId, Sym, TyId, TypeExprId,
+use crate::graphqlx::{
+  id::{
+    CaseId, DefId, IdRange, MemberId, PlaceId, SelectionId, SiteId, SpreadId, Sym, TyId,
+    TypeExprId, ValueId,
+  },
+  positions::run,
 };
 
 use super::{
-  Model,
+  Contribution, Model, ObjectEntry, Places, Selection, SelectionArgument, SelectionKind, Value,
+  ValueKind, VariableRef,
   planned::{CaseRow, PlaceRow, Plan, SiteRow, SpreadRow},
   table::Run,
 };
@@ -102,19 +119,63 @@ impl Model {
   }
 
   /// Gives the model the plan `plan` in place of its own.
-  #[cfg(feature = "test-support")]
   pub(crate) fn set_plan(&mut self, plan: Plan) {
     self.plan = plan;
   }
 
+  /// The definitions with a plan that one of `errors` stands in.
+  pub(crate) fn planned_at(&self, errors: &Places) -> Vec<DefId> {
+    let is_refused = |def: DefId| {
+      let mut parts = self.def(def).contributions();
+      parts.any(|part: Contribution<'_>| errors.any_in(part.extent()))
+    };
+    let planned = self.plan.roots.iter().map(|&(def, _)| def);
+    planned.filter(|&def: &DefId| is_refused(def)).collect()
+  }
+
+  /// Takes their plan from the definitions `lost`, and from each that spreads a fragment without
+  /// one, by way of however many others.
+  pub(crate) fn withdraw_plans(&mut self, lost: Vec<DefId>) {
+    if lost.is_empty() {
+      return;
+    }
+    // Each fragment with what spreads it.
+    let mut spread: Vec<(DefId, DefId)> = Vec::new();
+    for &(def, _) in &self.plan.roots {
+      for selection in self.def(def).selected() {
+        if let SelectionKind::Spread(Some(fragment)) = self.selection(selection).kind() {
+          spread.push((fragment, def));
+        }
+      }
+    }
+    spread.sort_unstable();
+    let mut without: BTreeSet<DefId> = lost.iter().copied().collect();
+    let mut next = lost;
+    while let Some(fragment) = next.pop() {
+      for &(_, by) in run(&spread, fragment.get(), |one| one.0.get()) {
+        if without.insert(by) {
+          next.push(by);
+        }
+      }
+    }
+    self.plan.lose(|def: DefId| without.contains(&def));
+  }
+
   /// Where the braces of `def` begin: `None` for a definition that has none, and for one that is not
-  /// planned, since something it chooses was refused.
+  /// planned, since something in it was refused, or in what it spreads, or the schema.
   pub(super) fn root_place(&self, def: DefId) -> Option<PlaceId> {
-    let roots = &self.plan.roots;
-    let at = roots
-      .binary_search_by_key(&def, |&(of, _): &(DefId, PlaceId)| of)
-      .ok()?;
-    roots.get(at).map(|&(_, place): &(DefId, PlaceId)| place)
+    self.plan.root(def)
+  }
+
+  /// The types that read the fragment `def` as its own type does: none for what is no fragment, and
+  /// for one that is not planned.
+  pub(super) fn readers(&self, def: DefId) -> &[TyId] {
+    let readers = &self.plan.readers;
+    readers
+      .binary_search_by_key(&def, |&(of, _): &(DefId, Run)| of)
+      .ok()
+      .and_then(|at: usize| readers.get(at))
+      .map_or(&[], |&(_, run)| run.of(&self.plan.reading))
   }
 }
 
@@ -230,7 +291,13 @@ impl<'a> Case<'a> {
     self.row().object
   }
 
-  /// The object types known to be of it, in id order. One that a newer server adds is of the rest.
+  /// The object types known to be of it, in id order. At a place of an object they are that one, at
+  /// a place of a union its members, and where an interface stands, at the place or among those
+  /// members, the objects of the program that implement it. A generic one is among these once for
+  /// each instantiation that is written outside the documents, as by the bare name in
+  /// `item: Node = Card`, or that one of these leads to, but for those without end that a definition
+  /// that [grows](super::Def::grows) leads to. Any other type is of the rest, as one is that a newer
+  /// server adds.
   #[inline]
   pub fn types(&self) -> &'a [TyId] {
     let model: &'a Model = self.model;
@@ -250,6 +317,51 @@ impl<'a> Case<'a> {
   #[inline]
   pub fn spreads(&self) -> IdRange<SpreadId> {
     self.row().spreads
+  }
+
+  /// The sites that ask one field twice, with arguments that are not the same: for each such field
+  /// its first site with each later one that asks it otherwise. A protocol in which a request has
+  /// one set of arguments for a field cannot ask them at once.
+  ///
+  /// Two sites ask one field where it has one name, whichever types it is chosen from: each value of
+  /// the case is one object, and that has one field of a name.
+  pub fn twice(&self) -> impl Iterator<Item = (SiteId, SiteId)> + use<'a> {
+    let model: &'a Model = self.model;
+    let mut first: BTreeMap<Sym, SiteId> = BTreeMap::new();
+    let mut twice = Vec::new();
+    for site in self.sites() {
+      let Some(field) = model.site(site).field() else {
+        continue;
+      };
+      let name = model.member(field).sym();
+      match first.get(&name) {
+        None => {
+          first.insert(name, site);
+        }
+        Some(&before) => {
+          let (one, other) = (model.site(before), model.site(site));
+          let same = one
+            .written()
+            .first()
+            .zip(other.written().first())
+            .is_none_or(|(&one, &other)| {
+              match same_arguments(
+                model,
+                [one, other],
+                [true; 2],
+                &|_| Ok::<(), Infallible>(()),
+              ) {
+                Ok(same) => same != Some(false),
+                Err(never) => match never {},
+              }
+            });
+          if !same {
+            twice.push((before, site));
+          }
+        }
+      }
+    }
+    twice.into_iter()
   }
 
   fn row(&self) -> &'a CaseRow {
@@ -305,7 +417,8 @@ impl<'a> Site<'a> {
     self.row().field
   }
 
-  /// The type of its value, that of `field` under the type arguments of its place.
+  /// The type of its value, that of its [`field`](Self::field) under the type arguments of the type
+  /// whose field it is.
   #[inline]
   pub fn ty(&self) -> TyId {
     self.row().ty
@@ -327,6 +440,42 @@ impl<'a> Site<'a> {
     self.row().below
   }
 
+  /// The types of its case whose own field is of another type than [`ty`](Self::ty), in id order:
+  /// none where the case is read by the fields of one object.
+  #[inline]
+  pub fn narrowed(&self) -> &'a [Narrowed] {
+    let model: &'a Model = self.model;
+    self.row().narrowed.of(&model.plan.narrowed)
+  }
+
+  /// Each field that is written for it, in the order in which they are come to.
+  #[inline]
+  pub fn written(&self) -> &'a [SelectionId] {
+    let model: &'a Model = self.model;
+    self.row().written.of(&model.plan.written)
+  }
+
+  /// The arguments that it is given, each with its value: what a default would fill in is not among
+  /// them.
+  pub fn arguments(&self) -> impl Iterator<Item = (MemberId, Bound<'a>)> + use<'a> {
+    let model: &'a Model = self.model;
+    let of = model.place(model.case(self.case()).place()).of();
+    let taken = self.field().map_or(IdRange::new(0, 0), |field: MemberId| {
+      model.member(field).arguments()
+    });
+    let written = self.written().first().map(|&first| model.selection(first));
+    written
+      .into_iter()
+      .flat_map(|field: Selection<'a>| field.arguments())
+      .filter_map(move |given: SelectionArgument<'a>| {
+        let argument = taken
+          .into_iter()
+          .find(|&argument: &MemberId| model.member(argument).sym() == given.sym())?;
+        let value = given.value()?;
+        Some((argument, Bound { model, value, of }))
+      })
+  }
+
   fn row(&self) -> &'a SiteRow {
     let model: &'a Model = self.model;
     &model.plan.sites[self.id.get() as usize]
@@ -343,6 +492,246 @@ impl fmt::Debug for Site<'_> {
       .field("below", &self.below())
       .finish()
   }
+}
+
+/// A type of a case whose own field is of another type than the site says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Narrowed {
+  of: TyId,
+  field: MemberId,
+  ty: TyId,
+}
+
+impl Narrowed {
+  /// The object type `of` has the field `field`, of the type `ty`.
+  #[inline]
+  pub const fn new(of: TyId, field: MemberId, ty: TyId) -> Self {
+    Self { of, field, ty }
+  }
+
+  /// The object type.
+  #[inline]
+  pub const fn of(&self) -> TyId {
+    self.of
+  }
+
+  /// Its own field.
+  #[inline]
+  pub const fn field(&self) -> MemberId {
+    self.field
+  }
+
+  /// The type of that field.
+  #[inline]
+  pub const fn ty(&self) -> TyId {
+    self.ty
+  }
+}
+
+/// What an argument is given where a site stands: a value, and whose the variables in it are.
+#[derive(Clone, Copy)]
+pub struct Bound<'a> {
+  model: &'a Model,
+  value: ValueId,
+  /// The definition whose plan it stands in.
+  of: DefId,
+}
+
+impl<'a> Bound<'a> {
+  /// The value, as the operation or the fragment that writes the field gives it.
+  #[inline]
+  pub fn value(&self) -> Value<'a> {
+    self.model.value(self.value)
+  }
+
+  /// The variable of the plan's definition that `used`, one of those in the value, is. `None` in
+  /// the plan of a fragment that declares none of the name: the operation that spreads it does.
+  pub fn variable(&self, used: VariableRef) -> Option<MemberId> {
+    used.declared().or_else(|| {
+      let variables = self.model.def(self.of).variables();
+      variables
+        .into_iter()
+        .find(|&one: &MemberId| self.model.member(one).sym() == used.name())
+    })
+  }
+
+  /// Whether it is the same in every request: whether no variable is in it, nor in a literal that
+  /// is kept as it is written.
+  pub fn is_constant(&self) -> bool {
+    let model = self.model;
+    let mut pending = Vec::from([self.value]);
+    while let Some(value) = pending.pop() {
+      match model.value(value).kind() {
+        ValueKind::Variable(_) => return false,
+        kind => pending.extend(kind.held()),
+      }
+    }
+    true
+  }
+}
+
+impl fmt::Debug for Bound<'_> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("Bound")
+      .field("value", &self.value)
+      .field("of", &self.of)
+      .finish()
+  }
+}
+
+/// Whether two selected fields are given the same arguments, in whatever order: `None` where they are
+/// as far as both are known. One that is not `whole` may still need another argument. `pay` is asked
+/// for each name, each value and the length of each text, before it is compared: what it answers ends
+/// the comparison.
+pub(crate) fn same_arguments<E>(
+  model: &Model,
+  fields: [SelectionId; 2],
+  whole: [bool; 2],
+  pay: &dyn Fn(usize) -> Result<(), E>,
+) -> Result<Option<bool>, E> {
+  for field in fields {
+    pay(model.selection(field).arguments().len())?;
+  }
+  let [(a, all), (b, others)] = fields.map(|field| given(model, field));
+  let (all, others) = (all && whole[0], others && whole[1]);
+  // One that the other is not given says that they differ, unless it may still be given it.
+  let more = |one: &Given, other: &Given| one.keys().any(|name| !other.contains_key(name));
+  if others && more(&a, &b) || all && more(&b, &a) {
+    return Ok(Some(false));
+  }
+  let mut known = all && others;
+  for (name, &value) in &a {
+    let Some(&other) = b.get(name) else {
+      continue;
+    };
+    match same_value(model, value, other, pay)? {
+      Some(false) => return Ok(Some(false)),
+      same => known &= same.is_some(),
+    }
+  }
+  Ok(known.then_some(true))
+}
+
+/// The arguments that a field is given, by their names, each with its value, where that is known.
+type Given = BTreeMap<Sym, Option<ValueId>>;
+
+/// What the selected field `id` is given, and whether each name there is one of an argument: nobody
+/// knows which is meant by one that is not.
+fn given(model: &Model, id: SelectionId) -> (Given, bool) {
+  let mut given = Given::new();
+  let mut all = true;
+  for argument in model.selection(id).arguments() {
+    if argument.argument().is_none() {
+      all = false;
+      continue;
+    }
+    given
+      .entry(argument.sym())
+      // Nor which of two values, under one name.
+      .and_modify(|value: &mut Option<ValueId>| *value = None)
+      .or_insert(argument.value());
+  }
+  (given, all)
+}
+
+/// Whether `a` and `b` are one value, however each is written, as `1` and `[1]` are for a list: `None`
+/// where they are as far as both are known. What a default filled in is not the same as what is
+/// written, though it be of one value, since a server is asked what is written. `pay` is asked for
+/// what is compared, before.
+fn same_value<E>(
+  model: &Model,
+  a: Option<ValueId>,
+  b: Option<ValueId>,
+  pay: &dyn Fn(usize) -> Result<(), E>,
+) -> Result<Option<bool>, E> {
+  let (Some(a), Some(b)) = (a, b) else {
+    return Ok(None);
+  };
+  let mut known = true;
+  let text = |octets: usize| pay(octets / TEXT_STEP);
+  pay(1)?;
+  let mut pending = Vec::from([(a, b)]);
+  while let Some((a, b)) = pending.pop() {
+    let same = match (model.value(a).kind(), model.value(b).kind()) {
+      (ValueKind::List(one), ValueKind::List(other))
+      | (ValueKind::Set(one), ValueKind::Set(other)) => {
+        one.len() == other.len() && {
+          pay(one.len())?;
+          pending.extend(one.iter().copied().zip(other.iter().copied()));
+          true
+        }
+      }
+      (ValueKind::Map(one), ValueKind::Map(other)) => {
+        one.len() == other.len() && {
+          pay(one.len().saturating_mul(2))?;
+          for (&(key, value), &(other_key, other_value)) in one.iter().zip(other) {
+            pending.extend([(key, other_key), (value, other_value)]);
+          }
+          true
+        }
+      }
+      (ValueKind::Object(one), ValueKind::Object(other)) => {
+        one.len() == other.len() && {
+          pay(one.len())?;
+          one
+            .iter()
+            .zip(other)
+            .all(|(one, other): (&ObjectEntry, &ObjectEntry)| {
+              pending.push((one.value(), other.value()));
+              one.field() == other.field() && one.name().is_some() == other.name().is_some()
+            })
+        }
+      }
+      (ValueKind::Variant(one), ValueKind::Variant(other)) => {
+        pay(1)?;
+        pending.extend(one.value().zip(other.value()));
+        one.member() == other.member() && one.value().is_some() == other.value().is_some()
+      }
+      (ValueKind::Variable(one), ValueKind::Variable(other)) => one.name() == other.name(),
+      (ValueKind::Int(one), ValueKind::Int(other)) => {
+        text(one.magnitude().len())?;
+        one.is_negative() == other.is_negative() && one.magnitude() == other.magnitude()
+      }
+      (ValueKind::Float(one), ValueKind::Float(other)) => {
+        one.to_f64().to_bits() == other.to_f64().to_bits()
+      }
+      (ValueKind::String(one), ValueKind::String(other)) => {
+        text(one.len())?;
+        one == other
+      }
+      (ValueKind::Bytes(one), ValueKind::Bytes(other)) => {
+        text(one.len())?;
+        one == other
+      }
+      (ValueKind::Literal(one), ValueKind::Literal(other)) => {
+        // Two of one value can be of any two lengths, by what stands between their tokens.
+        text(one.text().len().saturating_add(other.text().len()))?;
+        one.kind() == other.kind() && same_tokens(one.text(), other.text())
+      }
+      (ValueKind::Unresolved, _) | (_, ValueKind::Unresolved) => {
+        known = false;
+        true
+      }
+      (one, other) => one == other,
+    };
+    if !same {
+      return Ok(Some(false));
+    }
+  }
+  Ok(known.then_some(true))
+}
+
+/// How many octets of a text are compared in one step.
+pub(crate) const TEXT_STEP: usize = 64;
+
+/// Whether two literals are of the same tokens, whatever stands between those.
+fn same_tokens(a: &str, b: &str) -> bool {
+  if a == b {
+    return true;
+  }
+  let one = Tokens::<SyntacticLexer<'_>>::new(a).map(|token| token.data);
+  let other = Tokens::<SyntacticLexer<'_>>::new(b).map(|token| token.data);
+  one.eq(other)
 }
 
 /// What is chosen from the value of a site.
@@ -428,14 +817,17 @@ pub struct When<'a> {
 }
 
 impl<'a> When<'a> {
-  /// Whether it is there whatever the variables are.
+  /// Whether it is there whatever the variables are, as far as one way says so, or two that differ
+  /// in one variable. Where it takes more of them, as with the six in which some two of three
+  /// variables are alike, it is `false`, and [`ways`](Self::ways) has them all.
   #[inline]
   pub const fn is_always(&self) -> bool {
     self.ways.len == 0
   }
 
-  /// The ways in which it is there: in any of them, each of which asks all that it lists. None where
-  /// it is always there.
+  /// The ways in which it is there: in any of them, each of which asks all that it lists. Two that
+  /// ask the same, but for one variable that the one wants and the other does not, are one without
+  /// it. None where it is always there.
   #[inline]
   pub fn ways(&self) -> impl ExactSizeIterator<Item = &'a [VariableIs]> + use<'a> {
     let plan: &'a Plan = self.plan;

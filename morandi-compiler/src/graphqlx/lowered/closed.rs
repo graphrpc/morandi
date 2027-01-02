@@ -14,10 +14,11 @@ use std::{collections::BTreeMap, vec, vec::Vec};
 use crate::graphqlx::{
   id::{DefId, PoolRange, TyId, dense},
   model::{DefKind, Model, NamedTy, TyKind, TypeParamRef},
+  shows::Shows,
   types::{Counter, TyCursor, unions::Sides},
 };
 
-use super::{Side, shows::Shows};
+use super::Side;
 
 /// How many definitions and lists a [`ClosedType`] writes before it is cut short.
 const WRITTEN: u32 = 64;
@@ -307,7 +308,7 @@ impl<'a> Closer<'a> {
   pub(super) fn new(model: &'a Model, max: u32) -> Self {
     Self {
       model,
-      shows: Shows::of(model),
+      shows: Shows::of(model, Some(model.builtins().non_zero())),
       rows: Rows::default(),
       sides: Vec::new(),
       budget: Counter::new(max),

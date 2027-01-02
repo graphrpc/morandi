@@ -194,7 +194,8 @@ mod subtype;
 /// written or under the type arguments of an instantiation the program writes or derives; that it
 /// implements what the interfaces it implements implement; and that an object or an interface
 /// declares their fields, with their arguments. The closure of derived instantiations, and what the
-/// occurrences of type aliases make, are read from `types`, where coercion left them, and dropped.
+/// occurrences of type aliases make, are read from `types`, where coercion left them, and dropped;
+/// the bare paths that make an instantiation are read there too, and stay for the plan.
 pub(crate) fn implement(
   declarations: &Declarations<'_, '_>,
   sources: &SourceMap,
@@ -212,7 +213,6 @@ pub(crate) fn implement(
   let steps = Counter::new(types.limits().max_implementation_steps());
   let expansions = core::mem::take(&mut types.expansions);
   let path_types = core::mem::take(&mut types.path_types);
-  let path_uses = core::mem::take(&mut types.path_uses);
   let mut implementing = Implementing {
     builder,
     reporter,
@@ -248,7 +248,6 @@ pub(crate) fn implement(
     made: BTreeMap::new(),
     expansions,
     path_types,
-    path_uses,
   };
   implementing.definitions();
   implementing.occurrences();
@@ -462,8 +461,6 @@ struct Implementing<'p> {
   expansions: Expansions,
   /// The instantiations bare paths make, as coercion read them.
   path_types: Vec<PathType>,
-  /// Those paths.
-  path_uses: Vec<PathUse>,
 }
 
 impl Implementing<'_> {
@@ -1027,8 +1024,8 @@ impl Implementing<'_> {
         self.judge_made(ty, def, &mut walks);
       }
     }
-    for index in 0..self.path_uses.len() {
-      let Some(&PathUse { at, ty, names }) = self.path_uses.get(index) else {
+    for index in 0..self.types.path_uses.len() {
+      let Some(&PathUse { at, ty, names }) = self.types.path_uses.get(index) else {
         break;
       };
       match names {

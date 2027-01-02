@@ -543,8 +543,9 @@ impl Limits {
   /// name, each type not answered from there on having none.
   ///
   /// Where a document gives a variable, each list that its type is, held against one that the type
-  /// expected there is, is a step, and so is each type argument of what is under them. One of the
-  /// very type that is expected takes none.
+  /// expected there is, is a step, and so is each type argument of what is under them; each list
+  /// and each type argument in those too, where they are written otherwise, two types once. One of
+  /// the very type that is expected takes none.
   ///
   /// Nothing else takes a step, and [`max_source_bytes`](Self::max_source_bytes) bounds the rest of
   /// the work on what is written: a hexadecimal, octal or binary integer converts in one pass, and
@@ -722,7 +723,9 @@ impl Limits {
   /// selection; each argument that a field is given, and each that it takes; once for a type that
   /// something is selected from, its definition, each extension of it and each field; once for a
   /// type that a field has or a fragment is on, each list, set, map and `NonZero` around what it
-  /// holds; each object, interface and member of a union that says whether two types share a value;
+  /// holds; once for each two types that are held against each other, each object, interface and
+  /// member of a union that says whether they share a value, and once, where one of them can have
+  /// type arguments, each type that the packages write and each instantiation that one leads to;
   /// each definition that a help could name, and once for a module that names it, each name on its
   /// path; each type, and each argument or element of one, that is read under another's type
   /// arguments; once for a type that is judged or built, each of its arguments, those among them
@@ -733,6 +736,14 @@ impl Limits {
   /// looked at once: where a fragment is on a union that is both of what is given and of what is
   /// answered, the members and the types that such unions hold are gone through together, each a
   /// single time, for an error that tells of it already.
+  ///
+  /// What is left of them pays for the plan, in the same way: each directive of a selection, and
+  /// each argument of a `@skip` or an `@include` until its `if`; each selection, however often
+  /// fragments bring it; each type that a condition is held against; each object type that can stand
+  /// at a place, and each pair of one and a field of an answer that it gets; each variable of a
+  /// condition that is read or kept; and each two fields of one key that are held against each
+  /// other, with the values that they are given. Where bare names in defaults make instantiations,
+  /// each such name is paid for too, and the objects of the program are found once more.
   ///
   /// The operation or the fragment in which the bound is passed is `resource-limit` once, at its
   /// name, and nothing more is said of what stands in its braces, nor of any document after it.

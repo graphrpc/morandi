@@ -60,19 +60,20 @@
 //! `Limits::max_selection_steps` pays a step for each thing that is looked at, before it is, and
 //! whatever is found in it: a selection; an argument that is given, and one that is taken; a
 //! definition and an extension of a type, and each field and each interface in them; a list, a set,
-//! a map and a `NonZero` around a type, and that type; a member of a union, an instantiation that
-//! is written and any other definition that two types could share, or that a help could name; the
-//! names on the path by which a module can write it, and the globs that may bring it there; and
-//! what `Types`' rebuild counts of a type that is read under another's arguments; and where a type
-//! is judged or built, each of its arguments, those among them that no text writes, since a default
-//! fills them. [`Budget`] hands each of them out. A type's fields by their names, what a type
-//! holds, which objects are of which interface or union, and what a module calls a type are looked
-//! at once, and kept. Past the bound the definition is `resource-limit`, at its name, and nothing
-//! more is held against types in it, nor in any after it; and no circle is looked for. The circles
-//! take one pass over the selections, whose number `Limits::max_selections` bounds; and each
-//! operation pays for every fragment that it reaches, with the spreads and the variables in it.
-//! What [`HeldBack`] asks at the end no step pays for: it goes once through what each condition that
-//! it has writes, and once through each alias that one of them names.
+//! a map and a `NonZero` around a type, and that type; a member of a union; a type that is written
+//! anywhere, an instantiation that one leads to and any other definition, where two types could
+//! share an object, or that a help could name; the names on the path by which a module can write
+//! it, and the globs that may bring it there; and what `Types`' rebuild counts of a type that is
+//! read under another's arguments; and where a type is judged or built, each of its arguments,
+//! those among them that no text writes, since a default fills them. [`Budget`] hands each of them
+//! out. A type's fields by their names, what a type holds, which objects are of which interface or
+//! union, and what a module calls a type are looked at once, and kept. Past the bound the
+//! definition is `resource-limit`, at its name, and nothing more is held against types in it, nor
+//! in any after it; and no circle is looked for. The circles take one pass over the selections,
+//! whose number `Limits::max_selections` bounds; and each operation pays for every fragment that it
+//! reaches, with the spreads and the variables in it. What [`HeldBack`] asks at the end no step pays
+//! for: it goes once through what each condition that it has writes, and once through each alias
+//! that one of them names.
 
 use core::cell::Cell;
 use std::{
@@ -106,18 +107,51 @@ use super::{
   types::{Counter, Stop, Types},
 };
 
+mod one;
+mod plan;
 mod possible;
 mod say;
 mod spelling;
 
+use one::Ones;
+pub(crate) use plan::plan;
 use possible::{Meeting, Objects};
 use spelling::Classes;
 
+/// What this phase finds that the plan of the documents goes on from.
+#[derive(Default)]
+pub(crate) struct Documents {
+  /// What was asked of the types, and what is left of the budget.
+  kept: Kept,
+  /// Which spreads which: nothing where nothing is to be asked.
+  spreads: Spreads,
+}
+
+/// What a phase over the documents keeps on the way, for the next.
+#[derive(Default)]
+struct Kept {
+  budget: Budget,
+  /// The fields of each type that something was selected from.
+  fields: BTreeMap<DefId, Fields>,
+  /// What each type that a field was found to have holds.
+  held: BTreeMap<TyId, Held>,
+  /// Which types stand where.
+  fits: Fits,
+  /// The objects that the types asked for are of.
+  objects: Objects,
+  /// The one spelling of each type that was asked for.
+  ones: Ones,
+  /// What each module that asked calls a type.
+  called: BTreeMap<(ModuleId, DefId), Option<Spelled>>,
+  /// The fields that need an argument which they are not given.
+  lacking: BTreeSet<SelectionId>,
+}
+
 /// Holds what each operation and each fragment of `builder` selects against the types it is
 /// selected from, reporting into `reporter`. `sources` says which package wrote what, and `values`
-/// which arguments have a default. What it passes over it notes in `held_back`. Answers the
-/// variables of operations that nothing uses, in id order: a rule says them, so that none of the
-/// others is kept from what it says of the same operation.
+/// which arguments have a default. What it passes over it notes in `held_back`. Answers what the
+/// plan goes on from, and the variables of operations that nothing uses, in id order: a rule says
+/// them, so that none of the others is kept from what it says of the same operation.
 #[allow(
   clippy::too_many_arguments,
   reason = "each is a phase's own answer or a store the phases share"
@@ -131,63 +165,71 @@ pub(crate) fn select(
   builder: &mut ModelBuilder,
   reporter: &mut Reporter,
   held_back: &mut HeldBack,
-) -> Vec<MemberId> {
-  if builder.executable_count() == 0 {
-    return Vec::new();
+) -> (Documents, Vec<MemberId>) {
+  let nothing = || (Documents::default(), Vec::new());
+  let count = builder.executable_count();
+  if count == 0 {
+    return nothing();
   }
-  let budget = Budget::new(types.limits().max_selection_steps());
-  let mut select = Select {
+  let kept = Kept {
+    budget: Budget::new(types.limits().max_selection_steps()),
+    ..Kept::default()
+  };
+  let mut select = Select::again(
+    kept,
     declarations,
     scopes,
     sources,
     values,
-    keys: Keys {
-      map_key: binding(declarations, builder, CORE, TYPE, b"MapKey"),
-      non_zero: binding(declarations, builder, CORE, TYPE, b"NonZero"),
-      string: binding(declarations, builder, ALLOC, TYPE, b"string"),
-      id: binding(declarations, builder, ALLOC, TYPE, b"id"),
-    },
     types,
     builder,
     reporter,
-    budget,
-    within: DefId::new(0),
-    fields: BTreeMap::new(),
-    held: BTreeMap::new(),
-    fits: Fits::default(),
-    objects: Objects::default(),
-    classes: Classes::default(),
-    called: BTreeMap::new(),
-    places: BTreeMap::new(),
     held_back,
-    generic_roots: BTreeSet::new(),
-    extends: None,
-  };
-  for index in 0..select.builder.executable_count() {
+  );
+  for index in 0..count {
     let Some(executable) = select.builder.executable(index) else {
-      return Vec::new();
+      return nothing();
     };
     if let Err(stop) = select.definition(&executable) {
       select.stopped(executable.def, stop);
       if matches!(stop, Stop::Steps) {
-        return Vec::new();
+        return nothing();
       }
     }
   }
   let spreads = select.spreads();
   select.circles(&spreads);
   let mut unused: Vec<MemberId> = Vec::new();
-  if let Err((def, stop)) = select.unused(&spreads, &mut unused) {
-    select.stopped(def, stop);
-  }
+  let all = select.unused(&spreads, &mut unused);
   unused.sort_unstable();
-  unused
+  if let Err((def, stop)) = all {
+    select.stopped(def, stop);
+    return (Documents::default(), unused);
+  }
+  let kept = Kept {
+    budget: select.budget,
+    fields: select.fields,
+    held: select.held,
+    fits: select.fits,
+    objects: select.objects,
+    ones: select.ones,
+    called: select.called,
+    lacking: select.lacking,
+  };
+  (Documents { kept, spreads }, unused)
 }
 
 /// What is left of `Limits::max_selection_steps`. Whatever the phase looks at it takes from here,
 /// and it is paid for first, also where nothing comes of it.
 struct Budget {
   steps: Cell<Counter>,
+}
+
+impl Default for Budget {
+  /// A budget of no step.
+  fn default() -> Self {
+    Self::new(0)
+  }
 }
 
 impl Budget {
@@ -362,12 +404,16 @@ struct Select<'s, 'd, 'x, 'p> {
   fits: Fits,
   /// The objects that the types asked for are of.
   objects: Objects,
+  /// The one spelling of each type that was asked for: two that GraphQL has once are one.
+  ones: Ones,
   /// Which types are one but for the `!` of a type argument.
   classes: Classes,
   /// What each module that asked calls a type: `None` where no path there means it.
   called: BTreeMap<(ModuleId, DefId), Option<Spelled>>,
   /// Where each type stands that a message had to name so.
   places: BTreeMap<DefId, String>,
+  /// The fields that need an argument which they are not given.
+  lacking: BTreeSet<SelectionId>,
   /// What was passed over.
   held_back: &'s mut HeldBack,
   /// The types that are a root by their name alone and have type parameters: each is said once.
@@ -407,6 +453,41 @@ impl Spreads {
       .unwrap_or_default()
   }
 
+  /// The operations and the fragments, each after the fragments that it spreads: but that one of a
+  /// circle comes before what it spreads.
+  fn order(&self) -> Vec<u32> {
+    let mut order = Vec::new();
+    let mut seen: Vec<bool> = vec![false; self.of.len()];
+    // Each on the way, and its next spread.
+    let mut open: Vec<(u32, usize)> = Vec::new();
+    for index in 0..dense(self.of.len()) {
+      let mut next = Some(index);
+      loop {
+        if let Some(one) = next.take()
+          && let Some(seen) = seen.get_mut(one as usize)
+          && !*seen
+        {
+          *seen = true;
+          open.push((one, 0));
+        }
+        let Some((one, at)) = open.last_mut() else {
+          break;
+        };
+        match self.of(*one).get(*at) {
+          Some(edge) => {
+            *at = at.saturating_add(1);
+            next = Some(edge.to);
+          }
+          None => {
+            order.push(*one);
+            open.pop();
+          }
+        }
+      }
+    }
+    order
+  }
+
   /// Whether each spread that it writes names a fragment.
   fn whole(&self, at: u32) -> bool {
     self
@@ -427,6 +508,71 @@ struct Edge {
   at: SelectionId,
 }
 
+impl<'s, 'd, 'x, 'p> Select<'s, 'd, 'x, 'p> {
+  /// The phase, going on from `kept`.
+  #[allow(
+    clippy::too_many_arguments,
+    reason = "each is a phase's own answer or a store the phases share"
+  )]
+  fn again(
+    kept: Kept,
+    declarations: &'s Declarations<'d, 'x>,
+    scopes: &'s Scopes<'x>,
+    sources: &'s SourceMap,
+    values: &'s RawValues<'p>,
+    types: &'s mut Types,
+    builder: &'s mut ModelBuilder,
+    reporter: &'s mut Reporter,
+    held_back: &'s mut HeldBack,
+  ) -> Self {
+    let Kept {
+      budget,
+      fields,
+      held,
+      fits,
+      objects,
+      ones,
+      called,
+      lacking,
+    } = kept;
+    // A bare name can make an object of the program, and coercion read those since.
+    let objects = if types.path_uses.is_empty() {
+      objects
+    } else {
+      Objects::default()
+    };
+    Self {
+      declarations,
+      scopes,
+      sources,
+      values,
+      keys: Keys {
+        map_key: binding(declarations, builder, CORE, TYPE, b"MapKey"),
+        non_zero: binding(declarations, builder, CORE, TYPE, b"NonZero"),
+        string: binding(declarations, builder, ALLOC, TYPE, b"string"),
+        id: binding(declarations, builder, ALLOC, TYPE, b"id"),
+      },
+      types,
+      builder,
+      reporter,
+      budget,
+      within: DefId::new(0),
+      fields,
+      held,
+      fits,
+      objects,
+      ones,
+      classes: Classes::default(),
+      called,
+      places: BTreeMap::new(),
+      lacking,
+      held_back,
+      generic_roots: BTreeSet::new(),
+      extends: None,
+    }
+  }
+}
+
 impl Select<'_, '_, '_, '_> {
   /// Holds the selections of `executable` against its type.
   fn definition(&mut self, executable: &Executable) -> Result<(), Stop> {
@@ -443,7 +589,7 @@ impl Select<'_, '_, '_, '_> {
       // One whose condition was not lowered: it has type parameters, or a limit was passed.
       (None, None) => {
         let at = self.builder.def_location(executable.def);
-        self.held_back.pass_over(at);
+        self.pass_over(at);
         None
       }
     };
@@ -493,9 +639,14 @@ impl Select<'_, '_, '_, '_> {
       _ => false,
     });
     if root.is_none() {
-      self.held_back.pass_over(self.builder.def_location(def));
+      self.pass_over(self.builder.def_location(def));
     }
     root
+  }
+
+  /// Passes over what is at `at`, in silence.
+  fn pass_over(&mut self, at: Location) {
+    self.held_back.pass_over(at);
   }
 
   /// The type of `def`, written nullable, when it has no type parameters: a type of one that has
@@ -536,7 +687,7 @@ impl Select<'_, '_, '_, '_> {
   ) -> Result<(), Stop> {
     let Some(fragment) = fragment else {
       // A name that names none is refused where it is resolved.
-      self.held_back.pass_over(selection.location);
+      self.pass_over(selection.location);
       return Ok(());
     };
     if let Some(ty) = self.fragment_on(fragment)? {
@@ -548,12 +699,20 @@ impl Select<'_, '_, '_, '_> {
   /// The type that the fragment `def` is on: `None` when nothing can be chosen from it, or it is
   /// somebody else's to refuse it, which comes out at the fragment.
   fn fragment_on(&mut self, def: DefId) -> Result<Option<TyId>, Stop> {
-    let condition = self.builder.def_condition(def);
-    let written = condition.and_then(|condition| self.builder.occurrence(condition)?.ty);
-    let Some(ty) = written else {
-      return Ok(None);
-    };
-    Ok((self.chosen(ty)? == Chosen::Something).then_some(ty))
+    match self.builder.def_condition(def) {
+      Some(condition) => self.named_by(condition),
+      None => Ok(None),
+    }
+  }
+
+  /// The type that `condition` names: `None` when nothing can be chosen from it, or it is somebody
+  /// else's to refuse it. [`condition`](Self::condition) says what there is to say of it.
+  fn named_by(&mut self, condition: TypeExprId) -> Result<Option<TyId>, Stop> {
+    let written = self.builder.occurrence(condition);
+    match written.and_then(|written| written.ty) {
+      Some(ty) if self.chosen(ty)? == Chosen::Something => Ok(Some(ty)),
+      _ => Ok(None),
+    }
   }
 
   /// Whether some value of `on`, which `selection` stands on, can be of `ty`, the type that it is
@@ -566,14 +725,15 @@ impl Select<'_, '_, '_, '_> {
     fragment: Option<DefId>,
   ) -> Result<bool, Stop> {
     let ty = self.nullable(ty)?;
-    let meeting = self.meet(on, ty)?;
+    let (here, there) = (self.one(on)?, self.one(ty)?);
+    let meeting = self.meet(here, there)?;
     match meeting {
       Meeting::Shared => {}
       Meeting::Never => {
-        let spelling = self.apart_by_spelling(on, ty)?;
+        let spelling = self.apart_by_spelling(here, there)?;
         self.never(selection, on, ty, fragment, spelling)?;
       }
-      Meeting::Refused => self.held_back.pass_over(selection.location),
+      Meeting::Refused => self.pass_over(selection.location),
     }
     Ok(meeting != Meeting::Never)
   }
@@ -700,11 +860,11 @@ impl Select<'_, '_, '_, '_> {
       }
       return Ok(None);
     };
-    let Some(ty) = self.member_type(member, braces, def, selection.location)? else {
+    let Some(ty) = self.member_type(member, on, def, selection.location)? else {
       return Ok(None);
     };
     self.builder.set_selected(id, Some(member), ty);
-    self.arguments(id, selection, member, braces, def)?;
+    self.arguments(id, selection, member, on, def)?;
     self.below(selection, field, ty)
   }
 
@@ -776,13 +936,13 @@ impl Select<'_, '_, '_, '_> {
     )
   }
 
-  /// The type of `member`, a field of `def` or an argument of one, under the type arguments of the
-  /// type that `braces` choose from, one of `def`. `None`, or the unresolved type, when nothing is
-  /// known of it: that is reported where it is written, and passed over at `at`.
+  /// The type of `member`, a field of `def` or an argument of one, under the type arguments of `on`,
+  /// a type of `def`. `None`, or the unresolved type, when nothing is known of it: that is reported
+  /// where it is written, and passed over at `at`.
   fn member_type(
     &mut self,
     member: MemberId,
-    braces: Braces,
+    on: TyId,
     def: DefId,
     at: Location,
   ) -> Result<Option<TyId>, Stop> {
@@ -791,12 +951,12 @@ impl Select<'_, '_, '_, '_> {
       .member_ty(member)
       .and_then(|ty: TypeExprId| self.builder.occurrence(ty)?.ty);
     let ty = match written {
-      Some(ty) => self.under(ty, braces.on, def)?,
+      Some(ty) => self.under(ty, on, def)?,
       None => None,
     };
     let shape = ty.and_then(|ty: TyId| self.builder.ty_shape(ty));
     if matches!(shape, None | Some(Shape::Unresolved)) {
-      self.held_back.pass_over(at);
+      self.pass_over(at);
     }
     Ok(ty)
   }
@@ -844,14 +1004,14 @@ impl Select<'_, '_, '_, '_> {
     Ok(taken)
   }
 
-  /// Holds the arguments that the selection `id`, one in `braces`, writes against those that
+  /// Holds the arguments that the selection `id`, one of a value of `on`, writes against those that
   /// `member`, the field of `def` that it chooses, takes.
   fn arguments(
     &mut self,
     id: SelectionId,
     selection: &Selected,
     member: MemberId,
-    braces: Braces,
+    on: TyId,
     def: DefId,
   ) -> Result<(), Stop> {
     let supplied = self.supplied(id)?;
@@ -860,7 +1020,7 @@ impl Select<'_, '_, '_, '_> {
     for one in &supplied {
       let argument = taken.get(&one.name).copied();
       if let Some(argument) = argument {
-        let ty = self.member_type(argument, braces, def, one.at)?;
+        let ty = self.member_type(argument, on, def, one.at)?;
         self
           .builder
           .set_selection_argument(id, one.index, argument, ty);
@@ -874,10 +1034,11 @@ impl Select<'_, '_, '_, '_> {
     for (name, argument) in taken {
       if !given.contains(&name)
         && !self.values.defaults.contains_key(&argument)
-        && let Some(ty) = self.member_type(argument, braces, def, selection.location)?
+        && let Some(ty) = self.member_type(argument, on, def, selection.location)?
         && self.builder.ty_non_null(ty)
       {
         self.missing(selection, member, def, argument, ty);
+        self.lacking.insert(id);
       }
     }
     Ok(())
@@ -905,7 +1066,7 @@ impl Select<'_, '_, '_, '_> {
       (Chosen::Something, None) => self.no_braces(selection, field, held)?,
       (Chosen::Nothing, Some(at)) => self.leaf_braces(field, ty, at),
       (Chosen::Nothing, None) => {}
-      (Chosen::Neither | Chosen::Refused, _) => self.held_back.pass_over(selection.location),
+      (Chosen::Neither | Chosen::Refused, _) => self.pass_over(selection.location),
     }
     Ok(None)
   }
@@ -980,6 +1141,7 @@ impl Select<'_, '_, '_, '_> {
   /// a field named `name`, at most `most` of them: only those that it can name, and that have no
   /// type parameters.
   fn having(&mut self, on: TyId, name: Sym, most: usize) -> Result<Vec<Named>, Stop> {
+    let on = self.one(on)?;
     self.learn(on)?;
     let mut objects: Vec<DefId> = Vec::new();
     for object in self.budget.each(self.objects.of(on)) {

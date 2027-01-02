@@ -63,10 +63,11 @@
 //! its value in its type, `-0.0` being `0.0`, so that an `f32` is told by its literal rounded once
 //! to `f32` and never by its `f64` rounded again; a string by its cooked text; an `id` by its
 //! identifier, an integer's being its decimal digits, so that `"4"` and `4` are one; a byte string
-//! by its bytes; an enum value by its member. What has no value of its own, a custom scalar's
-//! literal, a list, a set, a map, an input object, and what did not fit, is compared with nothing,
-//! and so are a map's values. Each identity is rendered once, and the duplicates are found by the
-//! shared kernel. A copy compares nothing: its default was judged where it is written.
+//! by its bytes; an enum value by its member. A variable is one with itself, whatever it holds, and
+//! with nothing else, since nobody knows what another holds. What has no value of its own, a custom
+//! scalar's literal, a list, a set, a map, an input object, and what did not fit, is compared with
+//! nothing, and so are a map's values. Each identity is rendered once, and the duplicates are found
+//! by the shared kernel. A copy compares nothing: its default was judged where it is written.
 //!
 //! An enum value's name is looked up among the values of the enum expected, every enum's values
 //! being kept by the enum and the name, the first of each name. A bare name is looked up there
@@ -583,6 +584,8 @@ use reading::{Reading, TreeEnv, TreeRead};
 use selected::{GivenTo, Misfit};
 use spelling::Growth;
 
+pub(crate) use selected::{Allowed, Words, allowed};
+
 /// The width an integer is read in where a float is expected: an integer longer than one of this
 /// many bits is no finite float.
 const FLOAT_BITS: u32 = 1024;
@@ -605,9 +608,9 @@ const INTERFACE_HELP: &str = "a value of an interface is an object type that imp
 /// are `declarations`, whose scopes are `scopes` and whose sources `sources` numbers, with the type
 /// services and limits of `types`, reporting into `reporter`: each member's default, each
 /// application's arguments and what each selection gives, in the model's walk; then the checks at
-/// each instantiation; then `between`, once; and last whether each type has a default. `between` is
-/// what makes the last of the model's types: each is asked, whoever made it. What a selection gives
-/// and nothing is made of is noted in `held_back`.
+/// each instantiation; then `between`, once, with the values as they were read; and last whether
+/// each type has a default. `between` is what makes the last of the model's types: each is asked,
+/// whoever made it. What a selection gives and nothing is made of is noted in `held_back`.
 #[allow(
   clippy::too_many_arguments,
   reason = "each is a phase's own answer or a store the phases share"
@@ -621,7 +624,7 @@ pub(crate) fn coerce(
   builder: &mut ModelBuilder,
   reporter: &mut Reporter,
   held_back: &mut HeldBack,
-  between: impl FnOnce(&mut Types, &mut ModelBuilder, &mut Reporter),
+  between: impl FnOnce(&mut Types, &mut ModelBuilder, &mut Reporter, &mut HeldBack, &RawValues<'_>),
 ) {
   let builtins = Builtins {
     non_zero: binding(declarations, builder, CORE, TYPE, b"NonZero"),
@@ -857,6 +860,8 @@ pub(crate) fn coerce(
     &mut *coercion.types,
     &mut *coercion.builder,
     &mut *coercion.reporter,
+    &mut *coercion.held_back,
+    &coercion.raw,
   );
   coercion.mark_defaults();
   #[cfg(feature = "test-support")]
@@ -1831,6 +1836,8 @@ enum Ident {
   ScratchBytes(ByteSpan),
   /// An enum value.
   Member(MemberId),
+  /// A variable, by its name: one with itself, and with nothing that is known.
+  Variable(Sym),
 }
 
 /// What tells an element of a set, or a key of a map, from another: what the value holds, and the
@@ -1899,6 +1906,8 @@ enum KeyRef {
   Int(Digits),
   /// Borrowed signed magnitude stored in `ModelBuilder::int_row`.
   IntRow(u32),
+  /// A variable's name, which has no bytes: none of a value's are like it.
+  Variable(Sym),
 }
 
 /// Borrowed canonical byte representation of a key, compared without copying large payloads.
@@ -1906,6 +1915,7 @@ enum KeyRef {
 enum KeySlice<'a> {
   Bytes(&'a [u8]),
   Signed(u8, &'a [u8]),
+  Variable(Sym),
 }
 
 impl KeySlice<'_> {
@@ -1950,6 +1960,9 @@ impl Ord for KeySlice<'_> {
       }
       (Self::Bytes(a), Self::Signed(sb, b)) => Self::cmp_bytes_vs_signed(a, sb, b),
       (Self::Signed(sa, a), Self::Bytes(b)) => Self::cmp_bytes_vs_signed(b, sa, a).reverse(),
+      (Self::Variable(a), Self::Variable(b)) => a.cmp(&b),
+      (Self::Variable(_), _) => core::cmp::Ordering::Greater,
+      (_, Self::Variable(_)) => core::cmp::Ordering::Less,
     }
   }
 }
@@ -5177,7 +5190,7 @@ impl<'p> Coercion<'_, 'p, '_> {
       Ident::Text(text) => self.builder.kept_text(text).len() as u64,
       Ident::Bytes(bytes) => self.builder.kept_bytes(bytes).len() as u64,
       Ident::ScratchBytes(ByteSpan { len, .. }) => u64::from(len),
-      Ident::Member(_) => 4,
+      Ident::Member(_) | Ident::Variable(_) => 4,
     }
   }
 
@@ -6101,6 +6114,7 @@ impl<'p> Coercion<'_, 'p, '_> {
       );
       return;
     }
+    let asked = at;
     // One kept as it is written keeps the type written before it with it. A list that stands around a
     // lone value is none of that type: the row inside takes it.
     let at = self.form_at(making, tree);
@@ -6128,8 +6142,13 @@ impl<'p> Coercion<'_, 'p, '_> {
         self.path(id, raw.kind);
       }
       Class::Variable(row) => {
+        self.note_wanted(asked, row);
         if let Some(variable) = self.variable_ref(row) {
           self.builder.set_variable(id, variable);
+        }
+        let ident = self.variable_ident(row);
+        if let Some(last) = self.idents.last_mut() {
+          last.ident = ident;
         }
       }
       Class::Null => self.builder.set_null(id),
@@ -6637,6 +6656,7 @@ impl<'p> Coercion<'_, 'p, '_> {
       Ident::ScratchBytes(span) => KeyRef::ScratchBytes(span),
       Ident::Int(digits) => KeyRef::Int(digits),
       Ident::IntRow(row) => KeyRef::IntRow(row),
+      Ident::Variable(name) => KeyRef::Variable(name),
       Ident::Bool(flag) => {
         let start = dense(self.key_bytes.len());
         self.key_bytes.push(u8::from(flag));
@@ -9220,6 +9240,7 @@ fn key_slice_at<'k>(
       }
       None => KeySlice::Bytes(&[]),
     },
+    KeyRef::Variable(name) => KeySlice::Variable(name),
   }
 }
 

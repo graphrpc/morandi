@@ -13,7 +13,7 @@ use std::{
 use tokora::diagnostic::{Code, Diagnose, Label, Location, PathSegment, Severity};
 
 use super::{
-  code::validation,
+  code::{schema, validation},
   id::DefId,
   model::{DefKind, ModelBuilder},
 };
@@ -525,12 +525,15 @@ impl Collector {
 ///
 /// It knows where the operations and the fragments stand, [`document`](Self::document) having told
 /// it, and gives what is reported in one the code that the validator of documents has for the rule.
-/// So no check asks whether what it holds stands in a document or in a schema.
+/// So no check asks whether what it holds stands in a document or in a schema. An error that stands
+/// in none of them [refuses the schema](Self::is_schema_refused).
 pub(crate) struct Reporter {
   collector: Collector,
   /// Where each operation and each fragment stands: its end, by its source and its start. No two
   /// overlap.
   documents: BTreeMap<(u32, usize), usize>,
+  /// Whether an error refuses the schema.
+  schema_refused: bool,
   /// Whether it notes where each error points.
   marking: bool,
   /// The primary location of every error reported since the marks were last taken; always empty
@@ -548,6 +551,7 @@ impl Reporter {
     Self {
       collector: Collector::new(ceiling),
       documents: BTreeMap::new(),
+      schema_refused: false,
       marking: true,
       marks: Vec::new(),
       marked: BTreeSet::new(),
@@ -560,6 +564,7 @@ impl Reporter {
     Self {
       collector: Collector::new(ceiling),
       documents: BTreeMap::new(),
+      schema_refused: false,
       marking: false,
       marks: Vec::new(),
       marked: BTreeSet::new(),
@@ -591,12 +596,13 @@ impl Reporter {
   /// Reports `diagnostic`: notes where it points if it is an error and the reporter is marking,
   /// then hands it to the list.
   pub(crate) fn report(&mut self, mut diagnostic: Diagnostic) {
-    if let Some(code) = validation::in_document(diagnostic.code)
-      && self.in_document(diagnostic.primary)
-    {
-      diagnostic.code = code;
+    let is_error = diagnostic.severity == Severity::Error;
+    if self.in_document(diagnostic.primary) {
+      diagnostic.code = validation::in_document(diagnostic.code).unwrap_or(diagnostic.code);
+    } else {
+      self.schema_refused |= is_error && !schema::OF_A_LIBRARY.contains(&diagnostic.code);
     }
-    if self.marking && diagnostic.severity == Severity::Error {
+    if self.marking && is_error {
       let key = (
         diagnostic.primary.source(),
         diagnostic
@@ -620,6 +626,7 @@ impl Reporter {
   /// diagnostic ceiling does not bound, while a parser that recovers lends an error for every
   /// mistake of a file: noted, a file's syntax errors would grow it with the file.
   pub(crate) fn report_syntax(&mut self, diagnostic: Diagnostic) {
+    self.schema_refused |= diagnostic.severity == Severity::Error;
     self.collector.report(diagnostic);
   }
 
@@ -627,12 +634,26 @@ impl Reporter {
   /// bounded number of records does past its ceiling: each is an error of the analysis with no
   /// diagnostic, so the list is truncated by them. Like every syntax error, they note no mark.
   pub(crate) fn count_unlent(&mut self, errors: usize) {
+    self.schema_refused |= errors > 0;
     self.collector.count_unlisted(errors);
+  }
+
+  /// Whether the schema is refused: whether an error stands outside of the operations and the
+  /// fragments, a syntax error wherever it stands, but for one that only says that a library has no
+  /// schema of its own. Nobody goes on from a schema that is refused, so no document is planned.
+  pub(crate) const fn is_schema_refused(&self) -> bool {
+    self.schema_refused
   }
 
   /// How many errors were reported: what tells whether a phase said anything since it last asked.
   pub(crate) const fn errors(&self) -> usize {
     self.collector.errors
+  }
+
+  /// Where the errors reported since the marks were last taken point, which stay with the reporter:
+  /// none, when it is not marking.
+  pub(crate) fn marks(&self) -> &[Location] {
+    &self.marks
   }
 
   /// Where the errors reported since the marks were last taken point, in the order they were

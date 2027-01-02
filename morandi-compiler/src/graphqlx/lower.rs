@@ -962,9 +962,6 @@ impl Lowering<'_, '_, '_> {
     let own = self
       .builder
       .push_contribution(def, declaration.location, declaration.extent);
-    if matches!(declaration.kind, DefKind::Operation | DefKind::Fragment) {
-      self.reporter.document(declaration.extent);
-    }
     self.field_ids.clear();
     self.next_field = 0;
     let direct = self.next_member;

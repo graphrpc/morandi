@@ -132,17 +132,6 @@ pub(crate) struct Selected {
 }
 
 impl ModelBuilder {
-  /// How many closed instantiations are recorded: one can be more than once.
-  pub(crate) fn instantiation_count(&self) -> usize {
-    self.instantiations.len()
-  }
-
-  /// The closed instantiation recorded at `index`: its definition, and its type, with its `!` where
-  /// it was written with one.
-  pub(crate) fn instantiation(&self, index: usize) -> Option<(DefId, TyId)> {
-    self.instantiations.get(index).copied()
-  }
-
   /// How many operations and fragments the model holds.
   pub(crate) fn executable_count(&self) -> usize {
     self.model.executables.len()

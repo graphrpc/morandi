@@ -56,6 +56,7 @@ use crate::graphqlx::{
   positions::{Expansions, PathType, PathUse},
   raw::RawValues,
   rules::Meanings,
+  shows::Shows,
   source::SourceMap,
 };
 
@@ -240,13 +241,15 @@ pub(crate) struct Types {
   pub(crate) closure: closure::Closure,
   /// The unions flattened, each once, whichever phase asked first.
   flats: Flats,
+  /// Which type arguments' `!` tells two types apart, once a phase has asked.
+  shows: Option<Shows>,
   /// What the occurrences of type aliases make: listed by coercion, taken by the implementation
   /// check.
   pub(crate) expansions: Expansions,
   /// The instantiations that bare paths make where they stand for an interface's value or a union's:
   /// written there, though no occurrence of the table is.
   pub(crate) path_types: Vec<PathType>,
-  /// Those paths.
+  /// Those paths, for the implementation check and for the plan: none before coercion lists them.
   pub(crate) path_uses: Vec<PathUse>,
   /// What instantiation built types with, for coercion to go on with: left by the one, and taken by
   /// the other.
@@ -392,6 +395,7 @@ impl Types {
       bound_steps: Counter::new(limits.max_bound_steps()),
       closure: closure::Closure::default(),
       flats: Flats::default(),
+      shows: None,
       expansions: Expansions::default(),
       path_types: Vec::new(),
       path_uses: Vec::new(),
@@ -414,15 +418,24 @@ impl Types {
     }
   }
 
-  /// Counts one turn of a loop that reads values under a type: what a test holds to a multiple of
-  /// what a program writes, since a budget says what was paid for and not what was done. Nothing in
-  /// a build that ships.
+  /// Counts one turn of a loop that no budget pays for, or that reads values under a type: what a
+  /// test holds to a multiple of what a program writes, since a budget says what was paid for and not
+  /// what was done. Nothing in a build that ships.
   #[inline]
   pub(crate) fn tick(&mut self) {
     #[cfg(feature = "test-support")]
     {
       self.work = self.work.saturating_add(1);
     }
+  }
+
+  /// Which type arguments' `!` tells two types apart in GraphQL, in a program in which `core`'s
+  /// `NonZero` is `non_zero`. It is worked out once, when it is asked for, and that is not to be
+  /// before every type that a definition writes is known.
+  pub(crate) fn shows(&mut self, builder: &ModelBuilder, non_zero: Option<DefId>) -> &Shows {
+    self
+      .shows
+      .get_or_insert_with(|| Shows::of(builder.so_far(), non_zero))
   }
 
   /// The analysis's limits.

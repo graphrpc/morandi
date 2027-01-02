@@ -178,6 +178,26 @@ pub enum ValueKind<'a> {
   Unresolved,
 }
 
+impl<'a> ValueKind<'a> {
+  /// The values that one of this kind holds: of a map each key and its value, and of a literal that
+  /// is kept each variable in it.
+  pub(crate) fn held(self) -> impl Iterator<Item = ValueId> + use<'a> {
+    let (mut items, mut entries, mut fields, mut of): (&[ValueId], &[_], &[ObjectEntry], _) =
+      (&[], &[], &[], None);
+    match self {
+      Self::List(all) | Self::Set(all) => items = all,
+      Self::Literal(literal) => items = literal.variables(),
+      Self::Map(all) => entries = all,
+      Self::Object(all) => fields = all,
+      Self::Variant(variant) => of = variant.value(),
+      _ => {}
+    }
+    let entries = entries.iter().flat_map(|&(key, value)| [key, value]);
+    let fields = fields.iter().map(ObjectEntry::value);
+    items.iter().copied().chain(entries).chain(fields).chain(of)
+  }
+}
+
 /// A value of an enum: [`ValueKind::Enum`]'s payload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct EnumValueRef {

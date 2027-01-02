@@ -306,6 +306,99 @@ fn what_does_not_fit_is_refused() {
   }
 }
 
+/// A variable is one value, whatever that is: a set that has it twice holds an element twice, and a
+/// map that has it as two keys a key. Of two variables, and of one beside what is written, nobody
+/// knows it. It is said as it is of a value that is written twice, at the later.
+#[test]
+fn a_collection_holds_a_variable_once() {
+  let many: Vec<String> = (0..70).map(|at| format!("$v{at}")).collect();
+  let declared: Vec<String> = many.iter().map(|one| format!("{one}: string!")).collect();
+  let (many, declared) = (many.join(", "), declared.join(", "));
+  for (document, twice) in [
+    (
+      String::from("query Q($a: string!) { mark(stars: 1, tags: set!{ $a, $a }) }"),
+      Some("$a"),
+    ),
+    (
+      String::from(
+        "query Q($a: string!, $b: string!) { \
+         mark(stars: 1, prices: map!{ $a => 1, $b => 1, $a => 2 }) }",
+      ),
+      Some("$a"),
+    ),
+    // One of a fragment, which the operation declares.
+    (
+      String::from("fragment F on Query { mark(stars: 1, tags: set!{ \"a\", $a, $a }) }"),
+      Some("$a"),
+    ),
+    (
+      format!("query Q({declared}) {{ mark(stars: 1, tags: set!{{ {many}, $v7 }}) }}"),
+      Some("$v7"),
+    ),
+    (
+      format!("query Q({declared}) {{ mark(stars: 1, tags: set!{{ {many} }}) }}"),
+      None,
+    ),
+    (
+      String::from(
+        "query Q($a: string!, $b: string!, $n: i32!) { mark(stars: 1, \
+         tags: set!{ $a, $b, \"$a\", \"a\" }, prices: map!{ $a => $n, $b => $n, \"a\" => $n }) }",
+      ),
+      None,
+    ),
+  ] {
+    let analysis = shop(&document);
+    let found: Vec<(&str, usize, usize)> = analysis
+      .diagnostics()
+      .iter()
+      .map(|report: &Diagnostic| {
+        let start = |at: Location| at.span().expect("a place in the file").start();
+        let first = report.labels_iter().next().expect("a label at the first");
+        (
+          report.code().as_str(),
+          start(report.primary()),
+          start(first.location()),
+        )
+      })
+      .collect();
+    let expected: Vec<(&str, usize, usize)> = twice
+      .into_iter()
+      .map(|name: &str| {
+        // Behind the variables that the operation declares.
+        let body = document.find("mark").expect("the field");
+        let places = document[body..].match_indices(name);
+        let places: Vec<usize> = places
+          .map(|(at, _)| body + at)
+          .filter(|&at| !document[at + name.len()..].starts_with(|c: char| c.is_ascii_digit()))
+          .collect();
+        (
+          COLLECTION,
+          *places.last().expect("the later"),
+          *places.first().expect("the first"),
+        )
+      })
+      .collect();
+    assert_eq!(found, expected, "{document}");
+  }
+  // In a union it says as little of the member as what is written, and is as little of one.
+  for members in ["HashSet<string> | i32", "HashSet<string> | HashSet<i32>"] {
+    let said = |twice: &str| {
+      let document = format!(
+        "union Tags = {members} extend type Query {{ tagged(by: Tags): i32 }} \
+         query Q($a: string!) {{ mark(stars: 1, tags: set!{{ $a }}) tagged(by: set!{{ {twice} }}) }}"
+      );
+      let analysis = shop(&document);
+      reported(&analysis, &document)
+        .into_iter()
+        .map(|(code, _)| code)
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(said("$a, \"b\""), [""; 0], "{members}");
+    assert_eq!(said("$a, $a"), said("\"a\", \"a\""), "{members}");
+    assert_eq!(said("$a, $a").len(), 1, "{members}");
+  }
+}
+
 /// A union takes a variable of its own type; what an object holds says its member, a variable in it
 /// among the rest; and one of a member's type is of that type alone.
 #[test]
@@ -377,6 +470,59 @@ fn where_a_variable_fits_over_graphqlx_types() {
     let analysis = shop(&document);
     let expected: &[(&str, &str)] = if fits { &[] } else { &[(ALLOWED, "$v")] };
     assert_eq!(reported(&analysis, &document), expected, "{document}");
+  }
+}
+
+/// Two spellings of a type that GraphQL has once are one type, where an operation uses a variable and
+/// where a fragment does: a `!` of a type argument that says nothing keeps no variable out, and one
+/// that says something does.
+#[test]
+fn a_variable_fits_in_either_spelling_of_its_type() {
+  let inputs = "input Must<T> { value: T! } input May<T> { value: T } \
+                input Both<A, B> { a: A! b: B } input Many<T> { all: [Must<T>] }";
+  for (declared, wanted, fits) in [
+    ("Must<i32!>", "Must<i32>", true),
+    ("Must<i32>", "Must<i32!>", true),
+    ("Must<i32!>!", "Must<i32>", true),
+    ("Must<i32!>", "Must<i32>!", false),
+    ("[Must<i32!>!]", "[Must<i32>]", true),
+    ("[Must<i32!>]", "[Must<i32>!]", false),
+    ("May<i32!>", "May<i32>", false),
+    ("May<i32>", "May<i32!>", false),
+    ("Both<i32!, i32>", "Both<i32, i32>", true),
+    ("Both<i32, i32!>", "Both<i32, i32>", false),
+    ("Many<i32!>", "Many<i32>", true),
+    // At any depth, by what each type on the way says.
+    ("May<Must<i32!>>", "May<Must<i32>>", true),
+    ("May<Must<i32>!>", "May<Must<i32>>", false),
+    ("Must<May<i32!>>", "Must<May<i32>>", false),
+    ("Must<[i32]!>", "Must<[i32]>", true),
+    ("Must<[i32!]>", "Must<[i32]>", false),
+    ("Must<[Must<i32!>]!>", "Must<[Must<i32>]>", true),
+    ("Must<[May<i32!>]!>", "Must<[May<i32>]>", false),
+    (
+      "HashMap<string, Must<i32!>>",
+      "HashMap<string, Must<i32>>",
+      true,
+    ),
+    (
+      "HashMap<string, Must<i32>!>",
+      "HashMap<string, Must<i32>>",
+      false,
+    ),
+    ("Must<i64>", "Must<i32>", false),
+    ("May<Must<i64!>>", "May<Must<i32>>", false),
+    ("Must<May<i32>>", "Must<Must<i32>>", false),
+  ] {
+    for document in [
+      format!("query Q($v: {declared}) {{ use(a: $v) }}"),
+      format!("fragment F on Query {{ use(a: $v) }} query Q($v: {declared}) {{ ...F }}"),
+    ] {
+      let document = format!("{inputs} extend type Query {{ use(a: {wanted}): i32 }} {document}");
+      let analysis = shop(&document);
+      let expected: &[(&str, &str)] = if fits { &[] } else { &[(ALLOWED, "$v")] };
+      assert_eq!(reported(&analysis, &document), expected, "{document}");
+    }
   }
 }
 
@@ -855,7 +1001,8 @@ fn a_directives_name_makes_no_type() {
   }
 }
 
-/// What was found of an operation is said, also where the steps run out in a later one.
+/// What was found of an operation is said, also where the steps run out in a later one, or when a
+/// plan is made behind them all.
 #[test]
 fn an_unused_variable_is_told_where_a_later_operation_runs_out() {
   let text = "type Query { f: bool } query A($x: bool) { __typename } \
@@ -867,7 +1014,8 @@ fn an_unused_variable_is_told_where_a_later_operation_runs_out() {
     reported(&analyze(&root, &[], &limits, &Options::new()), text)
   };
   assert_eq!(found(2), [(UNUSED, "$x"), (LIMIT, "B")]);
-  assert_eq!(found(3), [(UNUSED, "$x")]);
+  assert_eq!(found(5), [(LIMIT, "A"), (UNUSED, "$x")]);
+  assert_eq!(found(64), [(UNUSED, "$x")]);
 }
 
 /// A mistake in an operation keeps nobody from being told another: what a rule says of a variable
@@ -1146,22 +1294,33 @@ fn a_documents_values_count_against_the_limit() {
 }
 
 /// A variable of the very type that is expected takes no step; of any other each list and each type
-/// argument that is looked at takes one, however often the variable is given.
+/// argument that is looked at takes one, however often the variable is given. Two types are looked
+/// at once, however often they stand in a type: one that doubles at each level has no more than two
+/// for each.
 #[test]
 fn a_variables_type_is_looked_at_for_steps() {
+  let doubled = |of: &str| format!("{}{of}{}", "Twice<".repeat(20), ">".repeat(20));
+  let (one, other) = (doubled("Must<i32!>"), doubled("Must<i32>"));
   for (own, wanted, each) in [
     ("i32!", "i32!", 0),
     ("i32!", "i32", 0),
     ("[[i32!]!]!", "[[i32!]!]!", 0),
     ("[[i32!]!]!", "[[i32]]", 2),
     ("HashMap<string, [i32]>!", "HashMap<string, [i32]>", 2),
+    ("Must<i32!>", "Must<i32>", 1),
+    ("[Must<[i32]!>!]", "[Must<[i32]>]", 3),
+    ("Two<Must<i32!>, i32>", "Two<Must<i32>, i32>", 3),
+    ("Two<[Must<i32!>], i32>", "Two<[Must<i32>], i32>", 4),
+    (one.as_str(), other.as_str(), 41),
   ] {
-    let document = |uses: usize| {
+    // The fewest steps for a document that gives the variable so often.
+    let needed = |uses: usize| -> u32 {
       let fields: String = (0..uses).map(|at| format!("f{at}: f(a: $n) ")).collect();
-      format!("type Query {{ f(a: {wanted}): i32 }} query Q($n: {own}) {{ {fields} }}")
-    };
-    for uses in [1, 3] {
-      let text = document(uses);
+      let text = format!(
+        "input Must<T> {{ value: T! }} input Two<A, B> {{ a: A b: B }} \
+         type Twice<T> = Two<T, T> \
+         type Query {{ f(a: {wanted}): i32 }} query Q($n: {own}) {{ {fields} }}"
+      );
       let runs_out = |max: u32| {
         let root: Package<&str> = Package::new("app", Layout::Flat, Tier::Std)
           .with_files([SourceFile::new("a.graphqlx", text.as_str())]);
@@ -1172,13 +1331,11 @@ fn a_variables_type_is_looked_at_for_steps() {
           .iter()
           .any(|report: &Diagnostic| report.code().as_str() == LIMIT)
       };
-      let steps = each * u32::try_from(uses).expect("they are few");
-      assert!(!runs_out(steps), "{own} for {wanted}, {uses} times");
-      assert!(
-        steps == 0 || runs_out(steps - 1),
-        "{own} for {wanted}, {uses} times"
-      );
-    }
+      (0..2_000)
+        .find(|&max| !runs_out(max))
+        .expect("they are few")
+    };
+    assert_eq!(needed(3), needed(1) + 2 * each, "{own} for {wanted}");
   }
 }
 
