@@ -101,6 +101,7 @@ const DEFAULT_ROOTS: &[(&str, &str)] = &[
   ("morandi-codegen/src/lib.rs", "morandi_codegen"),
   ("morandi-reactor/src/lib.rs", "morandi_reactor"),
   ("morandi-resolver/src/lib.rs", "morandi_resolver"),
+  ("morandi-wasm/src/lib.rs", "morandi_wasm"),
 ];
 
 fn main() -> ExitCode {

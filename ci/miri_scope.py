@@ -371,6 +371,11 @@ MIRI_NOT_SELECTED = {
                "Borrows and Tree Borrows, plus all seven defect plants) by its dedicated "
                "`.github/workflows/resolver.yml` workflow",
     },
+    "morandi-wasm": {
+        "outcome": "no-unsafe",
+        "why": "forbids `unsafe_code` on non-wasm32 hosts and carries no `unsafe` of its own; "
+               "`morandi-lexer` and `morandi-parser` are already interpreted by their own cells",
+    },
 }
 
 

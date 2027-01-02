@@ -367,11 +367,13 @@ mod tests;
 // `Result<Parse, Refused>`, because a source that is not `&str` can fail the two requirements a
 // green tree has of one — valid UTF-8, and a length it can address.
 pub use runner::{
-  Parse, parse_document, parse_document_from, parse_document_from_with_limits,
-  parse_document_with_limits, parse_executable_document, parse_executable_document_from,
+  Parse, parse_document, parse_document_from, parse_document_from_reporting,
+  parse_document_from_with_limits, parse_document_with_limits, parse_executable_document,
+  parse_executable_document_from, parse_executable_document_from_reporting,
   parse_executable_document_from_with_limits, parse_executable_document_with_limits,
   parse_type_system_document, parse_type_system_document_from,
-  parse_type_system_document_from_with_limits, parse_type_system_document_with_limits, profile,
+  parse_type_system_document_from_reporting, parse_type_system_document_from_with_limits,
+  parse_type_system_document_with_limits, profile,
 };
 
 // Beside the roots, and named for the symmetry the substrate's header states:

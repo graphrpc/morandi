@@ -15,6 +15,7 @@ members = [
   "tests/morandi-codegen-ops",
   "morandi-reactor",
   "morandi-resolver",
+  "morandi-wasm",
   "tests/morandi-resolver-shop",
   "tests/morandi-site-shop",
   "tests/morandi-smoke",

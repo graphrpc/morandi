@@ -492,7 +492,7 @@ jobs:
           PUBLISHABLE="$(cargo metadata --no-deps --format-version 1 \
             | python3 -c 'import json,sys; print(",".join(sorted(p["name"] for p in json.load(sys.stdin)["packages"] if p.get("publish") != [])))')"
           echo "publishable members: $PUBLISHABLE"
-          if [ "$PUBLISHABLE" != "graphql-http-proto,morandi,morandi-cli,morandi-client,morandi-codegen,morandi-compiler,morandi-lexer,morandi-parser,morandi-proto,morandi-reactor,morandi-resolver" ]; then
+          if [ "$PUBLISHABLE" != "graphql-http-proto,morandi,morandi-cli,morandi-client,morandi-codegen,morandi-compiler,morandi-lexer,morandi-parser,morandi-proto,morandi-reactor,morandi-resolver,morandi-wasm" ]; then
             echo "::error::this matrix cross-compiles '-p morandi -p morandi-lexer -p morandi-parser -p morandi-compiler -p morandi-proto', but the publishable members are now: $PUBLISHABLE"
             echo "::error::add the new one to the build below, or mark it publish = false if it does not ship"
             exit 1
@@ -1842,3 +1842,22 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           slug: ${{ github.repository }}
           fail_ci_if_error: true
+
+  wasm:
+    name: morandi-wasm
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: -Dwarnings
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust and wasm32 target
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add wasm32-unknown-unknown
+      - name: Test morandi-wasm (unit + corpus differential)
+        run: cargo test -p morandi-wasm
+      - name: Build morandi-wasm for wasm32-unknown-unknown
+        run: cargo build -p morandi-wasm --target wasm32-unknown-unknown --release
+      - name: Clippy morandi-wasm for wasm32-unknown-unknown
+        run: cargo clippy -p morandi-wasm --target wasm32-unknown-unknown -- -D warnings

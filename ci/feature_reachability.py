@@ -223,6 +223,8 @@ EXEMPT_MEMBERS = {
   "declares no Cargo feature",
   "morandi-smoke": "consumes `morandi` the way a dependent does and is `publish = false`; it is the "
   "far side of this gate, not a member with a surface to forward",
+  "morandi-wasm": "WebAssembly bindings for GraphQLx syntax highlighting and diagnostics; declares "
+  "no Cargo feature, and `morandi` does not depend on it",
   "source-census": "reads `morandi`'s source as text and links nothing in this workspace",
 }
 
