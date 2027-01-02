@@ -125,7 +125,9 @@ pub use executable::{Invalid, Refusal, validate_executable, validate_executable_
 pub use rule::{Rule, RuleSet};
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
-pub use schema::{Schema, SchemaBuilder, SchemaError, SchemaErrorKind, SchemaErrors};
+pub use schema::{
+  CoordinateError, Schema, SchemaBuilder, SchemaElement, SchemaError, SchemaErrorKind, SchemaErrors,
+};
 
 #[cfg(all(any(feature = "std", feature = "alloc"), feature = "introspection"))]
 #[cfg_attr(

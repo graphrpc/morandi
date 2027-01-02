@@ -268,6 +268,18 @@ pub const EXEMPTIONS: &[Exemption] = &[
              on the sum would have to invent a primary location for a variant holding a hundred of \
              them.",
   },
+  Exemption {
+    path: "morandi::validator::schema::CoordinateError",
+    kind: Kind::Verdict,
+    element: None,
+    issue: None,
+    reason: "Why `Schema::resolve_coordinate` did not find a schema element for a parsed §2.14 \
+             schema coordinate: either the leaf element is absent from the schema (which §2.14 \
+             defines as yielding no value rather than an error) or a non-leaf containing element \
+             is absent or of an incompatible type kind. It is a table-lookup outcome over a valid \
+             compiled schema rather than a document diagnostic, so assigning it a `morandi::schema` \
+             build-refusal code would misclassify a lookup miss as an invalid SDL.",
+  },
   // ── §7.1.3's driver-supplied entry: what a diagnostic becomes, not a diagnostic ──────────────
   Exemption {
     path: "morandi::proto::RequestError",

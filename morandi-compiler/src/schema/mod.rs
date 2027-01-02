@@ -71,6 +71,8 @@ pub mod introspection;
 #[cfg(all(any(feature = "std", feature = "alloc"), feature = "graphql"))]
 mod builder;
 #[cfg(all(any(feature = "std", feature = "alloc"), feature = "graphql"))]
+mod coordinate;
+#[cfg(all(any(feature = "std", feature = "alloc"), feature = "graphql"))]
 mod error;
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod repr;
@@ -123,6 +125,12 @@ pub use builder::{
   MAX_CONST_VALUE_DEPTH, MAX_INTERFACE_IMPLEMENTATION_MISMATCHES,
   MAX_MISSING_REQUIRED_INPUT_OBJECT_FIELDS, MAX_MISSING_TRANSITIVE_INTERFACES, SchemaBuilder,
 };
+#[cfg(all(any(feature = "std", feature = "alloc"), feature = "graphql"))]
+#[cfg_attr(
+  docsrs,
+  doc(cfg(all(any(feature = "std", feature = "alloc"), feature = "graphql")))
+)]
+pub use coordinate::{CoordinateError, SchemaElement};
 #[cfg(all(any(feature = "std", feature = "alloc"), feature = "graphql"))]
 #[cfg_attr(
   docsrs,
