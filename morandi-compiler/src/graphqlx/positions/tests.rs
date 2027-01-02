@@ -8,7 +8,7 @@ use crate::graphqlx::{
 };
 
 /// How many types the wide aliased type of each program holds, and how many uses are added to it.
-const WIDTH: usize = 40;
+const WIDTH: usize = if cfg!(miri) { 8 } else { 40 };
 
 /// `count` items, separated by commas.
 fn listed(count: usize, item: impl Fn(usize) -> String) -> String {
