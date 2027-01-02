@@ -151,7 +151,8 @@ impl Values for World {
     if self.failing && value.0.is_multiple_of(23) {
       return None;
     }
-    Some(1 + (value.0 % 4) as usize)
+    const MAX_LIST: u64 = if cfg!(miri) { 2 } else { 4 };
+    Some(1 + (value.0 % MAX_LIST) as usize)
   }
 
   fn list_item(&mut self, value: &Seed, index: usize) -> Seed {
@@ -364,15 +365,21 @@ fn both(
 }
 
 /// Every order of answers, and values that fail and that do not.
-const WAYS: [(bool, bool); 4] = [(false, false), (false, true), (true, false), (true, true)];
+const WAYS: &[(bool, bool)] = if cfg!(miri) {
+  &[(false, false), (true, true)]
+} else {
+  &[(false, false), (false, true), (true, false), (true, true)]
+};
 
 #[test]
 fn an_object_is_made_of_what_it_would_have_had_collected() {
+  const MIN_SAVED: usize = if cfg!(miri) { 40 } else { 200 };
+
   let schema = schema(SDL);
   let open = Limits::default();
   let mut saved = 0;
   for (at, text) in DOCUMENTS.into_iter().enumerate() {
-    for way in WAYS {
+    for &way in WAYS {
       let [shared, alone] = both(&schema, text, open, way);
       let label = format!("document {at}, {way:?}");
       assert_eq!(shared.response, alone.response, "{label}");
@@ -388,7 +395,7 @@ fn an_object_is_made_of_what_it_would_have_had_collected() {
   }
   // Else the two would be one way, and the comparison empty.
   assert!(
-    saved > 200,
+    saved > MIN_SAVED,
     "only {saved} selections were not collected again"
   );
 }
@@ -443,10 +450,10 @@ fn a_ceiling_refuses_the_same_field() {
   const TRIED: u64 = if cfg!(miri) { 0 } else { 12 };
 
   let schema = schema(SDL);
-  let documents = if cfg!(miri) { 2 } else { DOCUMENTS.len() };
+  let documents = if cfg!(miri) { 1 } else { DOCUMENTS.len() };
   let mut elsewhere = 0;
   for (at, text) in DOCUMENTS.into_iter().enumerate().take(documents) {
-    for way in WAYS {
+    for &way in WAYS {
       let [_, open] = both(&schema, text, Limits::default(), way);
       for (resource, peak, set) in resources(&open.charges) {
         for ceiling in ceilings(at, peak, TRIED) {
@@ -486,12 +493,16 @@ fn a_ceiling_refuses_the_same_field() {
 // ---- the same request, with fields that are read off their parents
 
 /// Which fields can be read, by the bits of their rows: all of them, and some.
-const READABLE: [u64; 4] = [
-  u64::MAX,
-  0x5555_5555_5555_5555,
-  0x6DB6_DB6D_B6DB_6DB6,
-  0xF0F0_A5A5_3C3C_FF00,
-];
+const READABLE: &[u64] = if cfg!(miri) {
+  &[u64::MAX, 0x5555_5555_5555_5555]
+} else {
+  &[
+    u64::MAX,
+    0x5555_5555_5555_5555,
+    0x6DB6_DB6D_B6DB_6DB6,
+    0xF0F0_A5A5_3C3C_FF00,
+  ]
+};
 
 /// Runs a request from the value `root` with each of `readings`, for a driver that could read the
 /// fields of `readable`.
@@ -548,11 +559,16 @@ fn charged(outcome: &Outcome) -> [i64; 6] {
 #[test]
 fn what_is_read_is_answered_as_what_is_lent() {
   const ROOTS: core::ops::Range<u64> = if cfg!(miri) { 3..4 } else { 3..11 };
+  const SUBSET: &[&str] = if cfg!(miri) {
+    &[DOCUMENTS[0], DOCUMENTS[2], DOCUMENTS[3], DOCUMENTS[4]]
+  } else {
+    &DOCUMENTS
+  };
 
   let schema = schema(SDL);
   let mut written = 0;
   let mut kinds = Vec::new();
-  for text in DOCUMENTS {
+  for &text in SUBSET {
     for root in ROOTS {
       written += compare(&schema, text, root, &mut kinds);
     }
@@ -577,14 +593,15 @@ fn what_is_read_is_answered_as_what_is_lent() {
 /// The same for requests that nobody thought of.
 #[test]
 fn a_request_by_chance_is_answered_the_same() {
-  const REQUESTS: u64 = if cfg!(miri) { 2 } else { 60 };
+  const REQUESTS: u64 = if cfg!(miri) { 1 } else { 60 };
+  const DEPTH: usize = if cfg!(miri) { 2 } else { 3 };
 
   let schema = schema(SDL);
   let query = schema.root(RootOperation::Query).expect("a query root");
   let mut written = 0;
   for at in 0..REQUESTS {
     let mut text = String::new();
-    by_chance(&schema, query, 3, &mut mix(at, 0x5EED), &mut text);
+    by_chance(&schema, query, DEPTH, &mut mix(at, 0x5EED), &mut text);
     written += compare(&schema, &text, at, &mut Vec::new());
   }
   assert!(written > 0, "nothing was written");
@@ -594,8 +611,8 @@ fn a_request_by_chance_is_answered_the_same() {
 /// written, and adds to `kinds` what the errors were about.
 fn compare(schema: &Schema, text: &str, root: u64, kinds: &mut Vec<Kind>) -> usize {
   let mut written = 0;
-  for way in WAYS {
-    for readable in READABLE {
+  for &way in WAYS {
+    for &readable in READABLE {
       let ways = [Reading::Lent, Reading::Read, Reading::Written];
       let open = Limits::default();
       let [lent, others @ ..] = read((schema, text), open, way, (readable, root), ways);
@@ -673,12 +690,12 @@ fn what_is_read_is_refused_where_it_does_not_fit() {
   const TRIED: u64 = if cfg!(miri) { 0 } else { 6 };
 
   let schema = schema(SDL);
-  let documents = if cfg!(miri) { 2 } else { DOCUMENTS.len() };
+  let documents = if cfg!(miri) { 1 } else { DOCUMENTS.len() };
   let mut elsewhere = 0;
   let mut fitted = 0;
   for (at, text) in DOCUMENTS.into_iter().enumerate().take(documents) {
-    for way in WAYS {
-      for readable in READABLE {
+    for &way in WAYS {
+      for &readable in READABLE {
         let ways = [Reading::Lent, Reading::Written];
         let run = |limits| read((&schema, text), limits, way, (readable, 3), ways);
         let [open_lent, open] = run(Limits::default());
@@ -747,8 +764,9 @@ fn a_text_without_room_changes_no_answer() {
   const TRIED: u64 = if cfg!(miri) { 0 } else { 12 };
 
   let schema = schema(SDL);
-  for (at, text) in DOCUMENTS.into_iter().enumerate() {
-    for way in WAYS {
+  let documents = if cfg!(miri) { 3 } else { DOCUMENTS.len() };
+  for (at, text) in DOCUMENTS.into_iter().enumerate().take(documents) {
+    for &way in WAYS {
       let written = [Reading::Written];
       let run = |limits| read((&schema, text), limits, way, (u64::MAX, 5), written);
       let [open] = run(Limits::default());
@@ -877,7 +895,7 @@ const NODES: &str = "type Query { nodes: [Node!]! } interface Node { id: Int }
   type C implements Node { id: Int c: Int } type D implements Node { id: Int d: Int }";
 const CHAIN: &str = "type Query { a: N l: [N!]! } type N { a: N l: [N!]! x: Int }";
 
-const MANY: usize = if cfg!(miri) { 16 } else { 1_024 };
+const MANY: usize = if cfg!(miri) { 8 } else { 1_024 };
 
 /// One walk of the document for the objects of a list, or one for each of their types, and one answer
 /// of a variable for all of them.
@@ -935,7 +953,11 @@ fn every_object_is_charged_for_what_it_is_made_of() {
   let charges = [102 + 24 * (many - 4), 2 + 3 * many, 2 + 4 * many, 11];
   rows.push((NODES, four.into(), nodes, many, charges));
   rows.push((CHAIN, nested("a", 16), &["N"], 1, [85, 18, 34, 2]));
-  rows.push((CHAIN, nested("l", 5), &["N"], 4, [6_824, 2_730, 2_730, 2]));
+  if cfg!(miri) {
+    rows.push((CHAIN, nested("l", 3), &["N"], 3, [199, 80, 80, 2]));
+  } else {
+    rows.push((CHAIN, nested("l", 5), &["N"], 4, [6_824, 2_730, 2_730, 2]));
+  }
   for (sdl, text, types, len, expected) in rows {
     let charges = listed(sdl, &text, len, types).charges;
     let Charges {
@@ -966,7 +988,8 @@ fn a_field_without_a_selection_set_costs_a_visit() {
     listed(ITEMS, &text, OBJECTS, &["Item"]).charges.visits as usize
   };
   let none = visits(0);
-  for bare in [1, 2, 40] {
+  let counts: &[usize] = if cfg!(miri) { &[1, 2, 8] } else { &[1, 2, 40] };
+  for &bare in counts {
     // At the root each costs what a repeated key does: the selection, two passes over its bytes and
     // one entry compared. Then one for each object.
     let expected = bare * (4 + OBJECTS);
@@ -979,7 +1002,7 @@ fn a_field_without_a_selection_set_costs_a_visit() {
 /// one.
 #[test]
 fn a_page_that_spreads_one_fragment_stays_linear() {
-  const WIDGETS: usize = if cfg!(miri) { 60 } else { 3_000 };
+  const WIDGETS: usize = if cfg!(miri) { 16 } else { 3_000 };
 
   let sdl = "type Query { t: T } type T { a: A n: Int } type A { x: Int y: Int }";
   let mut text = String::from("{");
@@ -1030,6 +1053,7 @@ fn doubling(depth: usize) -> String {
 #[test]
 fn nothing_is_collected_before_its_object_came() {
   const POSITIONS: u32 = if cfg!(miri) { 64 } else { 4_096 };
+  const DEPTH: usize = if cfg!(miri) { 7 } else { 16 };
 
   /// Every field is an object, or none is.
   struct Same {
@@ -1071,7 +1095,7 @@ fn nothing_is_collected_before_its_object_came() {
   }
 
   let schema = schema("schema { query: T } type T { a: T b: T x: Int }");
-  let text = doubling(16);
+  let text = doubling(DEPTH);
   assert!(text.len() < 14_000);
   let document = syntactic::parse(executable_document, text.as_str()).expect("the query parses");
   let run = |null, anew| {
@@ -1302,8 +1326,8 @@ fn shuffled(len: u32, seed: u64) -> Vec<u32> {
 /// In whatever order the types come, each is found, and no further away than its number has bits.
 #[test]
 fn an_answer_is_found_by_its_site_and_type() {
-  const TYPES: u32 = 300;
-  const BITS: usize = 9;
+  const TYPES: u32 = if cfg!(miri) { 24 } else { 300 };
+  const BITS: usize = if cfg!(miri) { 5 } else { 9 };
 
   let rising: Vec<u32> = (0..TYPES).collect();
   // Every one of these shares its lowest bits with the one before.
@@ -1329,7 +1353,9 @@ fn an_answer_is_found_by_its_site_and_type() {
 /// before is found as before.
 #[test]
 fn a_restore_takes_back_answers_and_what_leads_to_them() {
-  let types = shuffled(40, 3);
+  const COUNT: u32 = if cfg!(miri) { 12 } else { 40 };
+
+  let types = shuffled(COUNT, 3);
   for kept in 0..types.len() {
     let (before, after) = types.split_at(kept);
     let mut plan = table(2);
