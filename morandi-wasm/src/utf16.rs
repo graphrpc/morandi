@@ -80,6 +80,46 @@ impl Utf16Index {
     u32::try_from(clamped.saturating_sub(delta as usize)).unwrap_or(u32::MAX)
   }
 
+  /// Converts a UTF-16 code-unit offset in `source` back to its UTF-8 byte offset.
+  ///
+  /// Out-of-range offsets clamp to `source.len()`, and offsets landing inside a surrogate pair
+  /// snap downward to the character's starting UTF-8 byte boundary so this function never panics.
+  #[inline]
+  pub(crate) fn utf16_to_byte(&self, source: &str, utf16_offset: u32) -> usize {
+    let target = utf16_offset.min(self.utf16_len);
+    if self.non_ascii.is_empty() {
+      return (target as usize).min(source.len());
+    }
+    let idx = self.non_ascii.partition_point(|&(byte_end, delta)| {
+      byte_end.saturating_sub(delta as usize) <= target as usize
+    });
+    let byte_pos = if idx == 0 {
+      0
+    } else {
+      self.non_ascii[idx - 1].0
+    };
+    let mut u16_pos = if idx == 0 {
+      0u32
+    } else {
+      let (end, delta) = self.non_ascii[idx - 1];
+      u32::try_from(end.saturating_sub(delta as usize)).unwrap_or(u32::MAX)
+    };
+    for (rel, ch) in source[byte_pos..].char_indices() {
+      if u16_pos >= target {
+        return byte_pos + rel;
+      }
+      let step = u32::try_from(ch.len_utf16()).unwrap_or(2);
+      if u16_pos.saturating_add(step) > target {
+        return byte_pos + rel;
+      }
+      u16_pos = u16_pos.saturating_add(step);
+      if u16_pos >= target {
+        return byte_pos + rel + ch.len_utf8();
+      }
+    }
+    source.len()
+  }
+
   /// Returns the 1-based `(line, column)` position for a UTF-16 code-unit offset.
   #[inline]
   pub(crate) fn line_col(&self, utf16_offset: u32) -> (u32, u32) {
