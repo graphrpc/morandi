@@ -153,7 +153,7 @@ name: Miri
 # `MIRI_PACKAGES`, and the remaining seven publishable crates are recorded in `MIRI_NOT_SELECTED`
 # (six carry no production `unsafe` of their own, and `morandi-resolver` is interpreted under both
 # aliasing models plus its defect plants by `.github/workflows/resolver.yml`). Of the selected
-# members' own ten targets the cells build three, and 39 of the tests inside the targets and
+# members' own fourteen targets the cells build seven, and 40 of the tests inside the targets and
 # libraries the guard declares are skipped. All of it is derived and all of it is printed by
 # `ci/miri_scope.py`: per cell at its end, and for `morandi/tests/`, the fixture `--selftest`
 # partitions, before every cell starts:
@@ -171,9 +171,9 @@ name: Miri
 #       does not default to, and `enum_attribute_parity`, a source census that excludes itself
 #       with `not(miri)`; and `morandi-compiler`'s `introspection_allocation` (behind
 #       `introspection`) and `schema_error_allocation` (`not(miri)`).
-#       Excluded / compiled per cell: morandi-lexer 0/0, morandi-parser 5/1, morandi-compiler 2/0,
+#       Excluded / compiled per cell: morandi-lexer 0/1, morandi-parser 5/2, morandi-compiler 2/2,
 #       morandi-proto 0/2.
-#   39  individual tests, not targets, all inside what the cells build:
+#   40  individual tests, not targets, all inside what the cells build:
 #
 #       * `morandi-proto`'s `response::tests::a_deep_path_costs_its_depth_in_links_and_not_its_
 #         square` (a COST gate at depth 1 024) and
@@ -221,6 +221,10 @@ name: Miri
 #
 #       Each carries `#[cfg_attr(miri, ignore)]` with its own reason, and each file's header
 #       carries the measurement.
+#       * 1 plain `#[ignore]` in `morandi-compiler/tests/spec_musts_schema.rs`
+#         (`built_in_scalar_names_cannot_be_redefined_as_non_scalars`), documenting that
+#         `Schema::build` currently accepts non-scalar type definitions named after built-in
+#         scalars.
 #
 # It is a per-test exclusion precisely so the interpretable tests survive it, and it is audited
 # rather than counted on trust: `ci/miri_scope.py` derives the number of `#[ignore]`s from the

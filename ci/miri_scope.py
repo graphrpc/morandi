@@ -235,6 +235,11 @@ WORKFLOW = REPO_ROOT / ".github" / "workflows" / "miri.yml"
 #                                            the hash's four output properties
 #   morandi-compiler/src/graphqlx/coerce/classify/tests.rs
 #                                            two source-text censuses over coercion sources
+#   morandi-compiler/tests/spec_musts_schema.rs
+#                                            plain `#[ignore]` on
+#                                            `built_in_scalar_names_cannot_be_redefined_as_non_scalars`
+#                                            (`Schema::build` currently accepts non-scalar type
+#                                            definitions named after built-in scalars)
 MIRI_DECLARED_IGNORES = {
     "morandi-proto/src/response/tests.rs": 2,
     "morandi-proto/src/execute/tests.rs": 21,
@@ -244,6 +249,7 @@ MIRI_DECLARED_IGNORES = {
     "morandi-compiler/src/schema/builder/tests.rs": 1,
     "morandi-compiler/src/schema/repr/name/tests.rs": 4,
     "morandi-compiler/src/graphqlx/coerce/classify/tests.rs": 2,
+    "morandi-compiler/tests/spec_musts_schema.rs": 1,
 }
 
 # The same decision as one number, because `.github/workflows/miri.yml` states a total and every
