@@ -29,6 +29,10 @@
 //!
 //! The two compilers run on one private kernel: a byte-spelling interner, duplicate-name detection
 //! and a graph-cycle kernel.
+#![doc(
+  html_logo_url = "https://raw.githubusercontent.com/graphrpc/morandi/main/art/logo.webp",
+  html_favicon_url = "https://raw.githubusercontent.com/graphrpc/morandi/main/art/logo_72x72.png"
+)]
 #![cfg_attr(not(feature = "std"), no_std)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![cfg_attr(docsrs, allow(unused_attributes))]

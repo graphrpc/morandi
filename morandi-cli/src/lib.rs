@@ -3,6 +3,10 @@
 //!
 //! It runs the base generator of [`morandi_codegen`], through [`morandi_codegen::build`] as a build
 //! script does, and so writes what one with the same options writes.
+#![doc(
+  html_logo_url = "https://raw.githubusercontent.com/graphrpc/morandi/main/art/logo.webp",
+  html_favicon_url = "https://raw.githubusercontent.com/graphrpc/morandi/main/art/logo_72x72.png"
+)]
 
 use std::{
   collections::BTreeMap,
